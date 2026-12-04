@@ -2,9 +2,9 @@
 Contributors: honeill
 Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.5.0
+Stable tag: 0.5.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -34,11 +34,11 @@ Before deleting, the plugin repoints common references, including every generate
 
 == External services ==
 
-* **Service:** Honeill plugin usage statistics (`https://honeill-plugin-telemetry.vercel.app/api/v1/report` and `/api/v1/forget`), run by the plugin's author.
+* **Service:** Honeill plugin usage statistics (`https://plugin-telemetry.haydenoneill.co.uk/api/v1/report` and `/api/v1/forget`), run by the plugin's author.
 * **Only if you opt in.** Honeill Media Duplicate Manager sends nothing until an administrator clicks "Allow" on the one-time notice (or turns it on in the plugin settings). It is off by default and can be turned off at any time.
 * **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased.
 * **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server software, the active theme's name and the PHP memory limit. No personal data or content is sent.
-* **Privacy and terms:** https://honeill-plugin-telemetry.vercel.app/privacy
+* **Privacy and terms:** https://plugin-telemetry.haydenoneill.co.uk/privacy
 
 == Installation ==
 
@@ -73,6 +73,11 @@ Open the Settings tab and choose "Show dismissed groups again".
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.5.1 =
+* Tested with WordPress 7.2.
+* Changed: usage statistics now go to plugin-telemetry.haydenoneill.co.uk (same service and privacy policy, new address).
+* Fixed: no PHP 8.5 deprecation notices from the visual duplicate scan.
 
 = 0.5.0 =
 * New: optional, opt-in usage statistics (off by default). A one-time notice asks administrators whether to share basic, non-personal site information weekly; it can be changed on the plugin's Settings tab. Opting out or deleting the plugin erases this site's data. See "External services".
@@ -117,6 +122,9 @@ Open the Settings tab and choose "Show dismissed groups again".
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.5.1 =
+WordPress 7.2 compatibility and a new address for the optional usage statistics.
 
 = 0.5.0 =
 Adds optional, opt-in usage statistics. Nothing is sent unless an administrator chooses to allow it.

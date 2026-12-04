@@ -6,7 +6,7 @@
  * small report once a week (site address, WordPress/PHP/database versions, language, multisite,
  * user/post/page/media counts, web server, theme name, memory limit). Opting out — or deleting
  * the plugin — asks the server to erase everything stored for this site.
- * What is sent and why: https://honeill-plugin-telemetry.vercel.app/privacy
+ * What is sent and why: https://plugin-telemetry.haydenoneill.co.uk/privacy
  */
 
 if (!defined('ABSPATH')) {
@@ -15,8 +15,8 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager_Telemetry
 {
-    const ENDPOINT = 'https://honeill-plugin-telemetry.vercel.app/api/v1/';
-    const PRIVACY_URL = 'https://honeill-plugin-telemetry.vercel.app/privacy';
+    const ENDPOINT = 'https://plugin-telemetry.haydenoneill.co.uk/api/v1/';
+    const PRIVACY_URL = 'https://plugin-telemetry.haydenoneill.co.uk/privacy';
     const SLUG = 'honeill-media-duplicate-manager';
     const OPTION = 'honeill_media_duplicate_manager_telemetry';        // '' = not asked yet, 'yes', 'no'
     const OPTION_ID = 'honeill_media_duplicate_manager_install_id';    // random UUID, created on opt-in

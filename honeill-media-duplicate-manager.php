@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.5.0
+ * Version: 0.5.1
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.5.0';
+    public const VERSION = '0.5.1';
 
     private const SHA_META = '_honeill_sha256';
     private const VISUAL_META = '_honeill_visual_hash';
@@ -1480,7 +1480,6 @@ final class Honeill_Media_Duplicate_Manager
         $small = imagecreatetruecolor($width, $height);
 
         if (!$small) {
-            imagedestroy($source);
             return null;
         }
 
@@ -1494,9 +1493,6 @@ final class Honeill_Media_Duplicate_Manager
                 $bits .= $left > $right ? '1' : '0';
             }
         }
-
-        imagedestroy($source);
-        imagedestroy($small);
 
         return self::binary_string_to_hex($bits);
     }

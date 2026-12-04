@@ -27,7 +27,7 @@ function honeill_media_duplicate_manager_uninstall_site()
     // If this site opted in to usage statistics, ask for its data to be erased.
     $honeill_install_id = (string) get_option('honeill_media_duplicate_manager_install_id', '');
     if ($honeill_install_id !== '' && get_option('honeill_media_duplicate_manager_telemetry') === 'yes') {
-        wp_safe_remote_post('https://honeill-plugin-telemetry.vercel.app/api/v1/forget', array(
+        wp_safe_remote_post('https://plugin-telemetry.haydenoneill.co.uk/api/v1/forget', array(
             'timeout' => 5,
             'headers' => array('Content-Type' => 'application/json'),
             'body'    => wp_json_encode(array('install_id' => $honeill_install_id, 'plugin' => 'honeill-media-duplicate-manager')),
