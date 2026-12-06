@@ -44,7 +44,7 @@ The plugin can send basic, non-personal site information (site address, WordPres
 
 ## Development
 
-This repository mirrors the plugin as published on WordPress.org (`trunk` and tags in [plugins.svn.wordpress.org](https://plugins.svn.wordpress.org/honeill-media-duplicate-manager/)). There is no build step: the plugin is plain PHP, CSS and JS.
+Git is the source of truth. Releasing: bump `Version:` in the plugin header, `Stable tag:` and the changelog in `readme.txt`, push to `main`, then run `wp-release`. It pushes a signed tag, and the release workflow verifies it, runs Plugin Check and deploys to [WordPress.org](https://plugins.svn.wordpress.org/honeill-media-duplicate-manager/). There is no build step: the plugin is plain PHP, CSS and JS.
 
 ```
 honeill-media-duplicate-manager.php   main plugin file
