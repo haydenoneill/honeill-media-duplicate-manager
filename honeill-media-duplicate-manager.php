@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.7.0
+ * Version: 0.8.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.7.0';
+    public const VERSION = '0.8.0';
 
     private const SHA_META = '_honeill_sha256';
     private const VISUAL_META = '_honeill_visual_hash';
@@ -36,6 +36,8 @@ final class Honeill_Media_Duplicate_Manager
     private const VARIANT_META = '_honeill_variant_of';
     /** Bytes on disk used by an attachment's files. */
     private const BYTES_META = '_honeill_bytes';
+    /** How many places the usage check found an attachment in. */
+    private const USAGE_META = '_honeill_usage';
 
     private const OPT_DISTANCE = 'honeill_visual_distance';
     private const OPT_BATCH = 'honeill_batch_size';
@@ -52,7 +54,7 @@ final class Honeill_Media_Duplicate_Manager
 
     /** Hard cap on distinct visual hashes compared per render (keeps the O(n^2) pass bounded). */
     private const MAX_DISTINCT_HASHES = 4000;
-    private const TABS = array('exact', 'similar', 'thumbnails', 'settings');
+    private const TABS = array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'settings');
 
     /** Groups shown per page. */
     private const GROUPS_PER_PAGE = 20;
@@ -92,6 +94,11 @@ final class Honeill_Media_Duplicate_Manager
         add_action('admin_post_honeill_thumbnails', array(__CLASS__, 'thumbnails_action'));
         add_action('wp_ajax_honeill_thumbnails', array(__CLASS__, 'ajax_thumbnails'));
         add_action('wp_ajax_honeill_thumbnails_next', array(__CLASS__, 'ajax_thumbnails_next'));
+        add_action('admin_post_honeill_scan_bytes', array(__CLASS__, 'scan_bytes'));
+        add_action('admin_post_honeill_scan_usage', array(__CLASS__, 'scan_usage'));
+        add_action('admin_post_honeill_reset_usage', array(__CLASS__, 'reset_usage'));
+        add_action('admin_post_honeill_delete_unused', array(__CLASS__, 'delete_unused_action'));
+        add_action('wp_ajax_honeill_delete_unused', array(__CLASS__, 'ajax_delete_unused'));
     }
 
     public static function register_menu(): void
@@ -172,6 +179,8 @@ final class Honeill_Media_Duplicate_Manager
                 'thumbsProgress' => __('%1$d original(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: originals handled. */
                 'thumbsDone' => __('Finished: %d original(s) handled. Reloading…', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of attachments selected. */
+                'confirmUnused' => __('Permanently delete %d selected attachment(s) and their files? Each is checked for references again first. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
                 /* translators: 1: copies merged, 2: groups with problems. */
                 'mergeAllDone' => __('Finished: %1$d copies merged. %2$d group(s) need a look. Reloading…', 'honeill-media-duplicate-manager'),
             )
@@ -188,10 +197,10 @@ final class Honeill_Media_Duplicate_Manager
             wp_die(esc_html__('You do not have permission to access this page.', 'honeill-media-duplicate-manager'));
         }
 
-        $tab = self::get_key('tab', 'exact');
+        $tab = self::get_key('tab', 'overview');
 
         if (!in_array($tab, self::TABS, true)) {
-            $tab = 'exact';
+            $tab = 'overview';
         }
 
         echo '<div class="wrap honeill-wrap">';
@@ -200,8 +209,12 @@ final class Honeill_Media_Duplicate_Manager
         self::render_notices();
         self::render_tabs($tab);
 
-        if ($tab === 'similar') {
+        if ($tab === 'overview') {
+            self::render_overview_tab();
+        } elseif ($tab === 'similar') {
             self::render_similar_tab();
+        } elseif ($tab === 'unused') {
+            self::render_unused_tab();
         } elseif ($tab === 'thumbnails') {
             self::render_thumbnails_tab();
         } elseif ($tab === 'settings') {
@@ -236,7 +249,8 @@ final class Honeill_Media_Duplicate_Manager
                 $notice === 'merged' ? 'delete' : 'repoint',
                 self::get_int('honeill_count'),
                 self::get_int('honeill_refs'),
-                self::decode_skipped(self::get_key('honeill_skipped'))
+                self::decode_skipped(self::get_key('honeill_skipped')),
+                self::get_int('honeill_freed')
             );
             echo '<div class="notice notice-' . esc_attr($message['type']) . ' is-dismissible"><p>' . esc_html($message['text']) . '</p></div>';
             return;
@@ -246,6 +260,8 @@ final class Honeill_Media_Duplicate_Manager
             'exact_batch' => __('Exact duplicate scan batch complete.', 'honeill-media-duplicate-manager'),
             'visual_batch' => __('Similar image scan batch complete.', 'honeill-media-duplicate-manager'),
             'thumbs_batch' => __('Imported thumbnail check: batch complete.', 'honeill-media-duplicate-manager'),
+            'survey_batch' => __('Batch complete.', 'honeill-media-duplicate-manager'),
+            'usage_reset' => __('Stored usage counts cleared. Run the usage check to count them again.', 'honeill-media-duplicate-manager'),
             'scan_complete' => __('Scan complete — every image has been indexed.', 'honeill-media-duplicate-manager'),
             'settings_saved' => __('Settings saved.', 'honeill-media-duplicate-manager'),
             'nothing_selected' => __('Nothing was selected to delete.', 'honeill-media-duplicate-manager'),
@@ -269,7 +285,7 @@ final class Honeill_Media_Duplicate_Manager
      * @param array<string,int> $skipped
      * @return array{type:string,text:string}
      */
-    private static function merge_result_message(string $delete_mode, int $done, int $refs, array $skipped): array
+    private static function merge_result_message(string $delete_mode, int $done, int $refs, array $skipped, int $freed = 0): array
     {
         $parts = array();
 
@@ -283,6 +299,10 @@ final class Honeill_Media_Duplicate_Manager
             }
             /* translators: %d: number of places (posts, meta or options rows) that were updated. */
             $parts[] = sprintf(_n('%d reference was updated.', '%d references were updated.', $refs, 'honeill-media-duplicate-manager'), $refs);
+            if ($freed > 0) {
+                /* translators: 1: disk space freed by this merge, 2: total freed so far. */
+                $parts[] = sprintf(__('%1$s freed (%2$s in total).', 'honeill-media-duplicate-manager'), size_format($freed, 1), size_format((int) get_option(self::OPT_FREED, 0), 1));
+            }
         } else {
             $parts[] = __('Nothing was merged.', 'honeill-media-duplicate-manager');
         }
@@ -321,9 +341,11 @@ final class Honeill_Media_Duplicate_Manager
     private static function render_tabs(string $active): void
     {
         $tabs = array(
+            'overview' => __('Overview', 'honeill-media-duplicate-manager'),
             'exact' => __('Exact Duplicates', 'honeill-media-duplicate-manager'),
             'similar' => __('Similar Images', 'honeill-media-duplicate-manager'),
             'thumbnails' => __('Imported Thumbnails', 'honeill-media-duplicate-manager'),
+            'unused' => __('Unused Media', 'honeill-media-duplicate-manager'),
             'settings' => __('Settings', 'honeill-media-duplicate-manager'),
         );
 
@@ -1175,7 +1197,7 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         $result = self::merge_group($mode, self::post_int('keep_id'), $merge_ids);
-        $message = self::merge_result_message(self::get_delete_mode(), $result['done'], $result['refs'], $result['skipped']);
+        $message = self::merge_result_message(self::get_delete_mode(), $result['done'], $result['refs'], $result['skipped'], $result['freed']);
 
         wp_send_json_success(array('result' => $result, 'type' => $message['type'], 'message' => $message['text']));
     }
@@ -1215,7 +1237,7 @@ final class Honeill_Media_Duplicate_Manager
             $merge_ids = array_slice(wp_list_pluck($items, 'id'), 1);
 
             $result = self::merge_group('exact', $keep_id, $merge_ids);
-            $message = self::merge_result_message(self::get_delete_mode(), $result['done'], $result['refs'], $result['skipped']);
+            $message = self::merge_result_message(self::get_delete_mode(), $result['done'], $result['refs'], $result['skipped'], $result['freed']);
 
             wp_send_json_success(array(
                 'finished' => false,
@@ -1258,6 +1280,7 @@ final class Honeill_Media_Duplicate_Manager
             'honeill_count' => $result['done'],
             'honeill_refs' => $result['refs'],
             'honeill_skipped' => self::encode_skipped($result['skipped']),
+            'honeill_freed' => $result['freed'],
         )));
         exit;
     }
@@ -1268,11 +1291,11 @@ final class Honeill_Media_Duplicate_Manager
      * master and the record is removed without touching any file, because its paths may be the master's.
      *
      * @param int[] $merge_ids
-     * @return array{done:int,refs:int,skipped:array<string,int>}
+     * @return array{done:int,refs:int,skipped:array<string,int>,freed:int}
      */
     private static function merge_group(string $mode, int $keep_id, array $merge_ids): array
     {
-        $result = array('done' => 0, 'refs' => 0, 'skipped' => array());
+        $result = array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0);
         $skip = static function (string $reason, int $n = 1) use (&$result): void {
             $result['skipped'][$reason] = ($result['skipped'][$reason] ?? 0) + $n;
         };
@@ -1317,10 +1340,15 @@ final class Honeill_Media_Duplicate_Manager
                 // orphan record's generated sizes may be the master's files. Detach the record first so
                 // deleting it can never remove the master's file or its sizes.
                 $same_file = $old_file !== '' && $keep_file !== '' && wp_normalize_path($old_file) === wp_normalize_path($keep_file);
+                $files = array();
                 if ($orphan || $same_file) {
                     self::detach_files($old_id);
+                } else {
+                    $files = self::attachment_files($old_id);
                 }
+                $before = self::bytes_of($files);
                 wp_delete_attachment($old_id, true);
+                $result['freed'] += $before - self::bytes_of($files);
             }
 
             delete_transient('honeill_usage_' . $old_id);
@@ -1329,6 +1357,8 @@ final class Honeill_Media_Duplicate_Manager
 
         // Kept image usage changed — drop its cached count.
         delete_transient('honeill_usage_' . $keep_id);
+        delete_post_meta($keep_id, self::USAGE_META);
+        self::add_space_freed($result['freed']);
 
         return $result;
     }
@@ -2978,6 +3008,442 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         wp_send_json_success(array('finished' => true));
+    }
+
+    /* ---------------------------------------------------------------------
+     * Disk space, overview and unused media
+     * ------------------------------------------------------------------- */
+
+    /**
+     * Every file on disk that belongs to an attachment: the main file, its generated sizes, the original
+     * of a "scaled" upload and any backups from image edits.
+     *
+     * @return string[]
+     */
+    private static function attachment_files(int $id): array
+    {
+        $file = (string) get_attached_file($id);
+        if ($file === '') {
+            return array();
+        }
+
+        $dir = dirname($file);
+        $files = array($file);
+        $meta = wp_get_attachment_metadata($id);
+        if (is_array($meta)) {
+            foreach ((array) ($meta['sizes'] ?? array()) as $size) {
+                if (!empty($size['file'])) {
+                    $files[] = $dir . '/' . wp_basename($size['file']);
+                }
+            }
+            if (!empty($meta['original_image'])) {
+                $files[] = $dir . '/' . wp_basename((string) $meta['original_image']);
+            }
+        }
+        $backups = get_post_meta($id, '_wp_attachment_backup_sizes', true);
+        if (is_array($backups)) {
+            foreach ($backups as $backup) {
+                if (!empty($backup['file'])) {
+                    $files[] = $dir . '/' . wp_basename($backup['file']);
+                }
+            }
+        }
+
+        return array_values(array_unique(array_map('wp_normalize_path', $files)));
+    }
+
+    /** @param string[] $files */
+    private static function bytes_of(array $files): int
+    {
+        $bytes = 0;
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                $bytes += (int) filesize($file);
+            }
+        }
+        return $bytes;
+    }
+
+    private static function attachment_bytes(int $id): int
+    {
+        return self::bytes_of(self::attachment_files($id));
+    }
+
+    /** Disk usage of an attachment, from the last measurement if there is one. */
+    private static function stored_bytes(int $id): int
+    {
+        $stored = get_post_meta($id, self::BYTES_META, true);
+        return $stored !== '' ? (int) $stored : self::attachment_bytes($id);
+    }
+
+    /** Attachments of every type (not just images) that haven't got $meta_key yet. */
+    private static function get_attachments_without(string $meta_key, int $limit): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Batched scan query; progress must reflect live data.
+        return array_map('absint', $wpdb->get_col($wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p
+            WHERE p.post_type = 'attachment'
+                AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key = %s)
+            ORDER BY p.ID ASC LIMIT %d",
+            $meta_key,
+            $limit
+        )));
+    }
+
+    private static function count_attachments(): int
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live count for the overview.
+        return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'attachment'");
+    }
+
+    /** Measure the disk space of every attachment (fast: file sizes only). */
+    public static function scan_bytes(): void
+    {
+        self::verify_action('honeill_scan_bytes');
+
+        $deadline = time() + self::SCAN_TIME_BUDGET;
+        foreach (self::get_attachments_without(self::BYTES_META, 500) as $id) {
+            update_post_meta($id, self::BYTES_META, self::attachment_bytes($id));
+            if (time() >= $deadline) {
+                break;
+            }
+        }
+
+        self::redirect_after_survey('overview', self::BYTES_META);
+    }
+
+    /**
+     * Count where every attachment is used, with the same checks a merge uses to repoint references
+     * (post content, all post meta including ACF fields, options, term and user meta). Slow on big sites,
+     * so it runs in batches and the results are kept.
+     */
+    public static function scan_usage(): void
+    {
+        self::verify_action('honeill_scan_usage');
+
+        $deadline = time() + self::SCAN_TIME_BUDGET;
+        foreach (self::get_attachments_without(self::USAGE_META, self::get_batch_size()) as $id) {
+            update_post_meta($id, self::USAGE_META, self::replace_attachment_references($id, 0, true));
+            if (time() >= $deadline) {
+                break;
+            }
+        }
+
+        self::redirect_after_survey('unused', self::USAGE_META);
+    }
+
+    private static function redirect_after_survey(string $tab, string $meta_key): void
+    {
+        $remaining = self::count_attachments() - self::count_meta_rows($meta_key);
+        $args = array('honeill_notice' => $remaining > 0 ? 'survey_batch' : 'scan_complete');
+        if ($remaining > 0 && self::post_flag('scan_all')) {
+            $args['honeill_auto'] = 1;
+        }
+        wp_safe_redirect(self::admin_url($tab, $args));
+        exit;
+    }
+
+    /** Forget stored usage counts, so the usage check starts again. */
+    public static function reset_usage(): void
+    {
+        self::verify_action('honeill_reset_usage');
+        delete_post_meta_by_key(self::USAGE_META);
+        wp_safe_redirect(self::admin_url('unused', array('honeill_notice' => 'usage_reset')));
+        exit;
+    }
+
+    /** A survey's progress bar and buttons (shared by disk usage and usage checks). */
+    private static function render_survey_form(string $action, string $meta_key, string $label_done, string $button_next, string $button_all): bool
+    {
+        $total = self::count_attachments();
+        $done = min($total, self::count_meta_rows($meta_key));
+        $remaining = max(0, $total - $done);
+        $auto = self::get_flag('honeill_auto') && $remaining > 0;
+        $pct = $total > 0 ? (int) floor($done / $total * 100) : 100;
+
+        echo '<form class="honeill-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '"' . ($auto ? ' data-honeill-autosubmit="1"' : '') . '>';
+        wp_nonce_field($action);
+        echo '<input type="hidden" name="action" value="' . esc_attr($action) . '">';
+        if ($auto) {
+            echo '<input type="hidden" name="scan_all" value="1">';
+        }
+        echo '<div class="honeill-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
+        echo '<p><strong>' . esc_html(sprintf($label_done, number_format_i18n($done), number_format_i18n($total))) . '</strong></p>';
+        if ($remaining > 0) {
+            submit_button($button_next, 'secondary', 'submit', false);
+            echo ' ';
+            submit_button($button_all, 'primary', 'scan_all', false);
+        }
+        echo '</form>';
+
+        return $remaining === 0;
+    }
+
+    private static function render_overview_tab(): void
+    {
+        global $wpdb;
+
+        echo '<section class="honeill-panel">';
+        echo '<h2>' . esc_html__('Overview', 'honeill-media-duplicate-manager') . '</h2>';
+        /* translators: 1: attachments measured, 2: total attachments. */
+        $measured = self::render_survey_form('honeill_scan_bytes', self::BYTES_META, __('Disk usage measured for %1$s of %2$s attachments', 'honeill-media-duplicate-manager'), __('Measure next batch', 'honeill-media-duplicate-manager'), __('Measure all', 'honeill-media-duplicate-manager'));
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Summary figures for the overview.
+        $total_bytes = (int) $wpdb->get_var($wpdb->prepare("SELECT COALESCE(SUM(CAST(meta_value AS UNSIGNED)), 0) FROM {$wpdb->postmeta} WHERE meta_key = %s", self::BYTES_META));
+        $unused = $wpdb->get_row($wpdb->prepare(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(CAST(b.meta_value AS UNSIGNED)), 0) AS bytes
+            FROM {$wpdb->postmeta} u LEFT JOIN {$wpdb->postmeta} b ON b.post_id = u.post_id AND b.meta_key = %s
+            WHERE u.meta_key = %s AND u.meta_value = '0'",
+            self::BYTES_META,
+            self::USAGE_META
+        ));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        echo '<div class="honeill-stats">';
+        self::render_stat(__('Attachments', 'honeill-media-duplicate-manager'), number_format_i18n(self::count_attachments()), '');
+        self::render_stat(__('Disk used by attachments', 'honeill-media-duplicate-manager'), size_format($total_bytes, 1) ?: '0 B', $measured ? '' : __('so far — measuring isn\'t finished', 'honeill-media-duplicate-manager'));
+        self::render_stat(__('Freed by this plugin', 'honeill-media-duplicate-manager'), size_format((int) get_option(self::OPT_FREED, 0), 1) ?: '0 B', __('running total', 'honeill-media-duplicate-manager'));
+        echo '</div></section>';
+
+        // Grouping a big library takes a few seconds, so the estimates are kept until something changes.
+        $state = md5(implode('|', array(self::count_meta_rows(self::SHA_META), self::count_meta_rows(self::VISUAL_META), count(self::get_dismissed_sets()), (int) get_option(self::OPT_FREED, 0), self::count_attachments(), self::get_visual_distance())));
+        $savings = get_transient('honeill_overview');
+        if (!is_array($savings) || ($savings['state'] ?? '') !== $state) {
+            $capped = false;
+            $savings = array(
+                'state' => $state,
+                'exact' => self::potential_savings(self::get_exact_duplicate_groups()),
+                'similar' => self::potential_savings(self::get_similar_groups(self::get_visual_distance(), $capped)),
+            );
+            set_transient('honeill_overview', $savings, DAY_IN_SECONDS);
+        }
+
+        $categories = array(
+            'exact' => array(__('Exact duplicates', 'honeill-media-duplicate-manager'), $savings['exact'], __('Byte-for-byte copies. Safe to merge.', 'honeill-media-duplicate-manager')),
+            'similar' => array(__('Similar images', 'honeill-media-duplicate-manager'), $savings['similar'], __('Review each group by eye before merging.', 'honeill-media-duplicate-manager')),
+        );
+        $thumbs = self::variant_totals();
+        $categories['thumbnails'] = array(__('Imported thumbnails', 'honeill-media-duplicate-manager'), array('count' => $thumbs['count'], 'bytes' => $thumbs['bytes']), __('Up to this much, if the files are deleted too.', 'honeill-media-duplicate-manager'));
+        $categories['unused'] = array(__('Unused media', 'honeill-media-duplicate-manager'), array('count' => $unused ? (int) $unused->total : 0, 'bytes' => $unused ? (int) $unused->bytes : 0), __('Attachments with no references found. Check before deleting.', 'honeill-media-duplicate-manager'));
+
+        echo '<section class="honeill-panel">';
+        echo '<h2>' . esc_html__('What could be freed', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p class="honeill-muted">' . esc_html__('Estimates from the latest scans. An image can be in more than one category, so the figures can overlap. Run a scan on its tab to fill in a category.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<table class="widefat striped honeill-overview"><thead><tr>';
+        echo '<th scope="col">' . esc_html__('Category', 'honeill-media-duplicate-manager') . '</th>';
+        echo '<th scope="col">' . esc_html__('Attachments that could go', 'honeill-media-duplicate-manager') . '</th>';
+        echo '<th scope="col">' . esc_html__('Space', 'honeill-media-duplicate-manager') . '</th>';
+        echo '<th scope="col">' . esc_html__('Notes', 'honeill-media-duplicate-manager') . '</th></tr></thead><tbody>';
+        foreach ($categories as $tab => $row) {
+            echo '<tr><th scope="row"><a href="' . esc_url(self::admin_url($tab)) . '">' . esc_html($row[0]) . '</a></th>';
+            echo '<td>' . esc_html(number_format_i18n($row[1]['count'])) . '</td>';
+            echo '<td>' . esc_html(size_format($row[1]['bytes'], 1) ?: '0 B') . '</td>';
+            echo '<td>' . esc_html($row[2]) . '</td></tr>';
+        }
+        echo '</tbody></table></section>';
+    }
+
+    private static function render_stat(string $label, string $value, string $note): void
+    {
+        echo '<div class="honeill-stat"><span class="honeill-stat__label">' . esc_html($label) . '</span><span class="honeill-stat__value">' . esc_html($value) . '</span>';
+        if ($note !== '') {
+            echo '<span class="honeill-stat__note">' . esc_html($note) . '</span>';
+        }
+        echo '</div>';
+    }
+
+    /**
+     * What merging every group would free: every image except the one kept (the largest is assumed
+     * kept, so the estimate errs low).
+     *
+     * @param array<string,int[]> $groups
+     * @return array{count:int,bytes:int}
+     */
+    private static function potential_savings(array $groups): array
+    {
+        $count = 0;
+        $bytes = 0;
+        foreach ($groups as $ids) {
+            $sizes = array_map(array(__CLASS__, 'stored_bytes'), $ids);
+            rsort($sizes);
+            array_shift($sizes);
+            $count += count($sizes);
+            $bytes += array_sum($sizes);
+        }
+        return array('count' => $count, 'bytes' => $bytes);
+    }
+
+    private static function render_unused_tab(): void
+    {
+        global $wpdb;
+
+        echo '<section class="honeill-panel">';
+        echo '<h2>' . esc_html__('Unused media', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p>' . esc_html__('Attachments that no post, page, field or setting refers to, found with the same checks a merge uses to repoint references: post content (including resized copies), all post meta (including ACF fields in repeaters, flexible content and options pages), options, and term and user meta.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p class="honeill-card__warning">' . esc_html__('"Unused" means no reference was found, not that it is safe to delete. Images can also be used by theme files, CSS, custom database tables, other websites or emails, and some page builders store images in ways that can\'t be checked. Look through the list before deleting anything, and keep a backup.', 'honeill-media-duplicate-manager') . '</p>';
+        /* translators: 1: attachments checked, 2: total attachments. */
+        $complete = self::render_survey_form('honeill_scan_usage', self::USAGE_META, __('Usage checked for %1$s of %2$s attachments', 'honeill-media-duplicate-manager'), __('Check next batch', 'honeill-media-duplicate-manager'), __('Check all remaining', 'honeill-media-duplicate-manager'));
+
+        echo '<form class="honeill-reset-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Forget every stored usage count and check all attachments again?', 'honeill-media-duplicate-manager') . '">';
+        wp_nonce_field('honeill_reset_usage');
+        echo '<input type="hidden" name="action" value="honeill_reset_usage">';
+        echo '<p class="honeill-muted">' . esc_html__('Usage counts are kept until you check again, and refreshed for images you merge or delete here. After editing a lot of content, start again.', 'honeill-media-duplicate-manager') . ' ';
+        submit_button(__('Check usage again from the start', 'honeill-media-duplicate-manager'), 'link', 'submit', false);
+        echo '</p></form>';
+        echo '</section>';
+
+        $per_page = 50;
+        $page = max(1, self::get_int('paged') ?: 1);
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Admin listing over this plugin's scan results.
+        $summary = $wpdb->get_row($wpdb->prepare(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(CAST(b.meta_value AS UNSIGNED)), 0) AS bytes
+            FROM {$wpdb->postmeta} u LEFT JOIN {$wpdb->postmeta} b ON b.post_id = u.post_id AND b.meta_key = %s
+            WHERE u.meta_key = %s AND u.meta_value = '0'",
+            self::BYTES_META,
+            self::USAGE_META
+        ));
+        $ids = array_map('absint', $wpdb->get_col($wpdb->prepare(
+            "SELECT u.post_id FROM {$wpdb->postmeta} u
+            LEFT JOIN {$wpdb->postmeta} b ON b.post_id = u.post_id AND b.meta_key = %s
+            WHERE u.meta_key = %s AND u.meta_value = '0'
+            ORDER BY CAST(b.meta_value AS UNSIGNED) DESC, u.post_id ASC LIMIT %d OFFSET %d",
+            self::BYTES_META,
+            self::USAGE_META,
+            $per_page,
+            ($page - 1) * $per_page
+        )));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        $total = $summary ? (int) $summary->total : 0;
+        if ($total === 0) {
+            echo '<section class="honeill-empty"><p>' . esc_html($complete ? __('No unused attachments found.', 'honeill-media-duplicate-manager') : __('Run the usage check above to find unused attachments.', 'honeill-media-duplicate-manager')) . '</p></section>';
+            return;
+        }
+
+        echo '<section class="honeill-panel">';
+        /* translators: 1: number of attachments, 2: disk space they use. */
+        echo '<h2>' . esc_html(sprintf(_n('%1$s unused attachment, using %2$s', '%1$s unused attachments, using %2$s', $total, 'honeill-media-duplicate-manager'), number_format_i18n($total), size_format((int) $summary->bytes, 1) ?: '0 B')) . '</h2>';
+        if (!$complete) {
+            echo '<p class="honeill-muted">' . esc_html__('The usage check hasn\'t finished, so there may be more.', 'honeill-media-duplicate-manager') . '</p>';
+        }
+
+        $can_delete = self::get_delete_mode() === 'delete';
+        echo '<form class="honeill-unused-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-ajax-action="honeill_delete_unused">';
+        wp_nonce_field('honeill_delete_unused');
+        echo '<input type="hidden" name="action" value="honeill_delete_unused">';
+        echo '<table class="widefat striped"><thead><tr>';
+        echo '<td class="check-column">' . ($can_delete ? '<input type="checkbox" class="honeill-unused-all" aria-label="' . esc_attr__('Select all on this page', 'honeill-media-duplicate-manager') . '">' : '') . '</td>';
+        foreach (array(__('Image', 'honeill-media-duplicate-manager'), __('File', 'honeill-media-duplicate-manager'), __('Space', 'honeill-media-duplicate-manager'), __('Uploaded', 'honeill-media-duplicate-manager'), __('Uploaded to', 'honeill-media-duplicate-manager')) as $heading) {
+            echo '<th scope="col">' . esc_html($heading) . '</th>';
+        }
+        echo '</tr></thead><tbody>';
+        foreach ($ids as $id) {
+            $file = (string) get_attached_file($id);
+            $parent = (int) wp_get_post_parent_id($id);
+            $edit = get_edit_post_link($id);
+            echo '<tr data-id="' . esc_attr((string) $id) . '">';
+            echo '<th scope="row" class="check-column">' . ($can_delete ? '<input type="checkbox" name="ids[]" value="' . esc_attr((string) $id) . '" aria-label="' . esc_attr(sprintf(/* translators: %s: file name. */ __('Select %s', 'honeill-media-duplicate-manager'), wp_basename($file))) . '">' : '') . '</th>';
+            echo '<td class="honeill-unused__thumb">' . wp_get_attachment_image($id, array(60, 60), true, array('loading' => 'lazy')) . '</td>';
+            echo '<td>' . ($edit ? '<a href="' . esc_url($edit) . '">' . esc_html(wp_basename($file)) . '</a>' : esc_html(wp_basename($file))) . '</td>';
+            echo '<td>' . esc_html(size_format(self::stored_bytes($id), 1) ?: '0 B') . '</td>';
+            echo '<td>' . esc_html((string) get_the_date('', $id)) . '</td>';
+            echo '<td>' . ($parent ? '<a href="' . esc_url((string) get_edit_post_link($parent)) . '">' . esc_html(get_the_title($parent) ?: '#' . $parent) . '</a>' : '—') . '</td>';
+            echo '</tr>';
+        }
+        echo '</tbody></table>';
+
+        if ($can_delete) {
+            echo '<p class="honeill-actions">';
+            submit_button(__('Delete selected permanently', 'honeill-media-duplicate-manager'), 'delete', 'submit', false);
+            echo ' <span class="honeill-muted">' . esc_html__('Each one is checked again just before it is deleted, and skipped if a reference has appeared.', 'honeill-media-duplicate-manager') . '</span></p>';
+        } else {
+            echo '<p class="honeill-muted">' . esc_html__('Safe mode is on (Settings), so nothing can be deleted from here.', 'honeill-media-duplicate-manager') . '</p>';
+        }
+        echo '</form>';
+
+        $pages = (int) ceil($total / $per_page);
+        self::render_pagination('unused', $page, $pages);
+        echo '</section>';
+    }
+
+    /**
+     * Delete attachments the usage check found unused, after checking each one again right now.
+     *
+     * @param int[] $ids
+     * @return array{deleted:int[],kept:int,freed:int}
+     */
+    private static function delete_unused(array $ids): array
+    {
+        $result = array('deleted' => array(), 'kept' => 0, 'freed' => 0);
+        if (self::get_delete_mode() !== 'delete') {
+            return $result;
+        }
+
+        foreach ($ids as $id) {
+            if (get_post_type($id) !== 'attachment' || (string) get_post_meta($id, self::USAGE_META, true) !== '0') {
+                continue;
+            }
+            $usage = self::replace_attachment_references($id, 0, true);
+            if ($usage > 0) {
+                update_post_meta($id, self::USAGE_META, $usage);
+                $result['kept']++;
+                continue;
+            }
+
+            // If another attachment points at the same file, remove only this record.
+            $relative = (string) get_post_meta($id, '_wp_attached_file', true);
+            $files = array();
+            if ($relative !== '' && self::attachment_id_for_file($relative, $id)) {
+                self::detach_files($id);
+            } else {
+                $files = self::attachment_files($id);
+            }
+            $before = self::bytes_of($files);
+            if (wp_delete_attachment($id, true)) {
+                $result['freed'] += $before - self::bytes_of($files);
+                $result['deleted'][] = $id;
+            }
+        }
+
+        self::add_space_freed($result['freed']);
+        return $result;
+    }
+
+    /** @param array{deleted:int[],kept:int,freed:int} $result */
+    private static function delete_unused_message(array $result): string
+    {
+        $n = count($result['deleted']);
+        /* translators: 1: number of attachments deleted, 2: disk space freed. */
+        $text = sprintf(_n('%1$d unused attachment was deleted, freeing %2$s.', '%1$d unused attachments were deleted, freeing %2$s.', $n, 'honeill-media-duplicate-manager'), $n, size_format($result['freed'], 1) ?: '0 B');
+        if ($result['kept'] > 0) {
+            /* translators: %d: number of attachments kept. */
+            $text .= ' ' . sprintf(_n('%d was kept because a reference to it was found.', '%d were kept because references to them were found.', $result['kept'], 'honeill-media-duplicate-manager'), $result['kept']);
+        }
+        return $text;
+    }
+
+    public static function delete_unused_action(): void
+    {
+        self::verify_action('honeill_delete_unused');
+
+        $result = self::delete_unused(self::post_int_array('ids'));
+        set_transient('honeill_message_' . get_current_user_id(), array('type' => $result['kept'] ? 'warning' : 'success', 'text' => self::delete_unused_message($result)), MINUTE_IN_SECONDS);
+
+        wp_safe_redirect(self::admin_url('unused', array('honeill_notice' => 'message')));
+        exit;
+    }
+
+    public static function ajax_delete_unused(): void
+    {
+        self::verify_ajax('honeill_delete_unused');
+
+        $result = self::delete_unused(self::post_int_array('ids'));
+        wp_send_json_success(array('deleted' => $result['deleted'], 'type' => $result['kept'] ? 'warning' : 'success', 'message' => self::delete_unused_message($result)));
     }
 
     /* ---------------------------------------------------------------------

@@ -16,6 +16,8 @@ Find exact and visually similar duplicate images in your WordPress media library
 - **You choose** one master per group and tick only the copies to delete. You can also keep the whole group, or use **Safe mode** to repoint references without deleting anything.
 - **Bulk actions** merge or keep many groups at once, using the suggested master (the copy used on the site, then the highest resolution, then the oldest). Merges run in the background.
 - **Imported thumbnails** (resized copies that an import registered as attachments of their own, such as `photo-300x200.jpg` with no metadata next to `photo.jpg`) are grouped under the original. Their records can be removed, keeping the files or deleting the ones nothing needs, and originals without metadata can have it regenerated.
+- **Unused media** are found with the same checks a merge uses, listed largest first, and checked again just before deletion.
+- **The Overview** shows disk usage, a running total of space freed, and what each category could free.
 - **Low-detail images** (logos, icons, flat illustrations) must match in colour as well as shape, and every skipped image is listed with the reason.
 - Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls.
 
@@ -38,10 +40,10 @@ Plain numbers are only changed where they are known to be image references. Pric
 
 ## Usage
 
-1. Go to **Media → Honeill Duplicate Manager**.
-2. Run the Exact Duplicate scan to completion.
-3. For each group, pick the master, tick the copies to delete, and merge.
-4. Run the Similar Image scan and review matches manually.
+1. Go to **Media → Honeill Duplicate Manager** and measure disk usage on the Overview.
+2. Run the Exact Duplicate scan to completion, then merge groups one at a time or in bulk.
+3. Run the Similar Image scan and review matches manually.
+4. Check Imported Thumbnails and Unused Media.
 
 ## Usage statistics (opt-in)
 
