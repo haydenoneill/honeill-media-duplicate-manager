@@ -527,6 +527,58 @@
 	}
 
 	/* ------------------------------------------------------------------
+	 * Unused media
+	 * ---------------------------------------------------------------- */
+
+	function initUnused(form) {
+		var all = form.querySelector('.honeill-unused-all');
+		if (all) {
+			all.addEventListener('change', function () {
+				form.querySelectorAll('input[name="ids[]"]').forEach(function (box) {
+					box.checked = all.checked;
+				});
+			});
+		}
+		form.addEventListener('submit', function (e) {
+			var n = form.querySelectorAll('input[name="ids[]"]:checked').length;
+			if (n < 1) {
+				e.preventDefault();
+				window.alert(t(L.selectGroups));
+				return;
+			}
+			if (!window.confirm(format(L.confirmUnused, n))) {
+				e.preventDefault();
+				return;
+			}
+			if (!window.fetch || !window.FormData) {
+				return;
+			}
+			e.preventDefault();
+			var button = form.querySelector('[type="submit"]');
+			button.disabled = true;
+			post('honeill_delete_unused', new window.FormData(form))
+				.then(function (result) {
+					(result.deleted || []).forEach(function (id) {
+						var row = form.querySelector('tr[data-id="' + parseInt(id, 10) + '"]');
+						if (row) {
+							row.remove();
+						}
+					});
+					notice(result.message, result.type);
+				})
+				.catch(function (error) {
+					notice(error.message, 'error');
+				})
+				.then(function () {
+					button.disabled = false;
+					if (all) {
+						all.checked = false;
+					}
+				});
+		});
+	}
+
+	/* ------------------------------------------------------------------
 	 * Compare dialog
 	 * ---------------------------------------------------------------- */
 
@@ -651,6 +703,7 @@
 		document.querySelectorAll('.honeill-bulk:not(.honeill-thumbs-bulk)').forEach(initBulk);
 		document.querySelectorAll('.honeill-thumbs-bulk').forEach(initThumbsBulk);
 		document.querySelectorAll('.honeill-ajax-form').forEach(initAjaxForm);
+		document.querySelectorAll('.honeill-unused-form').forEach(initUnused);
 		initCompare();
 		initConfirmForms();
 		initAutoScan();

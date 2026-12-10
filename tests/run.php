@@ -237,6 +237,16 @@ check('smaller export of the same picture', call('pair_kind', array('type' => 'J
 check('a crop is just similar', call('pair_kind', array('type' => 'JPEG', 'width' => 1000, 'height' => 1000, 'hash' => 'aaaaaaaaaaaaaaaa'), $master), 'other');
 check('a looser match is just similar', call('pair_kind', array('type' => 'WEBP', 'width' => 1920, 'height' => 1260, 'hash' => 'aaaaaaaaaaaa5555'), $master), 'other');
 
+// --- Disk space. --------------------------------------------------------------------------------
+file_put_contents($dir . '/big.jpg', str_repeat('x', 1000));
+file_put_contents($dir . '/big-300x200.jpg', str_repeat('x', 100));
+file_put_contents($dir . '/big-orig.jpg', str_repeat('x', 5000));
+$GLOBALS['stub']['files'][30] = $dir . '/big.jpg';
+$GLOBALS['stub']['metadata'][30] = array('width' => 10, 'height' => 10, 'original_image' => 'big-orig.jpg', 'sizes' => array('medium' => array('file' => 'big-300x200.jpg'), 'gone' => array('file' => 'big-1x1.jpg')));
+check('an attachment\'s bytes include its sizes and original (missing files count as 0)', call('attachment_bytes', 30), 6100);
+$GLOBALS['stub']['files'][31] = $dir . '/big-300x200.jpg';
+check('savings keep the largest image of each group', call('potential_savings', array('g' => array(30, 31))), array('count' => 1, 'bytes' => 100));
+
 array_map('unlink', glob($dir . '/*'));
 rmdir($dir);
 unlink($uploads . '/2021/02/master-1440x945.jpg');

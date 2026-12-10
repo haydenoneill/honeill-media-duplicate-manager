@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.7.0
+Stable tag: 0.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,11 +14,14 @@ Find exact and visually similar duplicate images in your media library, then saf
 
 Media Duplicate Manager helps you clean up large WordPress media libraries. It finds duplicate images, lets you choose which copy to keep, repoints the references it can find to that image, and then (optionally) deletes the duplicates.
 
-It works in three ways:
+It works in four ways:
 
 * **Exact duplicates** are detected with a SHA-256 hash, so matches are byte-for-byte identical files.
 * **Similar images** are detected with a lightweight perceptual visual hash — useful for compressed, resized, or re-exported versions of the same picture, sorted into "different format", "different size" and other similar images.
 * **Imported thumbnails** are resized copies that an import added to the media library as attachments of their own. They are grouped under their original and can be removed in one go.
+* **Unused media** lists attachments with no references found, so you can review them before deleting.
+
+An **Overview** page shows the library's disk usage and how much each of these could free.
 
 You stay in control of every deletion:
 
@@ -47,8 +50,10 @@ Before deleting, the plugin repoints common references, including every generate
 1. Upload the `honeill-media-duplicate-manager` folder to `/wp-content/plugins/`, or install the ZIP via Plugins > Add New > Upload Plugin.
 2. Activate the plugin through the Plugins menu in WordPress.
 3. Go to **Media > Duplicate Manager**.
-4. Run the Exact Duplicate scan to completion, review a group, choose a master, tick the copies to delete, and merge.
-5. Run the Similar Image scan and review matches manually.
+4. Measure disk usage on the Overview page.
+5. Run the Exact Duplicate scan to completion, review a group, choose a master, tick the copies to delete, and merge (or merge every group using the suggested masters).
+6. Run the Similar Image scan and review matches manually.
+7. Check the Imported Thumbnails and Unused Media tabs.
 
 == Frequently Asked Questions ==
 
@@ -70,11 +75,16 @@ Open the Settings tab and choose "Show dismissed groups again".
 
 == Screenshots ==
 
-1. Exact duplicate groups with a recommended master and per-copy delete controls.
+1. Exact duplicate groups with a suggested master, per-copy delete controls and bulk actions.
 2. Similar image groups detected by visual hash.
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.8.0 =
+* New: Overview page, shown first. It shows how many attachments the site has, how much disk space they use, how much this plugin has freed so far, and how much each category (exact duplicates, similar images, imported thumbnails, unused media) could free.
+* New: Unused Media tab. A usage check counts where every attachment is used, with the same checks a merge uses to repoint references, then lists the ones with no references found, largest first, with their total size. Each one is checked again just before it is deleted. Read the notes on the tab first: "no references found" is not the same as safe to delete.
+* New: every merge, thumbnail clean-up and deletion reports how much disk space it freed, and the Overview keeps a running total.
 
 = 0.7.0 =
 * New: Imported Thumbnails tab. Some imports and migrations add every resized copy of an image to the media library as its own attachment (photo-300x200.jpg next to photo.jpg), often thousands of them. The new check finds attachments named like a resized copy that have no image details of their own and whose original exists, groups them under the original, and shows how many there are and how much space they use.
@@ -153,6 +163,9 @@ Open the Settings tab and choose "Show dismissed groups again".
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.8.0 =
+New Overview page with disk usage and potential savings, an Unused Media view, and space-freed reporting.
 
 = 0.7.0 =
 New Imported Thumbnails tab for libraries where every resized copy became its own attachment, and format/size categories for similar images.
