@@ -26,6 +26,8 @@ Every generated size (`-300x200`, etc.) and the original of a "scaled" upload ar
 - Featured images, WooCommerce product galleries and category images
 - Site icon, site logo, custom logo and header image
 - ACF image, gallery and file fields, including repeater and flexible content sub-fields and options pages
+- Resized URLs that the image's metadata doesn't list (for example `-1440x945.jpg` from a size the theme no longer registers)
+- Yoast SEO's stored social images (og:image and Twitter image)
 
 Plain numbers are only changed where they are known to be image references. Prices, counts, settings and other shortcodes' `ids` are never touched.
 
@@ -44,7 +46,7 @@ The plugin can send basic, non-personal site information (site address, WordPres
 
 ## Development
 
-Git is the source of truth. Releasing: bump `Version:` in the plugin header, `Stable tag:` and the changelog in `readme.txt`, push to `main`, then run `wp-release`. It pushes a signed tag, and the release workflow verifies it, runs Plugin Check and deploys to [WordPress.org](https://plugins.svn.wordpress.org/honeill-media-duplicate-manager/). There is no build step: the plugin is plain PHP, CSS and JS.
+Logic checks that don't need WordPress run with `php tests/run.php` (CI runs them too). Git is the source of truth. Releasing: bump `Version:` in the plugin header, `Stable tag:` and the changelog in `readme.txt`, push to `main`, then run `wp-release`. It pushes a signed tag, and the release workflow verifies it, runs Plugin Check and deploys to [WordPress.org](https://plugins.svn.wordpress.org/honeill-media-duplicate-manager/). There is no build step: the plugin is plain PHP, CSS and JS.
 
 ```
 honeill-media-duplicate-manager.php   main plugin file
@@ -52,6 +54,7 @@ includes/telemetry.php                opt-in usage statistics
 uninstall.php                         cleanup when the plugin is deleted
 assets/admin.css, assets/admin.js     admin screen
 readme.txt                            WordPress.org readme (changelog lives here)
+tests/run.php                         logic checks (not shipped)
 ```
 
 ## Licence
