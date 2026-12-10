@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.5.2
+ * Version: 0.6.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,11 +24,13 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.5.2';
+    public const VERSION = '0.6.0';
 
     private const SHA_META = '_honeill_sha256';
     private const VISUAL_META = '_honeill_visual_hash';
     private const VISUAL_SKIP_META = '_honeill_visual_skipped';
+    /** "{detail}|{colour}|{ratio}": greyscale entropy x100, colour signature (30 hex digits), width/height x1000. */
+    private const VISUAL_INFO_META = '_honeill_visual_info';
     private const SCANNED_META = '_honeill_scanned_at';
 
     private const OPT_DISTANCE = 'honeill_visual_distance';
@@ -36,6 +38,8 @@ final class Honeill_Media_Duplicate_Manager
     private const OPT_DEEP_USAGE = 'honeill_deep_usage';
     private const OPT_DELETE_MODE = 'honeill_delete_mode';
     private const OPT_IGNORED = 'honeill_ignored_signatures';
+    /** Sets of attachment IDs marked "not duplicates of each other" (kept across re-scans). */
+    private const OPT_DISMISSED = 'honeill_dismissed_sets';
 
     private const DEFAULT_BATCH_SIZE = 75;
     private const DEFAULT_VISUAL_DISTANCE = 6;
@@ -46,6 +50,10 @@ final class Honeill_Media_Duplicate_Manager
     private const GROUPS_PER_PAGE = 20;
     /** Most images a similar group can hold, so one bad match can't sweep up hundreds. */
     private const MAX_GROUP_SIZE = 12;
+    /** Detail score (greyscale entropy x100) below which an image counts as low-detail. */
+    private const LOW_DETAIL = 200;
+    /** Largest colour signature difference (summed over 15 channels of 0–255) accepted between two low-detail images. */
+    private const MAX_COLOUR_DISTANCE = 90;
     /** Soft time budget (seconds) for a single scan request. */
     private const SCAN_TIME_BUDGET = 20;
 
@@ -65,6 +73,11 @@ final class Honeill_Media_Duplicate_Manager
         add_action('admin_post_honeill_dismiss_group', array(__CLASS__, 'dismiss_group'));
         add_action('admin_post_honeill_reset_ignored', array(__CLASS__, 'reset_ignored'));
         add_action('admin_post_honeill_save_settings', array(__CLASS__, 'save_settings'));
+        add_action('admin_post_honeill_retry_skipped', array(__CLASS__, 'retry_skipped'));
+        add_action('wp_ajax_honeill_merge', array(__CLASS__, 'ajax_merge'));
+        add_action('wp_ajax_honeill_dismiss', array(__CLASS__, 'ajax_dismiss'));
+        add_action('wp_ajax_honeill_merge_all', array(__CLASS__, 'ajax_merge_all'));
+        add_action('admin_post_honeill_reset_visual', array(__CLASS__, 'reset_visual'));
     }
 
     public static function register_menu(): void
@@ -109,9 +122,36 @@ final class Honeill_Media_Duplicate_Manager
                 'confirmRepoint' => __('You are about to repoint references for %d file(s) to the master. Files will NOT be deleted. Continue?', 'honeill-media-duplicate-manager'),
                 'confirmDismiss' => __('Mark this group as "not duplicates" so it stops appearing?', 'honeill-media-duplicate-manager'),
                 'nothingPicked' => __('Tick at least one copy to delete, or use "Keep all".', 'honeill-media-duplicate-manager'),
-                'masterLabel' => __('Master — kept', 'honeill-media-duplicate-manager'),
-                'keepLabel' => __('Set as master', 'honeill-media-duplicate-manager'),
                 'deleteMode' => self::get_delete_mode(),
+                'ajaxUrl' => admin_url('admin-ajax.php'),
+                'masterText' => __('Master', 'honeill-media-duplicate-manager'),
+                'copyText' => __('This copy', 'honeill-media-duplicate-manager'),
+                'identicalText' => __('Identical file', 'honeill-media-duplicate-manager'),
+                /* translators: %d: visual similarity to the master, as a percentage. */
+                'similarText' => __('%d%% similar', 'honeill-media-duplicate-manager'),
+                'dismissNotice' => __('Dismiss this notice.', 'honeill-media-duplicate-manager'),
+                'requestFailed' => __('The request failed. Reload the page and try again.', 'honeill-media-duplicate-manager'),
+                'selectGroups' => __('Select at least one group first.', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of selected groups. */
+                'confirmBulkMerge' => __('Merge %d selected group(s)? In each one the suggested master is kept and every other copy is repointed to it and permanently deleted. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of selected groups. */
+                'confirmBulkRepoint' => __('Repoint every copy in %d selected group(s) to its suggested master? Files will NOT be deleted. Continue?', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of selected groups. */
+                'confirmBulkDismiss' => __('Mark %d selected group(s) as "not duplicates" so they stop appearing?', 'honeill-media-duplicate-manager'),
+                'confirmMergeAll' => __('Merge every exact duplicate group, on every page? In each one the suggested master is kept and every other copy is repointed to it and permanently deleted. This cannot be undone, so make sure you have a backup. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmMergeAllRepoint' => __('Repoint every copy in every exact duplicate group to its suggested master? Files will NOT be deleted. Continue?', 'honeill-media-duplicate-manager'),
+                /* translators: 1: group being processed, 2: number of groups. */
+                'mergingGroup' => __('Merging group %1$d of %2$d…', 'honeill-media-duplicate-manager'),
+                /* translators: 1: group being processed, 2: number of groups. */
+                'keepingGroup' => __('Updating group %1$d of %2$d…', 'honeill-media-duplicate-manager'),
+                /* translators: 1: groups merged, 2: groups that could not be merged. */
+                'bulkMerged' => __('%1$d group(s) merged. %2$d could not be merged: their cards are still shown.', 'honeill-media-duplicate-manager'),
+                /* translators: 1: groups updated, 2: groups that failed. */
+                'bulkKept' => __('%1$d group(s) marked as "not duplicates". %2$d failed.', 'honeill-media-duplicate-manager'),
+                /* translators: 1: groups handled so far, 2: groups still to go. */
+                'mergeAllProgress' => __('%1$d group(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
+                /* translators: 1: copies merged, 2: groups with problems. */
+                'mergeAllDone' => __('Finished: %1$d copies merged. %2$d group(s) need a look. Reloading…', 'honeill-media-duplicate-manager'),
             )
         );
     }
@@ -176,6 +216,8 @@ final class Honeill_Media_Duplicate_Manager
             'nothing_selected' => __('Nothing was selected to delete.', 'honeill-media-duplicate-manager'),
             'group_dismissed' => __('Group marked as "not duplicates".', 'honeill-media-duplicate-manager'),
             'ignored_reset' => __('Dismissed groups have been cleared.', 'honeill-media-duplicate-manager'),
+            'skips_cleared' => __('Skipped images will be tried again on the next scan.', 'honeill-media-duplicate-manager'),
+            'visual_reset' => __('Visual fingerprints cleared. Run the similar image scan to fingerprint every image again.', 'honeill-media-duplicate-manager'),
         );
 
         if (!isset($messages[$notice])) {
@@ -282,7 +324,20 @@ final class Honeill_Media_Duplicate_Manager
         echo '<h2>' . esc_html__('Similar Image Scan', 'honeill-media-duplicate-manager') . '</h2>';
         echo '<p>' . esc_html__('Similar images are matched by visual hash distance. Always review these manually before deleting — different crops or edits can look alike.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_scan_form('honeill_scan_visual', self::VISUAL_META, self::VISUAL_SKIP_META);
+
+        echo '<form class="honeill-reset-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Clear every visual fingerprint and scan all images again? Duplicate groups will be empty until the scan has run.', 'honeill-media-duplicate-manager') . '">';
+        wp_nonce_field('honeill_reset_visual');
+        echo '<input type="hidden" name="action" value="honeill_reset_visual">';
+        echo '<p class="honeill-muted">' . esc_html__('Images scanned by version 0.5 or earlier have no detail or colour information, which helps keep logos and icons apart. Start again to fingerprint everything with the current method.', 'honeill-media-duplicate-manager') . ' ';
+        submit_button(__('Start the similar scan again', 'honeill-media-duplicate-manager'), 'link', 'submit', false);
+        echo '</p></form>';
         echo '</section>';
+
+        $skipped_reason = self::get_key('skipped');
+        if ($skipped_reason !== '') {
+            self::render_skipped_list($skipped_reason);
+            return;
+        }
 
         $capped = false;
         self::render_groups(self::get_similar_groups($distance, $capped), 'similar');
@@ -299,7 +354,7 @@ final class Honeill_Media_Duplicate_Manager
         $batch = self::get_batch_size();
         $deep = self::is_deep_usage();
         $delete_mode = self::get_delete_mode();
-        $ignored = self::get_ignored_signatures();
+        $ignored = array_merge(array_keys(self::get_ignored_signatures()), self::get_dismissed_sets());
 
         echo '<section class="honeill-panel">';
         echo '<h2>' . esc_html__('Settings', 'honeill-media-duplicate-manager') . '</h2>';
@@ -373,10 +428,6 @@ final class Honeill_Media_Duplicate_Manager
         echo '<div class="honeill-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
         /* translators: 1: number of images indexed so far, 2: total number of images. */
         echo '<p><strong>' . esc_html(sprintf(__('Indexed %1$d of %2$d images', 'honeill-media-duplicate-manager'), min($done + $skipped, $total), $total)) . '</strong>';
-        if ($skipped > 0) {
-            /* translators: %d: number of images skipped because they could not be hashed. */
-            echo ' <span class="honeill-muted">' . esc_html(sprintf(__('(%d skipped — not hashable)', 'honeill-media-duplicate-manager'), $skipped)) . '</span>';
-        }
         echo '</p>';
         /* translators: %d: number of images still to be scanned. */
         echo '<p>' . esc_html(sprintf(__('Remaining: %d', 'honeill-media-duplicate-manager'), $remaining)) . '</p>';
@@ -389,6 +440,185 @@ final class Honeill_Media_Duplicate_Manager
             echo '<p class="honeill-muted">' . esc_html__('Nothing left to scan. Re-run after uploading new images.', 'honeill-media-duplicate-manager') . '</p>';
         }
         echo '</form>';
+
+        if ($skipped > 0) {
+            self::render_skip_breakdown($skipped);
+        }
+    }
+
+    /** @return array<string,string> */
+    private static function skip_reason_labels(): array
+    {
+        return array(
+            'missing' => __('File missing on disk', 'honeill-media-duplicate-manager'),
+            'unsupported' => __('File type not supported (for example SVG)', 'honeill-media-duplicate-manager'),
+            'toolarge' => __('Too large to open on this server', 'honeill-media-duplicate-manager'),
+            'memory' => __('Ran out of memory or time while opening', 'honeill-media-duplicate-manager'),
+            'corrupt' => __('Could not be read (damaged, or a format this server can\'t open)', 'honeill-media-duplicate-manager'),
+            'unknown' => __('Skipped by an earlier version (reason not recorded)', 'honeill-media-duplicate-manager'),
+        );
+    }
+
+    /** @return array<string,int> reason => count */
+    private static function count_skip_reasons(): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live tally for the scan panel.
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT meta_value AS reason, COUNT(DISTINCT post_id) AS total FROM {$wpdb->postmeta} WHERE meta_key = %s GROUP BY meta_value", self::VISUAL_SKIP_META));
+
+        $counts = array();
+        $labels = self::skip_reason_labels();
+        foreach ($rows as $row) {
+            $reason = isset($labels[(string) $row->reason]) ? (string) $row->reason : 'unknown';
+            $counts[$reason] = ($counts[$reason] ?? 0) + (int) $row->total;
+        }
+        arsort($counts);
+
+        return $counts;
+    }
+
+    private static function render_skip_breakdown(int $skipped): void
+    {
+        $labels = self::skip_reason_labels();
+
+        echo '<div class="honeill-skips">';
+        /* translators: %d: number of images that could not be fingerprinted. */
+        echo '<p><strong>' . esc_html(sprintf(_n('%d image could not be fingerprinted:', '%d images could not be fingerprinted:', $skipped, 'honeill-media-duplicate-manager'), $skipped)) . '</strong></p><ul>';
+        foreach (self::count_skip_reasons() as $reason => $count) {
+            $url = self::admin_url('similar', array('skipped' => $reason));
+            echo '<li><a href="' . esc_url($url) . '">' . esc_html($labels[$reason]) . '</a>: ' . esc_html(number_format_i18n($count)) . '</li>';
+        }
+        echo '</ul>';
+
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        wp_nonce_field('honeill_retry_skipped');
+        echo '<input type="hidden" name="action" value="honeill_retry_skipped">';
+        submit_button(__('Retry all skipped images', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false);
+        echo '</form></div>';
+    }
+
+    /** The images skipped for one reason, so they can be checked by hand. */
+    private static function render_skipped_list(string $reason): void
+    {
+        global $wpdb;
+
+        $labels = self::skip_reason_labels();
+        if (!isset($labels[$reason])) {
+            return;
+        }
+
+        $per_page = 50;
+        $page = max(1, self::get_int('paged') ?: 1);
+        $known = array_diff(array_keys($labels), array('unknown'));
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Admin listing; the IN() placeholders are generated from a fixed list.
+        if ($reason === 'unknown') {
+            $in = implode(',', array_fill(0, count($known), '%s'));
+            $where = $wpdb->prepare("meta_key = %s AND meta_value NOT IN ($in)", array_merge(array(self::VISUAL_SKIP_META), $known));
+        } else {
+            $where = $wpdb->prepare('meta_key = %s AND meta_value = %s', self::VISUAL_SKIP_META, $reason);
+        }
+        $total = (int) $wpdb->get_var("SELECT COUNT(DISTINCT post_id) FROM {$wpdb->postmeta} WHERE {$where}");
+        $ids = array_map('absint', $wpdb->get_col($wpdb->prepare("SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE {$where} ORDER BY post_id ASC LIMIT %d OFFSET %d", $per_page, ($page - 1) * $per_page)));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+
+        echo '<section class="honeill-panel">';
+        echo '<p><a href="' . esc_url(self::admin_url('similar')) . '">&larr; ' . esc_html__('Back to similar images', 'honeill-media-duplicate-manager') . '</a></p>';
+        /* translators: 1: reason images were skipped, 2: number of images. */
+        echo '<h2>' . esc_html(sprintf(__('Skipped: %1$s (%2$s)', 'honeill-media-duplicate-manager'), $labels[$reason], number_format_i18n($total))) . '</h2>';
+
+        echo '<table class="widefat striped"><thead><tr>';
+        foreach (array(__('ID', 'honeill-media-duplicate-manager'), __('File', 'honeill-media-duplicate-manager'), __('Type', 'honeill-media-duplicate-manager'), __('Dimensions', 'honeill-media-duplicate-manager'), __('File size', 'honeill-media-duplicate-manager')) as $heading) {
+            echo '<th scope="col">' . esc_html($heading) . '</th>';
+        }
+        echo '</tr></thead><tbody>';
+        foreach ($ids as $id) {
+            $file = (string) get_attached_file($id);
+            $details = self::image_details($id);
+            $edit = get_edit_post_link($id);
+            echo '<tr><td>' . ($edit ? '<a href="' . esc_url($edit) . '">' . esc_html((string) $id) . '</a>' : esc_html((string) $id)) . '</td>';
+            echo '<td><code>' . esc_html($file !== '' ? wp_basename($file) : '—') . '</code></td>';
+            echo '<td>' . esc_html($details['type']) . '</td>';
+            echo '<td>' . esc_html($details['dimensions']) . '</td>';
+            echo '<td>' . esc_html($file !== '' && is_readable($file) ? size_format((int) filesize($file)) : '—') . '</td></tr>';
+        }
+        echo '</tbody></table>';
+
+        $pages = (int) ceil($total / $per_page);
+        if ($pages > 1) {
+            $links = paginate_links(array(
+                'base' => add_query_arg('paged', '%#%', self::admin_url('similar', array('skipped' => $reason))),
+                'format' => '',
+                'current' => $page,
+                'total' => $pages,
+            ));
+            echo '<nav class="honeill-pagination">' . wp_kses_post((string) $links) . '</nav>';
+        }
+
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        wp_nonce_field('honeill_retry_skipped');
+        echo '<input type="hidden" name="action" value="honeill_retry_skipped">';
+        echo '<input type="hidden" name="reason" value="' . esc_attr($reason) . '">';
+        submit_button(__('Retry these images', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false);
+        echo '</form></section>';
+    }
+
+    /** Type and pixel dimensions, from the attachment's metadata or, failing that, the file itself. */
+    private static function image_details(int $id): array
+    {
+        $meta = wp_get_attachment_metadata($id);
+        $width = isset($meta['width']) ? (int) $meta['width'] : 0;
+        $height = isset($meta['height']) ? (int) $meta['height'] : 0;
+
+        if (!$width || !$height) {
+            $file = (string) get_attached_file($id);
+            $dims = $file !== '' && is_readable($file) ? @getimagesize($file) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- unreadable files just show no dimensions
+            if (is_array($dims)) {
+                $width = (int) $dims[0];
+                $height = (int) $dims[1];
+            }
+        }
+
+        $mime = (string) get_post_mime_type($id);
+
+        return array(
+            'width' => $width,
+            'height' => $height,
+            'dimensions' => $width && $height ? $width . ' × ' . $height : '—',
+            'type' => $mime !== '' ? strtoupper((string) preg_replace('#^image/#', '', $mime)) : '—',
+        );
+    }
+
+    public static function retry_skipped(): void
+    {
+        self::verify_action('honeill_retry_skipped');
+        global $wpdb;
+
+        $reason = self::post_key('reason');
+        if ($reason !== '' && isset(self::skip_reason_labels()[$reason])) {
+            // Versions before 0.6 stored "1" instead of a reason.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_query_meta_key, WordPress.DB.SlowDBQuery.slow_query_meta_value -- Clearing this plugin's own bookkeeping meta.
+            $wpdb->delete($wpdb->postmeta, array('meta_key' => self::VISUAL_SKIP_META, 'meta_value' => $reason === 'unknown' ? '1' : $reason));
+        } else {
+            delete_post_meta_by_key(self::VISUAL_SKIP_META);
+        }
+
+        wp_safe_redirect(self::admin_url('similar', array('honeill_notice' => 'skips_cleared')));
+        exit;
+    }
+
+    /** Forget every visual fingerprint, so the similar scan starts again with the current method. */
+    public static function reset_visual(): void
+    {
+        self::verify_action('honeill_reset_visual');
+
+        delete_post_meta_by_key(self::VISUAL_META);
+        delete_post_meta_by_key(self::VISUAL_INFO_META);
+        delete_post_meta_by_key(self::VISUAL_SKIP_META);
+
+        wp_safe_redirect(self::admin_url('similar', array('honeill_notice' => 'visual_reset')));
+        exit;
     }
 
     private static function render_groups(array $groups, string $mode): void
@@ -414,6 +644,8 @@ final class Honeill_Media_Duplicate_Manager
         echo '</p>';
         self::render_pagination($mode, $page, $pages);
 
+        self::render_bulk_bar($mode, $total);
+
         foreach ($groups as $signature => $ids) {
             $items = self::build_group_items($ids);
 
@@ -423,26 +655,30 @@ final class Honeill_Media_Duplicate_Manager
 
             usort($items, array(__CLASS__, 'sort_items_by_keep_priority'));
             $recommended_master = (int) $items[0]['id'];
+            $group_ids = implode(',', wp_list_pluck($items, 'id'));
+            $heading_id = 'honeill-group-' . md5((string) $signature);
 
-            echo '<section class="honeill-group">';
+            echo '<section class="honeill-group" aria-labelledby="' . esc_attr($heading_id) . '" data-signature="' . esc_attr((string) $signature) . '" data-ids="' . esc_attr($group_ids) . '" data-suggested="' . esc_attr((string) $recommended_master) . '">';
             echo '<div class="honeill-group__header"><div>';
-            echo '<h2>' . esc_html($mode === 'exact' ? __('Exact duplicate group', 'honeill-media-duplicate-manager') : __('Possible duplicate group', 'honeill-media-duplicate-manager')) . '</h2>';
+            echo '<label class="honeill-group__select"><input type="checkbox" class="honeill-bulk-select"> ' . esc_html__('Select', 'honeill-media-duplicate-manager') . '<span class="screen-reader-text"> ' . esc_html__('this group', 'honeill-media-duplicate-manager') . '</span></label>';
+            echo '<h2 id="' . esc_attr($heading_id) . '">' . esc_html($mode === 'exact' ? __('Exact duplicate group', 'honeill-media-duplicate-manager') : __('Possible duplicate group', 'honeill-media-duplicate-manager')) . '</h2>';
             echo '<p class="honeill-muted">' . esc_html__('Pick one master to keep. Tick only the copies you want deleted — leave the rest and they stay untouched.', 'honeill-media-duplicate-manager') . '</p>';
             echo '</div>';
             /* translators: %d: number of images in this duplicate group. */
             echo '<span class="honeill-badge">' . esc_html(sprintf(_n('%d image', '%d images', count($items), 'honeill-media-duplicate-manager'), count($items))) . '</span>';
             echo '</div>';
 
-            // Merge form.
+            // Merge form (sent in the background when JavaScript is available).
             echo '<form class="honeill-merge-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
             wp_nonce_field('honeill_merge_duplicates');
             echo '<input type="hidden" name="action" value="honeill_merge_duplicates">';
             echo '<input type="hidden" name="mode" value="' . esc_attr($mode) . '">';
             echo '<input type="hidden" name="signature" value="' . esc_attr((string) $signature) . '">';
 
+            $master_hash = (string) $items[0]['hash'];
             echo '<div class="honeill-grid">';
             foreach ($items as $item) {
-                self::render_group_card($item, $recommended_master);
+                self::render_group_card($item, $recommended_master, $mode, $master_hash);
             }
             echo '</div>';
 
@@ -458,7 +694,7 @@ final class Honeill_Media_Duplicate_Manager
             wp_nonce_field('honeill_dismiss_group');
             echo '<input type="hidden" name="action" value="honeill_dismiss_group">';
             echo '<input type="hidden" name="mode" value="' . esc_attr($mode) . '">';
-            echo '<input type="hidden" name="signature" value="' . esc_attr((string) $signature) . '">';
+            echo '<input type="hidden" name="group_ids" value="' . esc_attr($group_ids) . '">';
             echo '<button type="submit" class="button button-link honeill-dismiss">' . esc_html__('Keep all — these are not duplicates', 'honeill-media-duplicate-manager') . '</button>';
             echo '</form>';
 
@@ -466,6 +702,40 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         self::render_pagination($mode, $page, $pages);
+        self::render_compare_dialog();
+    }
+
+    private static function render_bulk_bar(string $mode, int $total): void
+    {
+        echo '<div class="honeill-bulk" data-mode="' . esc_attr($mode) . '" data-merge-all-nonce="' . esc_attr(wp_create_nonce('honeill_merge_all')) . '">';
+        echo '<label><input type="checkbox" class="honeill-bulk-all"> ' . esc_html__('Select all groups on this page', 'honeill-media-duplicate-manager') . '</label>';
+        if ($mode === 'exact') {
+            echo '<button type="button" class="button honeill-bulk-merge">' . esc_html__('Merge selected using suggested masters', 'honeill-media-duplicate-manager') . '</button>';
+        }
+        echo '<button type="button" class="button honeill-bulk-dismiss">' . esc_html__('Keep all in selected groups', 'honeill-media-duplicate-manager') . '</button>';
+        if ($mode === 'exact') {
+            /* translators: %d: total number of exact duplicate groups on every page. */
+            echo '<button type="button" class="button button-primary honeill-merge-all">' . esc_html(sprintf(_n('Merge all %d group using suggested masters', 'Merge all %d groups using suggested masters', $total, 'honeill-media-duplicate-manager'), $total)) . '</button>';
+        }
+        echo '<p class="honeill-bulk__status" role="status" aria-live="polite"></p>';
+        echo '</div>';
+    }
+
+    /** One shared dialog for comparing a copy with the master at a larger size. */
+    private static function render_compare_dialog(): void
+    {
+        echo '<dialog class="honeill-compare" aria-labelledby="honeill-compare-title">';
+        echo '<div class="honeill-compare__header"><h2 id="honeill-compare-title">' . esc_html__('Compare with the master', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<button type="button" class="button honeill-compare__close">' . esc_html__('Close', 'honeill-media-duplicate-manager') . '</button></div>';
+        echo '<div class="honeill-compare__modes" role="group" aria-label="' . esc_attr__('Comparison view', 'honeill-media-duplicate-manager') . '">';
+        echo '<button type="button" class="button" data-view="side" aria-pressed="true">' . esc_html__('Side by side', 'honeill-media-duplicate-manager') . '</button>';
+        echo '<button type="button" class="button" data-view="overlay" aria-pressed="false">' . esc_html__('Overlay', 'honeill-media-duplicate-manager') . '</button>';
+        echo '<label class="honeill-compare__fade" hidden>' . esc_html__('Fade between them', 'honeill-media-duplicate-manager') . ' <input type="range" min="0" max="100" value="50"></label>';
+        echo '</div>';
+        echo '<div class="honeill-compare__stage" data-view="side">';
+        echo '<figure><img class="honeill-compare__master" alt=""><figcaption>' . esc_html__('Master', 'honeill-media-duplicate-manager') . ': <span class="honeill-compare__master-info"></span></figcaption></figure>';
+        echo '<figure><img class="honeill-compare__copy" alt=""><figcaption>' . esc_html__('This copy', 'honeill-media-duplicate-manager') . ': <span class="honeill-compare__copy-info"></span></figcaption></figure>';
+        echo '</div></dialog>';
     }
 
     private static function render_pagination(string $tab, int $page, int $pages): void
@@ -487,12 +757,13 @@ final class Honeill_Media_Duplicate_Manager
         }
     }
 
-    private static function render_group_card(array $item, int $recommended_master): void
+    private static function render_group_card(array $item, int $recommended_master, string $mode, string $master_hash): void
     {
         $id = (int) $item['id'];
         $is_master = $id === $recommended_master;
+        $info = $item['dimensions'] . ' · ' . $item['type'] . ' · ' . $item['size'];
 
-        echo '<article class="honeill-card' . ($is_master ? ' is-master' : '') . '" data-id="' . esc_attr((string) $id) . '">';
+        echo '<article class="honeill-card' . ($is_master ? ' is-master' : '') . '" data-id="' . esc_attr((string) $id) . '" data-hash="' . esc_attr($item['hash']) . '" data-large="' . esc_url($item['large']) . '" data-info="' . esc_attr($info) . '">';
         echo '<div class="honeill-card__image">' . wp_get_attachment_image($id, 'medium', false, array('loading' => 'lazy')) . '</div>';
         echo '<div class="honeill-card__body">';
 
@@ -509,18 +780,44 @@ final class Honeill_Media_Duplicate_Manager
         echo '<dl>';
         echo '<dt>' . esc_html__('ID', 'honeill-media-duplicate-manager') . '</dt><dd>' . esc_html((string) $id) . '</dd>';
         echo '<dt>' . esc_html__('File', 'honeill-media-duplicate-manager') . '</dt><dd><code>' . esc_html($item['filename']) . '</code></dd>';
+        echo '<dt>' . esc_html__('Dimensions', 'honeill-media-duplicate-manager') . '</dt><dd>' . esc_html($item['dimensions']) . '</dd>';
+        echo '<dt>' . esc_html__('Type', 'honeill-media-duplicate-manager') . '</dt><dd>' . esc_html($item['type']) . '</dd>';
         echo '<dt>' . esc_html__('Size', 'honeill-media-duplicate-manager') . '</dt><dd>' . esc_html($item['size']) . '</dd>';
         echo '<dt>' . esc_html__('Uploaded', 'honeill-media-duplicate-manager') . '</dt><dd>' . esc_html($item['date']) . '</dd>';
         /* translators: %d: number of places this image is used. */
         $usage_text = sprintf(_n('%d place', '%d places', $item['usage'], 'honeill-media-duplicate-manager'), $item['usage']);
         echo '<dt>' . esc_html__('Used in', 'honeill-media-duplicate-manager') . '</dt><dd>' . esc_html($usage_text) . '</dd>';
+        echo '<dt>' . esc_html__('Match', 'honeill-media-duplicate-manager') . '</dt><dd class="honeill-card__match">' . esc_html(self::match_label($mode, $is_master, $item['hash'], $master_hash)) . '</dd>';
         echo '</dl>';
 
+        echo '<p class="honeill-card__links">';
+        echo '<button type="button" class="button button-small honeill-compare-open"' . ($is_master ? ' hidden' : '') . '>' . esc_html__('Compare with master', 'honeill-media-duplicate-manager') . '</button> ';
         $edit = get_edit_post_link($id);
         if ($edit) {
-            echo '<a href="' . esc_url($edit) . '" target="_blank" rel="noopener">' . esc_html__('Edit attachment', 'honeill-media-duplicate-manager') . '</a>';
+            echo '<a href="' . esc_url($edit) . '" target="_blank" rel="noopener">' . esc_html__('Edit attachment', 'honeill-media-duplicate-manager') . '<span class="screen-reader-text"> ' . esc_html__('(opens in a new tab)', 'honeill-media-duplicate-manager') . '</span></a>';
         }
-        echo '</div></article>';
+        echo '</p></div></article>';
+    }
+
+    private static function match_label(string $mode, bool $is_master, string $hash, string $master_hash): string
+    {
+        if ($is_master) {
+            return __('Master', 'honeill-media-duplicate-manager');
+        }
+        if ($mode === 'exact') {
+            return __('Identical file', 'honeill-media-duplicate-manager');
+        }
+        if ($hash === '' || $master_hash === '') {
+            return '—';
+        }
+        /* translators: %d: visual similarity to the master, as a percentage. */
+        return sprintf(__('%d%% similar', 'honeill-media-duplicate-manager'), self::similarity_percent($hash, $master_hash));
+    }
+
+    /** Share of the 64 fingerprint bits two images have in common. */
+    private static function similarity_percent(string $hash_a, string $hash_b): int
+    {
+        return (int) round((64 - min(64, self::hamming_distance($hash_a, $hash_b))) / 64 * 100);
     }
 
     /* ---------------------------------------------------------------------
@@ -568,17 +865,21 @@ final class Honeill_Media_Duplicate_Manager
 
         foreach ($ids as $attachment_id) {
             // Mark skipped BEFORE decoding: if an oversized or corrupt image kills the request,
-            // the next batch moves past it instead of retrying it forever.
-            update_post_meta($attachment_id, self::VISUAL_SKIP_META, 1);
+            // the next batch moves past it instead of retrying it forever (and it is reported as
+            // having run out of memory).
+            update_post_meta($attachment_id, self::VISUAL_SKIP_META, 'memory');
 
-            $file = self::visual_source_file($attachment_id);
-            $hash = $file !== '' ? self::create_visual_hash($file) : null;
+            $reason = '';
+            $file = self::visual_source_file($attachment_id, $reason);
+            $fingerprint = $file !== '' ? self::create_visual_fingerprint($file, $reason) : null;
 
-            if ($hash) {
-                update_post_meta($attachment_id, self::VISUAL_META, $hash);
+            if ($fingerprint) {
+                update_post_meta($attachment_id, self::VISUAL_META, $fingerprint['hash']);
+                update_post_meta($attachment_id, self::VISUAL_INFO_META, $fingerprint['info']);
                 delete_post_meta($attachment_id, self::VISUAL_SKIP_META);
+            } else {
+                update_post_meta($attachment_id, self::VISUAL_SKIP_META, $reason !== '' ? $reason : 'corrupt');
             }
-            // Otherwise un-hashable (SVG, corrupt, unsupported, too large) — it stays skipped.
 
             update_post_meta($attachment_id, self::SCANNED_META, current_time('mysql'));
 
@@ -640,6 +941,7 @@ final class Honeill_Media_Duplicate_Manager
     {
         self::verify_action('honeill_reset_ignored');
         delete_option(self::OPT_IGNORED);
+        delete_option(self::OPT_DISMISSED);
         wp_safe_redirect(self::admin_url('settings', array('honeill_notice' => 'ignored_reset')));
         exit;
     }
@@ -648,18 +950,144 @@ final class Honeill_Media_Duplicate_Manager
     {
         self::verify_action('honeill_dismiss_group');
 
-        $mode = self::post_key('mode', 'exact');
-        $signature = self::post_text('signature');
-        $tab = $mode === 'similar' ? 'similar' : 'exact';
-
-        if ($signature !== '') {
-            $ignored = self::get_ignored_signatures();
-            $ignored[$signature] = time();
-            update_option(self::OPT_IGNORED, $ignored);
-        }
+        $tab = self::post_key('mode', 'exact') === 'similar' ? 'similar' : 'exact';
+        self::dismiss_ids(self::parse_id_list(self::post_text('group_ids')));
 
         wp_safe_redirect(self::admin_url($tab, array('honeill_notice' => 'group_dismissed')));
         exit;
+    }
+
+    /**
+     * Remember that these images are not duplicates of each other. The group stays hidden through
+     * re-scans, and only comes back if a new image joins it.
+     *
+     * @param int[] $ids
+     */
+    private static function dismiss_ids(array $ids): bool
+    {
+        $ids = array_values(array_filter($ids, static function (int $id): bool {
+            return get_post_type($id) === 'attachment';
+        }));
+        if (count($ids) < 2) {
+            return false;
+        }
+        sort($ids, SORT_NUMERIC);
+
+        $sets = self::get_dismissed_sets();
+        $sets[] = $ids;
+        update_option(self::OPT_DISMISSED, $sets, false);
+
+        return true;
+    }
+
+    /** @return int[][] */
+    private static function get_dismissed_sets(): array
+    {
+        $sets = get_option(self::OPT_DISMISSED, array());
+        return is_array($sets) ? array_values(array_filter($sets, 'is_array')) : array();
+    }
+
+    /**
+     * True when every image in the group was marked "not duplicates" together.
+     *
+     * @param int[] $ids
+     * @param int[][] $sets
+     */
+    private static function is_dismissed(array $ids, array $sets): bool
+    {
+        foreach ($sets as $set) {
+            if (!array_diff($ids, array_map('intval', $set))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return int[] */
+    private static function parse_id_list(string $list): array
+    {
+        return array_values(array_unique(array_filter(array_map('absint', explode(',', $list)))));
+    }
+
+    /* ---------------------------------------------------------------------
+     * Background (AJAX) actions
+     * ------------------------------------------------------------------- */
+
+    private static function verify_ajax(string $action): void
+    {
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(array('message' => __('You do not have permission to do this.', 'honeill-media-duplicate-manager')), 403);
+        }
+        if (!check_ajax_referer($action, '_wpnonce', false)) {
+            wp_send_json_error(array('message' => __('This page has expired. Reload it and try again.', 'honeill-media-duplicate-manager')), 403);
+        }
+    }
+
+    /** Merge one group without reloading the page. */
+    public static function ajax_merge(): void
+    {
+        self::verify_ajax('honeill_merge_duplicates');
+
+        $mode = self::post_key('mode', 'exact') === 'similar' ? 'similar' : 'exact';
+        $merge_ids = self::post_int_array('merge_ids');
+        if (empty($merge_ids)) {
+            wp_send_json_error(array('message' => __('Nothing was selected to delete.', 'honeill-media-duplicate-manager')));
+        }
+
+        $result = self::merge_group($mode, self::post_int('keep_id'), $merge_ids);
+        $message = self::merge_result_message(self::get_delete_mode(), $result['done'], $result['refs'], $result['skipped']);
+
+        wp_send_json_success(array('result' => $result, 'type' => $message['type'], 'message' => $message['text']));
+    }
+
+    /** "Keep all" for one group without reloading the page. */
+    public static function ajax_dismiss(): void
+    {
+        self::verify_ajax('honeill_dismiss_group');
+
+        if (!self::dismiss_ids(self::parse_id_list(self::post_text('group_ids')))) {
+            wp_send_json_error(array('message' => __('That group no longer exists. Reload the page.', 'honeill-media-duplicate-manager')));
+        }
+        wp_send_json_success(array('message' => __('Group marked as "not duplicates".', 'honeill-media-duplicate-manager')));
+    }
+
+    /**
+     * Merge the next exact group using its suggested master, deleting every other copy. The page calls
+     * this repeatedly until nothing is left, so each request stays short on big libraries. It sends back
+     * every group it has already handled, so a group that couldn't be fully merged (or safe mode, where
+     * the copies stay) is never picked twice.
+     */
+    public static function ajax_merge_all(): void
+    {
+        self::verify_ajax('honeill_merge_all');
+
+        $skip = array_flip(array_map('sanitize_text_field', (array) self::post_text_array('skip')));
+        $groups = array_diff_key(self::get_exact_duplicate_groups(), $skip);
+
+        foreach ($groups as $signature => $ids) {
+            $items = self::build_group_items($ids);
+            if (count($items) < 2) {
+                $skip[$signature] = true;
+                continue;
+            }
+            usort($items, array(__CLASS__, 'sort_items_by_keep_priority'));
+            $keep_id = (int) $items[0]['id'];
+            $merge_ids = array_slice(wp_list_pluck($items, 'id'), 1);
+
+            $result = self::merge_group('exact', $keep_id, $merge_ids);
+            $message = self::merge_result_message(self::get_delete_mode(), $result['done'], $result['refs'], $result['skipped']);
+
+            wp_send_json_success(array(
+                'finished' => false,
+                'signature' => (string) $signature,
+                'result' => $result,
+                'type' => $message['type'],
+                'message' => $message['text'],
+                'remaining' => max(0, count($groups) - 1),
+            ));
+        }
+
+        wp_send_json_success(array('finished' => true, 'remaining' => 0));
     }
 
     /* ---------------------------------------------------------------------
@@ -1580,6 +2008,7 @@ final class Honeill_Media_Duplicate_Manager
                 continue;
             }
 
+            $details = self::image_details($id);
             $items[] = array(
                 'id' => $id,
                 'filename' => wp_basename($file),
@@ -1588,6 +2017,12 @@ final class Honeill_Media_Duplicate_Manager
                 'date' => get_the_date('', $id) ?: '',
                 'timestamp' => (int) strtotime((string) $post->post_date_gmt),
                 'usage' => self::count_attachment_usage($id),
+                'width' => $details['width'],
+                'height' => $details['height'],
+                'dimensions' => $details['dimensions'],
+                'type' => $details['type'],
+                'hash' => (string) get_post_meta($id, self::VISUAL_META, true),
+                'large' => (string) wp_get_attachment_image_url($id, 'large'),
             );
         }
 
@@ -1600,10 +2035,19 @@ final class Honeill_Media_Duplicate_Manager
         if (!empty($a['missing']) !== !empty($b['missing'])) {
             return empty($a['missing']) ? -1 : 1;
         }
-        if ($a['usage'] !== $b['usage']) {
-            return $b['usage'] <=> $a['usage'];
+        // Then: the copy that's used on the site, the highest resolution, the oldest upload.
+        if (($a['usage'] > 0) !== ($b['usage'] > 0)) {
+            return $a['usage'] > 0 ? -1 : 1;
         }
-        return $a['timestamp'] <=> $b['timestamp'];
+        $pixels_a = ($a['width'] ?? 0) * ($a['height'] ?? 0);
+        $pixels_b = ($b['width'] ?? 0) * ($b['height'] ?? 0);
+        if ($pixels_a !== $pixels_b) {
+            return $pixels_b <=> $pixels_a;
+        }
+        if ($a['timestamp'] !== $b['timestamp']) {
+            return $a['timestamp'] <=> $b['timestamp'];
+        }
+        return $a['id'] <=> $b['id'];
     }
 
     private static function count_attachment_usage(int $attachment_id): int
@@ -1652,14 +2096,16 @@ final class Honeill_Media_Duplicate_Manager
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
         $ignored = self::get_ignored_signatures();
+        $dismissed = self::get_dismissed_sets();
         $groups = array();
 
         foreach ($rows as $row) {
             $signature = 'sha:' . $row->hash;
-            if (isset($ignored[$signature])) {
+            $ids = array_map('absint', explode(',', $row->ids));
+            if (isset($ignored[$signature]) || self::is_dismissed($ids, $dismissed)) {
                 continue;
             }
-            $groups[$signature] = array_map('absint', explode(',', $row->ids));
+            $groups[$signature] = $ids;
         }
 
         return $groups;
@@ -1677,8 +2123,9 @@ final class Honeill_Media_Duplicate_Manager
         // of an original by design, so they are left out.
         $rows = $wpdb->get_results(
             $wpdb->prepare(
-                "SELECT m.meta_value AS hash, GROUP_CONCAT(m.post_id) AS ids
+                "SELECT m.meta_value AS hash, GROUP_CONCAT(m.post_id) AS ids, MIN(i.meta_value) AS info
                 FROM {$wpdb->postmeta} m
+                LEFT JOIN {$wpdb->postmeta} i ON i.post_id = m.post_id AND i.meta_key = %s
                 WHERE m.meta_key = %s AND m.meta_value != ''
                     AND NOT EXISTS (
                         SELECT 1 FROM {$wpdb->postmeta} c WHERE c.post_id = m.post_id AND c.meta_key = '_wp_attachment_context'
@@ -1686,6 +2133,7 @@ final class Honeill_Media_Duplicate_Manager
                 GROUP BY m.meta_value
                 ORDER BY MIN(m.post_id) ASC
                 LIMIT %d",
+                self::VISUAL_INFO_META,
                 self::VISUAL_META,
                 self::MAX_DISTINCT_HASHES + 1
             )
@@ -1699,14 +2147,17 @@ final class Honeill_Media_Duplicate_Manager
 
         $hashes = array();
         $members = array();
+        $infos = array();
         foreach ($rows as $i => $row) {
             $hashes[$i] = (string) $row->hash;
             $members[$i] = array_map('absint', explode(',', $row->ids));
+            $infos[$i] = (string) $row->info;
         }
 
-        $clusters = self::cluster_by_anchor($hashes, $members, $max_distance, self::MAX_GROUP_SIZE);
+        $clusters = self::cluster_by_anchor($hashes, $members, $max_distance, self::MAX_GROUP_SIZE, $infos);
 
         $ignored = self::get_ignored_signatures();
+        $dismissed = self::get_dismissed_sets();
         $groups = array();
 
         foreach ($clusters as $ids) {
@@ -1715,7 +2166,7 @@ final class Honeill_Media_Duplicate_Manager
                 continue;
             }
             $signature = self::similar_signature($ids);
-            if (isset($ignored[$signature])) {
+            if (isset($ignored[$signature]) || self::is_dismissed($ids, $dismissed)) {
                 continue;
             }
             $groups[$signature] = $ids;
@@ -1731,9 +2182,10 @@ final class Honeill_Media_Duplicate_Manager
      *
      * @param array<int,string> $hashes  distinct hashes, in priority order
      * @param array<int,int[]>  $members attachment IDs sharing each hash
+     * @param array<int,string> $infos   VISUAL_INFO_META per hash ('' when scanned by an older version)
      * @return int[][]
      */
-    private static function cluster_by_anchor(array $hashes, array $members, int $max_distance, int $max_size): array
+    private static function cluster_by_anchor(array $hashes, array $members, int $max_distance, int $max_size, array $infos = array()): array
     {
         $nibbles = array();
         foreach ($hashes as $i => $hash) {
@@ -1753,7 +2205,11 @@ final class Honeill_Media_Duplicate_Manager
 
             for ($k = $pos + 1, $n = count($keys); $k < $n && count($ids) < $max_size; $k++) {
                 $j = $keys[$k];
-                if (isset($assigned[$j]) || self::nibble_distance($nibbles[$i], $nibbles[$j], $max_distance) > $max_distance) {
+                if (isset($assigned[$j])) {
+                    continue;
+                }
+                $distance = self::nibble_distance($nibbles[$i], $nibbles[$j], $max_distance);
+                if ($distance > $max_distance || !self::visually_compatible($infos[$i] ?? '', $infos[$j] ?? '', $distance, $max_distance)) {
                     continue;
                 }
                 $assigned[$j] = true;
@@ -1771,6 +2227,45 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         return $clusters;
+    }
+
+    /**
+     * Extra checks on top of the dHash distance. Low-detail images (logos on white, icons, flat
+     * illustrations) produce near-identical hashes even when they are different pictures, so they
+     * must also match in colour and much more closely in shape. Different shapes (aspect ratios)
+     * are only accepted when the match is very close.
+     */
+    private static function visually_compatible(string $info_a, string $info_b, int $distance, int $max_distance): bool
+    {
+        $a = self::parse_visual_info($info_a);
+        $b = self::parse_visual_info($info_b);
+        if ($a === null || $b === null) {
+            return true; // fingerprinted by an older version: hash distance only
+        }
+
+        $strict = max(1, intdiv($max_distance, 2));
+
+        if ($a['detail'] < self::LOW_DETAIL || $b['detail'] < self::LOW_DETAIL) {
+            if ($distance > $strict || self::colour_distance($a['colour'], $b['colour']) > self::MAX_COLOUR_DISTANCE) {
+                return false;
+            }
+        }
+
+        if ($a['ratio'] > 0 && $b['ratio'] > 0 && abs($a['ratio'] - $b['ratio']) > max($a['ratio'], $b['ratio']) * 0.05) {
+            return $distance <= $strict;
+        }
+
+        return true;
+    }
+
+    /** @return array{detail:int,colour:string,ratio:int}|null */
+    private static function parse_visual_info(string $info): ?array
+    {
+        $parts = explode('|', $info);
+        if (count($parts) !== 3) {
+            return null;
+        }
+        return array('detail' => (int) $parts[0], 'colour' => $parts[1], 'ratio' => (int) $parts[2]);
     }
 
     /**
@@ -1803,10 +2298,11 @@ final class Honeill_Media_Duplicate_Manager
      * The file to fingerprint: the smallest generated size with the original's aspect ratio
      * (never a cropped thumbnail, which would hash a different picture), else the full file.
      */
-    private static function visual_source_file(int $attachment_id): string
+    private static function visual_source_file(int $attachment_id, string &$reason = ''): string
     {
         $file = (string) get_attached_file($attachment_id);
         if ($file === '' || !is_readable($file)) {
+            $reason = 'missing';
             return '';
         }
 
@@ -1833,76 +2329,287 @@ final class Honeill_Media_Duplicate_Manager
             }
         }
 
+        // No usable generated size (often no metadata at all): hash the file itself. Imagick can
+        // shrink very large images while decoding, so only GD-only servers have to skip them.
         $dims = @getimagesize($file); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- unreadable/unsupported files simply aren't hashed
-        if (is_array($dims) && ((int) $dims[0] * (int) $dims[1]) > self::MAX_VISUAL_PIXELS) {
+        if (is_array($dims) && ((int) $dims[0] * (int) $dims[1]) > self::MAX_VISUAL_PIXELS && !class_exists('Imagick')) {
+            $reason = 'toolarge';
             return '';
         }
 
         return $file;
     }
 
-    private static function create_visual_hash(string $file): ?string
+    /**
+     * A visual fingerprint: the dHash (64 bits as hex), plus how much detail the image has and its
+     * rough colours, so flat logos and icons that hash alike can be told apart.
+     *
+     * @return array{hash:string,info:string}|null
+     */
+    private static function create_visual_fingerprint(string $file, string &$reason = ''): ?array
     {
-        if (!function_exists('imagecreatetruecolor')) {
+        $grids = self::read_pixel_grids($file, $reason);
+        if ($grids === null) {
             return null;
         }
 
-        $source = self::create_image_resource($file);
-        if (!$source) {
+        return array(
+            'hash' => self::dhash_from_grid($grids['dhash']),
+            'info' => self::detail_score($grids['stats']) . '|' . self::colour_signature($grids['stats']) . '|' . $grids['ratio'],
+        );
+    }
+
+    /**
+     * Decode the image once, with GD where it can, otherwise Imagick, and return two small RGB grids:
+     * 9x8 for the dHash and 16x16 for the detail and colour measures.
+     *
+     * @return array{dhash:array<int,array<int,int[]>>,stats:array<int,array<int,int[]>>,ratio:int}|null
+     */
+    private static function read_pixel_grids(string $file, string &$reason = ''): ?array
+    {
+        $type = wp_check_filetype($file);
+        $mime = isset($type['type']) ? (string) $type['type'] : '';
+        if ($mime === '' || strpos($mime, 'image/') !== 0 || $mime === 'image/svg+xml') {
+            $reason = 'unsupported';
             return null;
         }
 
-        $width = 9;
-        $height = 8;
-        $small = imagecreatetruecolor($width, $height);
+        $dims = @getimagesize($file); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- unreadable/unsupported files simply aren't hashed
+        $pixels = is_array($dims) ? (int) $dims[0] * (int) $dims[1] : 0;
 
-        if (!$small) {
-            return null;
-        }
-
-        imagecopyresampled($small, $source, 0, 0, 0, 0, $width, $height, imagesx($source), imagesy($source));
-
-        $bits = '';
-        for ($y = 0; $y < $height; $y++) {
-            for ($x = 0; $x < $width - 1; $x++) {
-                $left = self::pixel_brightness($small, $x, $y);
-                $right = self::pixel_brightness($small, $x + 1, $y);
-                $bits .= $left > $right ? '1' : '0';
+        if ($pixels <= self::MAX_VISUAL_PIXELS) {
+            $source = self::create_image_resource($file, $mime);
+            if ($source) {
+                return array('dhash' => self::gd_grid($source, 9, 8), 'stats' => self::gd_grid($source, 16, 16), 'ratio' => self::ratio(imagesx($source), imagesy($source)));
             }
         }
 
-        return self::binary_string_to_hex($bits);
+        if (class_exists('Imagick')) {
+            try {
+                $image = new Imagick();
+                $image->setOption('jpeg:size', '256x256'); // let libjpeg decode at a fraction of the size
+                $image->readImage($file . '[0]');
+                $image->setImageColorspace(Imagick::COLORSPACE_SRGB);
+                $grids = array('dhash' => self::imagick_grid($image, 9, 8), 'stats' => self::imagick_grid($image, 16, 16), 'ratio' => self::ratio($image->getImageWidth(), $image->getImageHeight()));
+                $image->clear();
+                return $grids;
+            } catch (Exception $e) {
+                $reason = $pixels > self::MAX_VISUAL_PIXELS ? 'toolarge' : 'corrupt';
+                return null;
+            }
+        }
+
+        if ($pixels > self::MAX_VISUAL_PIXELS) {
+            $reason = 'toolarge';
+        } elseif (!function_exists('imagecreatetruecolor') || !self::gd_supports($mime)) {
+            $reason = 'unsupported';
+        } else {
+            $reason = 'corrupt';
+        }
+        return null;
     }
 
-    private static function create_image_resource(string $file)
+    /** Width / height x1000. */
+    private static function ratio(int $width, int $height): int
     {
-        $type = wp_check_filetype($file);
-        $mime = isset($type['type']) ? $type['type'] : '';
+        return $height > 0 ? (int) round($width / $height * 1000) : 0;
+    }
 
-        if ($mime === 'image/jpeg') {
-            return @imagecreatefromjpeg($file); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- corrupt/unsupported files return false; GD's warning adds nothing.
+    private static function gd_supports(string $mime): bool
+    {
+        $readers = array(
+            'image/jpeg' => 'imagecreatefromjpeg',
+            'image/png' => 'imagecreatefrompng',
+            'image/gif' => 'imagecreatefromgif',
+            'image/webp' => 'imagecreatefromwebp',
+            'image/avif' => 'imagecreatefromavif',
+            'image/bmp' => 'imagecreatefrombmp',
+        );
+        return isset($readers[$mime]) && function_exists($readers[$mime]);
+    }
+
+    private static function create_image_resource(string $file, string $mime)
+    {
+        if (!function_exists('imagecreatetruecolor') || !self::gd_supports($mime)) {
+            return null;
         }
-        if ($mime === 'image/png') {
-            return @imagecreatefrompng($file); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- corrupt/unsupported files return false; GD's warning adds nothing.
+
+        // phpcs:disable WordPress.PHP.NoSilencedErrors.Discouraged -- corrupt/unsupported files return false; GD's warning adds nothing.
+        switch ($mime) {
+            case 'image/jpeg':
+                return @imagecreatefromjpeg($file);
+            case 'image/png':
+                return @imagecreatefrompng($file);
+            case 'image/gif':
+                return @imagecreatefromgif($file);
+            case 'image/webp':
+                return @imagecreatefromwebp($file);
+            case 'image/avif':
+                return @imagecreatefromavif($file);
+            case 'image/bmp':
+                return @imagecreatefrombmp($file);
         }
-        if ($mime === 'image/gif') {
-            return @imagecreatefromgif($file); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- corrupt/unsupported files return false; GD's warning adds nothing.
-        }
-        if ($mime === 'image/webp' && function_exists('imagecreatefromwebp')) {
-            return @imagecreatefromwebp($file); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- corrupt/unsupported files return false; GD's warning adds nothing.
-        }
+        // phpcs:enable WordPress.PHP.NoSilencedErrors.Discouraged
 
         return null;
     }
 
-    private static function pixel_brightness($image, int $x, int $y): int
+    /** @return array<int,array<int,int[]>> rows of [r, g, b] */
+    private static function gd_grid($source, int $width, int $height): array
     {
-        $rgb = imagecolorat($image, $x, $y);
-        $red = ($rgb >> 16) & 0xFF;
-        $green = ($rgb >> 8) & 0xFF;
-        $blue = $rgb & 0xFF;
+        $small = imagecreatetruecolor($width, $height);
+        // Transparent areas count as white, the way most images with transparency are shown.
+        imagefill($small, 0, 0, imagecolorallocate($small, 255, 255, 255));
+        imagecopyresampled($small, $source, 0, 0, 0, 0, $width, $height, imagesx($source), imagesy($source));
 
-        return (int) round(($red * 0.299) + ($green * 0.587) + ($blue * 0.114));
+        $grid = array();
+        for ($y = 0; $y < $height; $y++) {
+            for ($x = 0; $x < $width; $x++) {
+                $rgb = imagecolorat($small, $x, $y);
+                $grid[$y][$x] = array(($rgb >> 16) & 0xFF, ($rgb >> 8) & 0xFF, $rgb & 0xFF);
+            }
+        }
+
+        return $grid;
+    }
+
+    /** @return array<int,array<int,int[]>> rows of [r, g, b] */
+    private static function imagick_grid(Imagick $image, int $width, int $height): array
+    {
+        $copy = clone $image;
+        $copy->setImageBackgroundColor('white');
+        $copy = $copy->mergeImageLayers(Imagick::LAYERMETHOD_FLATTEN);
+        $copy->resizeImage($width, $height, Imagick::FILTER_BOX, 1, false); // box averaging, like GD's resample
+        $flat = $copy->exportImagePixels(0, 0, $width, $height, 'RGB', Imagick::PIXEL_CHAR);
+        $copy->clear();
+
+        $grid = array();
+        for ($y = 0; $y < $height; $y++) {
+            for ($x = 0; $x < $width; $x++) {
+                $i = ($y * $width + $x) * 3;
+                $grid[$y][$x] = array((int) $flat[$i], (int) $flat[$i + 1], (int) $flat[$i + 2]);
+            }
+        }
+
+        return $grid;
+    }
+
+    /** @param array<int,array<int,int[]>> $grid 9x8 */
+    private static function dhash_from_grid(array $grid): string
+    {
+        $bits = '';
+        foreach ($grid as $row) {
+            for ($x = 0; $x < 8; $x++) {
+                $bits .= self::brightness($row[$x]) > self::brightness($row[$x + 1]) ? '1' : '0';
+            }
+        }
+        return self::binary_string_to_hex($bits);
+    }
+
+    /** @param int[] $rgb */
+    private static function brightness(array $rgb): int
+    {
+        return (int) round(($rgb[0] * 0.299) + ($rgb[1] * 0.587) + ($rgb[2] * 0.114));
+    }
+
+    /**
+     * Shannon entropy of the greyscale histogram (16 bins), x100. Photos score around 300–400;
+     * a logo on a plain background, an icon or a flat illustration scores well under 200.
+     *
+     * @param array<int,array<int,int[]>> $grid
+     */
+    private static function detail_score(array $grid): int
+    {
+        $bins = array_fill(0, 16, 0);
+        $total = 0;
+        foreach ($grid as $row) {
+            foreach ($row as $rgb) {
+                $bins[min(15, intdiv(self::brightness($rgb), 16))]++;
+                $total++;
+            }
+        }
+
+        $entropy = 0.0;
+        foreach ($bins as $count) {
+            if ($count > 0) {
+                $p = $count / $total;
+                $entropy -= $p * log($p, 2);
+            }
+        }
+
+        return (int) round($entropy * 100);
+    }
+
+    /**
+     * Rough colours: the average colour of each quarter of the image, plus the average colour of its
+     * foreground (pixels that stand out from the background, judged by the corners). The foreground
+     * matters for logos and icons, where a small shape on white barely changes the quarter averages.
+     * 15 colour channels, 2 hex digits each.
+     *
+     * @param array<int,array<int,int[]>> $grid
+     */
+    private static function colour_signature(array $grid): string
+    {
+        $height = count($grid);
+        $width = count($grid[0]);
+        $channels = array();
+
+        foreach (array(array(0, 0), array(1, 0), array(0, 1), array(1, 1)) as $quarter) {
+            $pixels = array();
+            for ($y = $quarter[1] * intdiv($height, 2), $ye = $y + intdiv($height, 2); $y < $ye; $y++) {
+                for ($x = $quarter[0] * intdiv($width, 2), $xe = $x + intdiv($width, 2); $x < $xe; $x++) {
+                    $pixels[] = $grid[$y][$x];
+                }
+            }
+            $channels = array_merge($channels, self::average_colour($pixels));
+        }
+
+        $corners = array($grid[0][0], $grid[0][$width - 1], $grid[$height - 1][0], $grid[$height - 1][$width - 1]);
+        $background = self::brightness(self::average_colour($corners));
+        $foreground = array();
+        foreach ($grid as $row) {
+            foreach ($row as $rgb) {
+                if (abs(self::brightness($rgb) - $background) > 32) {
+                    $foreground[] = $rgb;
+                }
+            }
+        }
+        $channels = array_merge($channels, $foreground ? self::average_colour($foreground) : self::average_colour($corners));
+
+        $signature = '';
+        foreach ($channels as $channel) {
+            $signature .= sprintf('%02x', $channel);
+        }
+        return $signature;
+    }
+
+    /**
+     * @param int[][] $pixels
+     * @return int[]
+     */
+    private static function average_colour(array $pixels): array
+    {
+        $sum = array(0, 0, 0);
+        foreach ($pixels as $rgb) {
+            $sum[0] += $rgb[0];
+            $sum[1] += $rgb[1];
+            $sum[2] += $rgb[2];
+        }
+        $n = max(1, count($pixels));
+        return array((int) round($sum[0] / $n), (int) round($sum[1] / $n), (int) round($sum[2] / $n));
+    }
+
+    /** Sum of per-channel differences between two colour signatures (0 = same colours). */
+    private static function colour_distance(string $a, string $b): int
+    {
+        if (strlen($a) !== 30 || strlen($b) !== 30) {
+            return 0;
+        }
+        $distance = 0;
+        for ($i = 0; $i < 30; $i += 2) {
+            $distance += abs(hexdec(substr($a, $i, 2)) - hexdec(substr($b, $i, 2)));
+        }
+        return $distance;
     }
 
     private static function binary_string_to_hex(string $bits): string
@@ -2109,6 +2816,14 @@ final class Honeill_Media_Duplicate_Manager
     {
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified by verify_action()/check_admin_referer() before this runs.
         return !empty($_POST[$key]);
+    }
+
+    /** @return string[] */
+    private static function post_text_array(string $key): array
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce verified via verify_ajax(); every element is sanitized on the next line.
+        $raw = isset($_POST[$key]) ? wp_unslash($_POST[$key]) : array();
+        return array_map('sanitize_text_field', array_map('strval', (array) $raw));
     }
 
     /** @return int[] */

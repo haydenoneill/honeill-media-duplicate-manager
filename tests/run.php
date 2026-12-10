@@ -25,6 +25,12 @@ function wp_get_attachment_url($id) { return $GLOBALS['stub']['urls'][$id] ?? fa
 function wp_get_attachment_metadata($id) { return $GLOBALS['stub']['metadata'][$id] ?? array(); }
 function get_attached_file($id) { return $GLOBALS['stub']['files'][$id] ?? false; }
 function get_post_meta($id, $key = '', $single = false) { return $GLOBALS['stub']['meta'][$id][$key] ?? ''; }
+function wp_check_filetype($file)
+{
+    $types = array('jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'gif' => 'image/gif', 'svg' => 'image/svg+xml');
+    $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+    return array('ext' => $ext, 'type' => $types[$ext] ?? false);
+}
 
 final class Stub_WPDB
 {
@@ -56,6 +62,17 @@ function call(string $method, ...$args)
     $m = new ReflectionMethod('Honeill_Media_Duplicate_Manager', $method);
     $m->setAccessible(true);
     return $m->invokeArgs(null, $args);
+}
+
+/** Fingerprint a file; returns [fingerprint, skip reason]. */
+function fingerprint(string $file): array
+{
+    $m = new ReflectionMethod('Honeill_Media_Duplicate_Manager', 'create_visual_fingerprint');
+    $m->setAccessible(true);
+    $reason = '';
+    $args = array($file, &$reason);
+    $result = $m->invokeArgs(null, $args);
+    return array($result, $reason);
 }
 
 $failures = 0;
@@ -125,6 +142,80 @@ $prop->setValue(null, null);
 check('Yoast og:image ID is an image reference', call('id_reference_mode', 'wp_postmeta', '_yoast_wpseo_opengraph-image-id', 1), 'id');
 check('Unrelated numbers are not', call('id_reference_mode', 'wp_postmeta', 'price', 1), 'none');
 
+// --- Suggested master: used on the site, then highest resolution, then oldest. ----------------
+$items = array(
+    array('id' => 1, 'usage' => 0, 'width' => 4000, 'height' => 3000, 'timestamp' => 100),
+    array('id' => 2, 'usage' => 3, 'width' => 800, 'height' => 600, 'timestamp' => 300),
+    array('id' => 3, 'usage' => 1, 'width' => 1600, 'height' => 1200, 'timestamp' => 200),
+    array('id' => 4, 'usage' => 1, 'width' => 1600, 'height' => 1200, 'timestamp' => 50),
+    array('id' => 5, 'usage' => 9, 'width' => 9000, 'height' => 9000, 'timestamp' => 1, 'missing' => true),
+);
+usort($items, array('Honeill_Media_Duplicate_Manager', 'sort_items_by_keep_priority'));
+check('master order: used, resolution, oldest; missing files last', array_column($items, 'id'), array(4, 3, 2, 1, 5));
+
+// --- "Keep all" sets: hidden until a new image joins the group. --------------------------------
+$sets = array(array(3, 7, 9));
+check('a dismissed group stays hidden', call('is_dismissed', array(9, 3), $sets), true);
+check('a group with a new image comes back', call('is_dismissed', array(3, 7, 12), $sets), false);
+
+// --- Low-detail and shape checks. -------------------------------------------------------------
+check('two photos: hash distance decides', call('visually_compatible', '350|' . str_repeat('88', 15) . '|1500', '340|' . str_repeat('99', 15) . '|1500', 6, 6), true);
+check('two low-detail images with different colours never match', call('visually_compatible', '120|' . str_repeat('ff', 12) . 'dc1e1e|1000', '110|' . str_repeat('ff', 12) . '1e1edc|1000', 2, 6), false);
+check('two low-detail images need a much closer hash', call('visually_compatible', '120|' . str_repeat('ff', 15) . '|1000', '110|' . str_repeat('ff', 15) . '|1000', 5, 6), false);
+check('same low-detail image matches', call('visually_compatible', '120|' . str_repeat('ff', 15) . '|1000', '118|' . str_repeat('ff', 15) . '|1000', 1, 6), true);
+check('different shapes need a close match', call('visually_compatible', '350|' . str_repeat('88', 15) . '|1500', '350|' . str_repeat('88', 15) . '|1000', 5, 6), false);
+check('hashes from older versions use distance only', call('visually_compatible', '', '120|' . str_repeat('ff', 15) . '|1000', 6, 6), true);
+
+// --- Real fingerprints from generated images (GD, plus Imagick where installed). --------------
+$dir = $uploads . '/images';
+@mkdir($dir, 0777, true);
+mt_srand(7);
+$photo = imagecreatetruecolor(400, 300);
+for ($y = 0; $y < 300; $y += 10) {
+    for ($x = 0; $x < 400; $x += 10) {
+        $c = imagecolorallocate($photo, mt_rand(0, 255), mt_rand(0, 255), mt_rand(0, 255));
+        imagefilledrectangle($photo, $x, $y, $x + 9, $y + 9, $c);
+    }
+}
+imagejpeg($photo, $dir . '/photo.jpg', 90);
+$small = imagecreatetruecolor(200, 150);
+imagecopyresampled($small, $photo, 0, 0, 0, 0, 200, 150, 400, 300);
+imagepng($small, $dir . '/photo-small.png');
+
+$logo = function (string $file, array $rgb) {
+    $im = imagecreatetruecolor(300, 300);
+    imagefill($im, 0, 0, imagecolorallocate($im, 255, 255, 255));
+    imagefilledellipse($im, 150, 150, 120, 120, imagecolorallocate($im, $rgb[0], $rgb[1], $rgb[2]));
+    imagepng($im, $file);
+};
+$logo($dir . '/logo-red.png', array(220, 30, 30));
+$logo($dir . '/logo-blue.png', array(30, 30, 220));
+
+$fp_photo = fingerprint($dir . '/photo.jpg')[0];
+$fp_small = fingerprint($dir . '/photo-small.png')[0];
+$fp_red = fingerprint($dir . '/logo-red.png')[0];
+$fp_blue = fingerprint($dir . '/logo-blue.png')[0];
+$d = call('hamming_distance', $fp_photo['hash'], $fp_small['hash']);
+check('a resized, re-encoded copy hashes within 6 bits', $d <= 6, true);
+check('a photo is not low-detail', call('parse_visual_info', $fp_photo['info'])['detail'] >= 200, true);
+check('a logo on white is low-detail', call('parse_visual_info', $fp_red['info'])['detail'] < 200, true);
+check('red and blue logos are kept apart', call('visually_compatible', $fp_red['info'], $fp_blue['info'], call('hamming_distance', $fp_red['hash'], $fp_blue['hash']), 6), false);
+
+file_put_contents($dir . '/icon.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>');
+check('SVG is skipped as unsupported', fingerprint($dir . '/icon.svg'), array(null, 'unsupported'));
+file_put_contents($dir . '/broken.jpg', 'not an image');
+check('a damaged file is skipped as corrupt', fingerprint($dir . '/broken.jpg'), array(null, 'corrupt'));
+
+if (class_exists('Imagick')) {
+    $im = new Imagick($dir . '/photo.jpg');
+    $hash_imagick = call('dhash_from_grid', call('imagick_grid', $im, 9, 8));
+    check('Imagick fallback hashes the same picture within 6 bits', call('hamming_distance', $hash_imagick, $fp_photo['hash']) <= 6, true);
+} else {
+    echo "skip Imagick not installed\n";
+}
+
+array_map('unlink', glob($dir . '/*'));
+rmdir($dir);
 unlink($uploads . '/2021/02/master-1440x945.jpg');
 
 echo $failures ? "\n{$failures} check(s) failed.\n" : "\nAll checks passed.\n";

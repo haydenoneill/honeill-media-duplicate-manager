@@ -14,6 +14,8 @@ Find exact and visually similar duplicate images in your WordPress media library
 - **Exact duplicates** are found by SHA-256 hash, so matches are byte-for-byte identical. Files are hashed again at merge time, and anything that has changed since the scan is skipped.
 - **Similar images** are found with a perceptual visual hash (dHash), which catches compressed, resized or re-exported copies. Always review these by eye.
 - **You choose** one master per group and tick only the copies to delete. You can also keep the whole group, or use **Safe mode** to repoint references without deleting anything.
+- **Bulk actions** merge or keep many groups at once, using the suggested master (the copy used on the site, then the highest resolution, then the oldest). Merges run in the background.
+- **Low-detail images** (logos, icons, flat illustrations) must match in colour as well as shape, and every skipped image is listed with the reason.
 - Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls.
 
 ## References it repoints
