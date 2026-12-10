@@ -38,6 +38,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         add_action(self::CRON, array(__CLASS__, 'send'));
         add_action('admin_init', array(__CLASS__, 'sync_schedule'));
         add_action('admin_notices', array(__CLASS__, 'notice'));
+        add_action('admin_enqueue_scripts', array(__CLASS__, 'enqueue'));
         add_action('admin_post_' . self::ACTION, array(__CLASS__, 'handle'));
         register_deactivation_hook($plugin_file, array(__CLASS__, 'unschedule'));
     }
@@ -78,13 +79,28 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
             return;
         }
 
-        echo '<div id="honeill-telemetry-notice" class="notice notice-info is-dismissible" data-action="' . esc_attr(self::ACTION) . '" data-nonce="' . esc_attr(wp_create_nonce(self::ACTION)) . '" data-url="' . esc_url(admin_url('admin-post.php')) . '"><p><strong>' . esc_html__('Help improve Honeill Media Duplicate Manager?', 'honeill-media-duplicate-manager') . '</strong> ';
+        echo '<div class="notice notice-info is-dismissible" data-honeill-telemetry="1" data-action="' . esc_attr(self::ACTION) . '" data-nonce="' . esc_attr(wp_create_nonce(self::ACTION)) . '" data-url="' . esc_url(admin_url('admin-post.php')) . '"><p><strong>' . esc_html__('Help improve Honeill Media Duplicate Manager?', 'honeill-media-duplicate-manager') . '</strong> ';
         echo esc_html__('Allow it to send basic, non-personal site information to its author once a week: your site address, WordPress, PHP and database versions, language, theme, web server, memory limit, and how many users, posts, pages and media items the site has. No content or personal data is sent. You can turn this off at any time in the plugin settings, and your data is then deleted.', 'honeill-media-duplicate-manager');
         echo ' <a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></p><p>';
         self::button('yes', __('Allow', 'honeill-media-duplicate-manager'), 'button-primary');
         echo ' ';
         self::button('no', __('No thanks', 'honeill-media-duplicate-manager'), 'button-secondary');
         echo '</p></div>';
+    }
+
+    /**
+     * Dismissing the question (the notice's X) hides it for this user for 90 days without answering.
+     * The script is inline and only loaded while the question can show.
+     */
+    public static function enqueue(string $hook): void
+    {
+        if (!in_array($hook, self::$screens, true) || get_option(self::OPTION, '') !== '') {
+            return;
+        }
+        $handle = self::SLUG . '-telemetry';
+        wp_register_script($handle, '', array(), self::$version, true);
+        wp_enqueue_script($handle);
+        wp_add_inline_script($handle, "document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.notice-dismiss'),n=b&&b.closest('[data-honeill-telemetry]');if(!n||!window.fetch){return;}var d=new FormData();d.append('action',n.getAttribute('data-action'));d.append('_wpnonce',n.getAttribute('data-nonce'));d.append('choice','later');fetch(n.getAttribute('data-url'),{method:'POST',body:d,credentials:'same-origin',headers:{Accept:'application/json'}});});");
     }
 
     /** The same choice on the plugin's own settings screen, so it can be changed later. */

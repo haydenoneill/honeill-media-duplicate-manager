@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.8.0
+Stable tag: 0.8.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -80,6 +80,11 @@ Open the Settings tab and choose "Show dismissed groups again".
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.8.1 =
+* Fixed: the similar scan only compared the first 4,000 distinct image fingerprints, so on big libraries most images were never compared. Fingerprints are now grouped into buckets so that only images that could possibly match are compared, which gives exactly the same groups and handles 25,000 fingerprints in a few seconds.
+* New: a note for Settings → Privacy → Policy Guide confirming the plugin collects no personal data.
+* Changed: the usage statistics notice code is now shared with the author's other plugins.
 
 = 0.8.0 =
 * New: Overview page, shown first. It shows how many attachments the site has, how much disk space they use, how much this plugin has freed so far, and how much each category (exact duplicates, similar images, imported thumbnails, unused media) could free.
@@ -163,6 +168,9 @@ Open the Settings tab and choose "Show dismissed groups again".
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.8.1 =
+The similar scan now compares every image, not just the first 4,000 fingerprints.
 
 = 0.8.0 =
 New Overview page with disk usage and potential savings, an Unused Media view, and space-freed reporting.

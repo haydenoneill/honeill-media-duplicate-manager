@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.8.0
+ * Version: 0.8.1
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.8.0';
+    public const VERSION = '0.8.1';
 
     private const SHA_META = '_honeill_sha256';
     private const VISUAL_META = '_honeill_visual_hash';
@@ -53,7 +53,8 @@ final class Honeill_Media_Duplicate_Manager
     private const DEFAULT_VISUAL_DISTANCE = 6;
 
     /** Hard cap on distinct visual hashes compared per render (keeps the O(n^2) pass bounded). */
-    private const MAX_DISTINCT_HASHES = 4000;
+    /** Safety limit on distinct fingerprints grouped in one pass (bucketing keeps this fast well beyond it). */
+    private const MAX_DISTINCT_HASHES = 100000;
     private const TABS = array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'settings');
 
     /** Groups shown per page. */
@@ -85,6 +86,7 @@ final class Honeill_Media_Duplicate_Manager
         add_action('admin_post_honeill_dismiss_group', array(__CLASS__, 'dismiss_group'));
         add_action('admin_post_honeill_reset_ignored', array(__CLASS__, 'reset_ignored'));
         add_action('admin_post_honeill_save_settings', array(__CLASS__, 'save_settings'));
+        add_action('admin_init', array(__CLASS__, 'privacy_policy_content'));
         add_action('admin_post_honeill_retry_skipped', array(__CLASS__, 'retry_skipped'));
         add_action('wp_ajax_honeill_merge', array(__CLASS__, 'ajax_merge'));
         add_action('wp_ajax_honeill_dismiss', array(__CLASS__, 'ajax_dismiss'));
@@ -1460,6 +1462,16 @@ final class Honeill_Media_Duplicate_Manager
         update_option(self::OPT_FREED, (int) get_option(self::OPT_FREED, 0) + max(0, $bytes), false);
     }
 
+    /** Suggested privacy policy text: the plugin handles media files, not people. */
+    public static function privacy_policy_content(): void
+    {
+        if (!function_exists('wp_add_privacy_policy_content')) {
+            return;
+        }
+        $content = '<p class="privacy-policy-tutorial">' . esc_html__('Honeill Media Duplicate Manager compares the files in your media library to find duplicates. It collects no information about visitors or users, sets no cookies and sends nothing anywhere, apart from the optional, opt-in usage statistics described in its readme, which contain no personal data. You don\'t need to add anything to your privacy policy for it.', 'honeill-media-duplicate-manager') . '</p>';
+        wp_add_privacy_policy_content(__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'), wp_kses_post($content));
+    }
+
     /** Remove an attachment record's links to files, so deleting the record deletes no files. */
     private static function detach_files(int $attachment_id): void
     {
@@ -2372,21 +2384,36 @@ final class Honeill_Media_Duplicate_Manager
             $nibbles[$i] = self::hash_nibbles($hash);
         }
 
+        $keys = array_keys($hashes);
+        $position = array_flip($keys);
+        $buckets = self::hash_buckets($hashes, $max_distance);
+
         $assigned = array();
         $clusters = array();
-        $keys = array_keys($hashes);
 
-        foreach ($keys as $pos => $i) {
+        foreach ($keys as $i) {
             if (isset($assigned[$i])) {
                 continue;
             }
             $assigned[$i] = true;
             $ids = array_slice($members[$i], 0, $max_size);
 
-            for ($k = $pos + 1, $n = count($keys); $k < $n && count($ids) < $max_size; $k++) {
-                $j = $keys[$k];
-                if (isset($assigned[$j])) {
-                    continue;
+            // Only hashes sharing at least one bucket with the anchor can be within $max_distance
+            // of it, so those are the only ones compared. They're checked in their original order,
+            // which keeps the result identical to comparing against every hash.
+            $candidates = array();
+            foreach (self::bucket_keys($hashes[$i], $max_distance) as $bucket) {
+                foreach ($buckets[$bucket] ?? array() as $j) {
+                    if (!isset($assigned[$j]) && $position[$j] > $position[$i]) {
+                        $candidates[$position[$j]] = $j;
+                    }
+                }
+            }
+            ksort($candidates);
+
+            foreach ($candidates as $j) {
+                if (count($ids) >= $max_size) {
+                    break;
                 }
                 $distance = self::nibble_distance($nibbles[$i], $nibbles[$j], $max_distance);
                 if ($distance > $max_distance || !self::visually_compatible($infos[$i] ?? '', $infos[$j] ?? '', $distance, $max_distance)) {
@@ -2407,6 +2434,43 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         return $clusters;
+    }
+
+    /**
+     * Pigeonhole buckets for near-duplicate search. Split the 64-bit hash into $max_distance + 1
+     * chunks: two hashes that differ in at most $max_distance bits can't differ in every chunk, so
+     * they always share at least one chunk exactly. Each hash is filed under each of its chunks.
+     *
+     * @param array<int,string> $hashes
+     * @return array<string,int[]> bucket key => hash indexes, in order
+     */
+    private static function hash_buckets(array $hashes, int $max_distance): array
+    {
+        $buckets = array();
+        foreach ($hashes as $i => $hash) {
+            foreach (self::bucket_keys($hash, $max_distance) as $bucket) {
+                $buckets[$bucket][] = $i;
+            }
+        }
+        return $buckets;
+    }
+
+    /** @return string[] the bucket keys for one hash ("chunk number:bits"). */
+    private static function bucket_keys(string $hash, int $max_distance): array
+    {
+        $bits = '';
+        foreach (str_split(str_pad(strtolower($hash), 16, '0', STR_PAD_LEFT)) as $nibble) {
+            $bits .= str_pad(decbin((int) hexdec($nibble)), 4, '0', STR_PAD_LEFT);
+        }
+
+        $chunks = min(64, max(1, $max_distance + 1));
+        $keys = array();
+        for ($c = 0; $c < $chunks; $c++) {
+            $from = intdiv($c * 64, $chunks);
+            $to = intdiv(($c + 1) * 64, $chunks);
+            $keys[] = $c . ':' . substr($bits, $from, $to - $from);
+        }
+        return $keys;
     }
 
     /**
