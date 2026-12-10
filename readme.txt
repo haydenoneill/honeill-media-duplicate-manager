@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.5.1
+Stable tag: 0.5.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -74,6 +74,17 @@ Open the Settings tab and choose "Show dismissed groups again".
 
 == Changelog ==
 
+= 0.5.2 =
+* Fixed: "Used in" counts missed post meta and options unless the deep scan was on, so images used in ACF fields (including inside repeaters, flexible content and options pages) showed as used in 0 places. Post meta and options are now always counted; the deep scan adds term and user meta.
+* Fixed: resized copies of an image in post content that aren't listed in its metadata (for example `-1440x945.jpg` from a size the theme no longer registers) are now found and repointed.
+* Fixed: after a merge, Yoast SEO kept the deleted copy as the page's social (og:image / Twitter) image. Yoast's stored records and its image ID fields are now repointed too.
+* Fixed: similar images could chain into huge groups of unrelated pictures (A looks like B, B looks like C, so A, B and C were grouped). Each image is now compared to the group's first image only, and groups hold at most 12 images.
+* Fixed: images made with WordPress's crop tool (site icon, header, `cropped-*`) are no longer flagged as similar to their originals.
+* Fixed: a copy whose file is missing on disk (a leftover database record) failed silently with "0 duplicate was merged". It is now labelled on its card, and merging moves its references to the master and removes the record only, without deleting any files.
+* Fixed: the merge notice now uses the right singular or plural, says how many references were updated, and explains why any copy was skipped.
+* Improved: both tabs show the total number of groups and are paged, instead of stopping at 100 groups.
+* Changed: the usage statistics question only appears on the plugin's own page, and can be dismissed.
+
 = 0.5.1 =
 * Tested with WordPress 7.2.
 * Changed: usage statistics now go to plugin-telemetry.haydenoneill.co.uk (same service and privacy policy, new address).
@@ -122,6 +133,9 @@ Open the Settings tab and choose "Show dismissed groups again".
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.5.2 =
+Fixes "Used in 0 places" for images in ACF fields, stale Yoast social images after merging, and huge mixed similar-image groups.
 
 = 0.5.1 =
 WordPress 7.2 compatibility and a new address for the optional usage statistics.

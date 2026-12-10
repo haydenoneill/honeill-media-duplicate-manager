@@ -40,6 +40,21 @@ jobs:
           done < <(find . -name '*.php' -not -path './vendor/*' -print0)
           exit $fail
 
+  logic:
+    name: Logic checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: none
+          coverage: none
+      - name: php tests/run.php
+        run: php tests/run.php
+
   standards:
     name: PHP 7.4+ compatibility, WordPress style report
     runs-on: ubuntu-latest

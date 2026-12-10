@@ -22,16 +22,18 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     const OPTION_ID = 'honeill_media_duplicate_manager_install_id';    // random UUID, created on opt-in
     const CRON = 'honeill_media_duplicate_manager_telemetry_send';
     const ACTION = 'honeill_media_duplicate_manager_telemetry';
+    const USER_LATER = 'honeill_media_duplicate_manager_telemetry_later'; // user meta: when "dismiss" was clicked
+    const LATER_PERIOD = 90 * DAY_IN_SECONDS;
 
     /** @var string */
     private static $version = '';
-    /** @var string Admin screen IDs where the one-time question may appear. */
+    /** @var string[] Admin screen IDs where the one-time question may appear (the plugin's own pages only). */
     private static $screens = array();
 
     public static function boot(string $plugin_file, string $version, array $own_screens): void
     {
         self::$version = $version;
-        self::$screens = array_merge(array('dashboard', 'plugins'), $own_screens);
+        self::$screens = $own_screens;
 
         add_action(self::CRON, array(__CLASS__, 'send'));
         add_action('admin_init', array(__CLASS__, 'sync_schedule'));
@@ -61,10 +63,14 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         wp_clear_scheduled_hook(self::CRON);
     }
 
-    /** The one-time question: only for administrators, only on a few screens, until answered or dismissed. */
+    /** The one-time question: only for administrators, only on the plugin's own pages, until answered or dismissed. */
     public static function notice(): void
     {
         if (get_option(self::OPTION, '') !== '' || !current_user_can('manage_options')) {
+            return;
+        }
+        $later = (int) get_user_meta(get_current_user_id(), self::USER_LATER, true);
+        if ($later && time() - $later < self::LATER_PERIOD) {
             return;
         }
         $screen = function_exists('get_current_screen') ? get_current_screen() : null;
@@ -72,7 +78,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
             return;
         }
 
-        echo '<div class="notice notice-info"><p><strong>' . esc_html__('Help improve Honeill Media Duplicate Manager?', 'honeill-media-duplicate-manager') . '</strong> ';
+        echo '<div id="honeill-telemetry-notice" class="notice notice-info is-dismissible" data-action="' . esc_attr(self::ACTION) . '" data-nonce="' . esc_attr(wp_create_nonce(self::ACTION)) . '" data-url="' . esc_url(admin_url('admin-post.php')) . '"><p><strong>' . esc_html__('Help improve Honeill Media Duplicate Manager?', 'honeill-media-duplicate-manager') . '</strong> ';
         echo esc_html__('Allow it to send basic, non-personal site information to its author once a week: your site address, WordPress, PHP and database versions, language, theme, web server, memory limit, and how many users, posts, pages and media items the site has. No content or personal data is sent. You can turn this off at any time in the plugin settings, and your data is then deleted.', 'honeill-media-duplicate-manager');
         echo ' <a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></p><p>';
         self::button('yes', __('Allow', 'honeill-media-duplicate-manager'), 'button-primary');
@@ -112,9 +118,15 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         check_admin_referer(self::ACTION);
 
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above.
-        $choice = isset($_POST['choice']) && sanitize_key(wp_unslash($_POST['choice'])) === 'yes' ? 'yes' : 'no';
+        $choice = isset($_POST['choice']) ? sanitize_key(wp_unslash($_POST['choice'])) : 'no';
 
-        if ($choice === 'yes') {
+        if ($choice === 'later') {
+            // Dismissed without answering: hide the question for this user for a while, change nothing else.
+            update_user_meta(get_current_user_id(), self::USER_LATER, time());
+            if (wp_doing_ajax() || self::wants_json()) {
+                wp_send_json_success();
+            }
+        } elseif ($choice === 'yes') {
             if (!preg_match('/^[0-9a-f-]{36}$/', (string) get_option(self::OPTION_ID, ''))) {
                 update_option(self::OPTION_ID, wp_generate_uuid4(), false);
             }
@@ -134,6 +146,11 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         $back = wp_get_referer();
         wp_safe_redirect($back ? $back : admin_url());
         exit;
+    }
+
+    private static function wants_json(): bool
+    {
+        return isset($_SERVER['HTTP_ACCEPT']) && strpos(sanitize_text_field(wp_unslash($_SERVER['HTTP_ACCEPT'])), 'application/json') !== false;
     }
 
     /** @return array<string,mixed> */

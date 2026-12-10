@@ -131,6 +131,25 @@
 		}, 500);
 	}
 
+	// Dismissing the usage statistics question hides it for this user for a while (nothing is sent).
+	document.addEventListener('click', function (e) {
+		var button = e.target.closest ? e.target.closest('.notice-dismiss') : null;
+		var notice = button ? button.closest('#honeill-telemetry-notice') : null;
+		if (!notice || !window.fetch) {
+			return;
+		}
+		var body = new window.FormData();
+		body.append('action', notice.getAttribute('data-action'));
+		body.append('_wpnonce', notice.getAttribute('data-nonce'));
+		body.append('choice', 'later');
+		window.fetch(notice.getAttribute('data-url'), {
+			method: 'POST',
+			body: body,
+			credentials: 'same-origin',
+			headers: { Accept: 'application/json' }
+		});
+	});
+
 	document.addEventListener('DOMContentLoaded', function () {
 		document.querySelectorAll('.honeill-merge-form').forEach(initMergeForm);
 		document.querySelectorAll('.honeill-dismiss-form').forEach(initDismissForm);

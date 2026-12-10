@@ -199,3 +199,23 @@
 		margin-bottom: 8px;
 	}
 }
+
+.honeill-card__warning {
+	background: #fcf9e8;
+	border-left: 4px solid #dba617;
+	margin: 8px 0;
+	padding: 6px 8px;
+}
+
+.honeill-pagination {
+	margin: 0 0 20px;
+}
+
+.honeill-pagination .page-numbers {
+	display: inline-block;
+	padding: 4px 10px;
+}
+
+.honeill-pagination .current {
+	font-weight: 600;
+}
