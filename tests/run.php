@@ -25,6 +25,7 @@ function wp_get_attachment_url($id) { return $GLOBALS['stub']['urls'][$id] ?? fa
 function wp_get_attachment_metadata($id) { return $GLOBALS['stub']['metadata'][$id] ?? array(); }
 function get_attached_file($id) { return $GLOBALS['stub']['files'][$id] ?? false; }
 function get_post_meta($id, $key = '', $single = false) { return $GLOBALS['stub']['meta'][$id][$key] ?? ''; }
+function wp_normalize_path($p) { return str_replace('\\', '/', (string) $p); }
 function wp_check_filetype($file)
 {
     $types = array('jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'gif' => 'image/gif', 'svg' => 'image/svg+xml');
@@ -213,6 +214,28 @@ if (class_exists('Imagick')) {
 } else {
     echo "skip Imagick not installed\n";
 }
+
+// --- Imported thumbnails. ------------------------------------------------------------------------
+check('originals for a size-suffixed name', call('variant_base_names', 'photo-1-300x200.jpg'), array('photo-1.jpg', 'photo-1-scaled.jpg', 'photo.jpg', 'photo-scaled.jpg'));
+check('a normal filename is not a variant', call('variant_base_names', 'holiday-2024.jpg'), array());
+check('a year is not a repeat number', call('variant_base_names', 'event-2024-300x200.jpg'), array('event-2024.jpg', 'event-2024-scaled.jpg'));
+
+$GLOBALS['stub']['files'][20] = '/up/2020/01/photo.jpg';
+$GLOBALS['stub']['metadata'][20] = array('width' => 1200, 'height' => 800, 'sizes' => array('medium' => array('file' => 'photo-300x200.jpg')));
+$GLOBALS['stub']['meta'][21]['_wp_attached_file'] = '2020/01/photo-300x200.jpg';
+$GLOBALS['stub']['meta'][22]['_wp_attached_file'] = '2020/01/photo-410x270.jpg';
+$GLOBALS['stub']['attached_files'] = array();
+check('a thumbnail file the original still uses is kept', call('variant_file_is_unneeded', 21, 20, '/up/2020/01/photo-300x200.jpg'), false);
+check('a thumbnail file nothing else uses can go', call('variant_file_is_unneeded', 22, 20, '/up/2020/01/photo-410x270.jpg'), true);
+$GLOBALS['stub']['attached_files'] = array('2020/01/photo-410x270.jpg');
+check('a file another attachment uses is kept', call('variant_file_is_unneeded', 22, 20, '/up/2020/01/photo-410x270.jpg'), false);
+
+// --- Same image, different format or size. ------------------------------------------------------
+$master = array('type' => 'JPEG', 'width' => 1920, 'height' => 1260, 'hash' => 'aaaaaaaaaaaaaaaa');
+check('webp copy of the same picture', call('pair_kind', array('type' => 'WEBP', 'width' => 1920, 'height' => 1260, 'hash' => 'aaaaaaaaaaaaaaab'), $master), 'format');
+check('smaller export of the same picture', call('pair_kind', array('type' => 'JPEG', 'width' => 410, 'height' => 269, 'hash' => 'aaaaaaaaaaaaaaaa'), $master), 'size');
+check('a crop is just similar', call('pair_kind', array('type' => 'JPEG', 'width' => 1000, 'height' => 1000, 'hash' => 'aaaaaaaaaaaaaaaa'), $master), 'other');
+check('a looser match is just similar', call('pair_kind', array('type' => 'WEBP', 'width' => 1920, 'height' => 1260, 'hash' => 'aaaaaaaaaaaa5555'), $master), 'other');
 
 array_map('unlink', glob($dir . '/*'));
 rmdir($dir);

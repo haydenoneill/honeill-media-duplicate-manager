@@ -344,3 +344,46 @@
 		width: 100%;
 	}
 }
+
+/* Imported thumbnails */
+.honeill-family__body {
+	align-items: flex-start;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 16px;
+	margin-bottom: 12px;
+}
+
+.honeill-family__parent img {
+	border-radius: 4px;
+	display: block;
+	height: auto;
+	max-width: 150px;
+}
+
+.honeill-family__list {
+	columns: 2 220px;
+	flex: 1;
+	margin: 0;
+}
+
+.honeill-scale {
+	font-size: 14px;
+	margin: 12px 0 0;
+}
+
+.honeill-kind {
+	background: #f0f6fc;
+	border-left: 4px solid #2271b1;
+	margin: 8px 0 0;
+	padding: 4px 8px;
+}
+
+.honeill-kinds {
+	float: none;
+	margin: 0 0 12px;
+}
+
+.honeill-actions form {
+	display: inline-block;
+}

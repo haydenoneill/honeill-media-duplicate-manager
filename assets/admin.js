@@ -430,6 +430,103 @@
 	}
 
 	/* ------------------------------------------------------------------
+	 * Imported thumbnails
+	 * ---------------------------------------------------------------- */
+
+	// Family actions: sent in the background; the family disappears once its records are gone.
+	function initAjaxForm(form) {
+		form.addEventListener('submit', function (e) {
+			if (form.hasAttribute('data-confirm') && !window.confirm(form.getAttribute('data-confirm'))) {
+				e.preventDefault();
+				return;
+			}
+			if (!window.fetch || !window.FormData) {
+				return;
+			}
+			e.preventDefault();
+			var button = form.querySelector('[type="submit"]');
+			if (button) {
+				button.disabled = true;
+			}
+			post(form.getAttribute('data-ajax-action'), new window.FormData(form))
+				.then(function (result) {
+					notice(result.message, result.type);
+					var section = form.closest('.honeill-group');
+					if (result.remove) {
+						removeGroup(section);
+					} else if (form.querySelector('input[name="task"][value="regenerate"]')) {
+						var warning = section ? section.querySelector('.honeill-card__warning') : null;
+						if (warning) {
+							warning.remove();
+						}
+						form.remove();
+					}
+				})
+				.catch(function (error) {
+					notice(error.message, 'error');
+				})
+				.then(function () {
+					if (button && document.body.contains(button)) {
+						button.disabled = false;
+					}
+				});
+		});
+	}
+
+	function initThumbsBulk(bar) {
+		if (!window.fetch || !window.FormData) {
+			bar.hidden = true;
+			return;
+		}
+		var status = bar.querySelector('.honeill-bulk__status');
+		bar.querySelectorAll('.honeill-thumbs-all').forEach(function (button) {
+			button.addEventListener('click', function () {
+				var task = button.getAttribute('data-task');
+				var confirmText = { regenerate: L.confirmThumbsRegenerate, keep: L.confirmThumbsKeep, del: L.confirmThumbsDelete };
+				if (!window.confirm(t(confirmText[task === 'delete' ? 'del' : task]))) {
+					return;
+				}
+				bar.querySelectorAll('button').forEach(function (b) {
+					b.disabled = true;
+				});
+				var handled = [];
+
+				function next() {
+					return post('honeill_thumbnails_next', { _wpnonce: bar.getAttribute('data-nonce'), task: task, skip: handled }).then(function (data) {
+						if (data.finished) {
+							return null;
+						}
+						handled.push(data.parent);
+						if (data.remove) {
+							document.querySelectorAll('.honeill-family').forEach(function (section) {
+								if (section.getAttribute('data-parent') === data.parent) {
+									section.remove();
+								}
+							});
+						}
+						status.textContent = format(L.thumbsProgress, handled.length, data.remaining);
+						return next();
+					});
+				}
+
+				next()
+					.then(function () {
+						status.textContent = format(L.thumbsDone, handled.length);
+						window.setTimeout(function () {
+							window.location.reload();
+						}, 2000);
+					})
+					.catch(function (error) {
+						bar.querySelectorAll('button').forEach(function (b) {
+							b.disabled = false;
+						});
+						notice(error.message, 'error');
+					});
+			});
+		});
+	}
+
+	/* ------------------------------------------------------------------
 	 * Compare dialog
 	 * ---------------------------------------------------------------- */
 
@@ -520,7 +617,7 @@
 	}
 
 	function initConfirmForms() {
-		document.querySelectorAll('form[data-confirm]').forEach(function (form) {
+		document.querySelectorAll('form[data-confirm]:not(.honeill-ajax-form)').forEach(function (form) {
 			form.addEventListener('submit', function (e) {
 				if (!window.confirm(form.getAttribute('data-confirm'))) {
 					e.preventDefault();
@@ -551,7 +648,9 @@
 	document.addEventListener('DOMContentLoaded', function () {
 		document.querySelectorAll('.honeill-merge-form').forEach(initMergeForm);
 		document.querySelectorAll('.honeill-dismiss-form').forEach(initDismissForm);
-		document.querySelectorAll('.honeill-bulk').forEach(initBulk);
+		document.querySelectorAll('.honeill-bulk:not(.honeill-thumbs-bulk)').forEach(initBulk);
+		document.querySelectorAll('.honeill-thumbs-bulk').forEach(initThumbsBulk);
+		document.querySelectorAll('.honeill-ajax-form').forEach(initAjaxForm);
 		initCompare();
 		initConfirmForms();
 		initAutoScan();
