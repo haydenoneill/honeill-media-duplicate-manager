@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.6.0
+ * Version: 0.7.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.6.0';
+    public const VERSION = '0.7.0';
 
     private const SHA_META = '_honeill_sha256';
     private const VISUAL_META = '_honeill_visual_hash';
@@ -32,6 +32,10 @@ final class Honeill_Media_Duplicate_Manager
     /** "{detail}|{colour}|{ratio}": greyscale entropy x100, colour signature (30 hex digits), width/height x1000. */
     private const VISUAL_INFO_META = '_honeill_visual_info';
     private const SCANNED_META = '_honeill_scanned_at';
+    /** Imported thumbnails: the original's attachment ID, "file:{path}" if only its file exists, or "none". */
+    private const VARIANT_META = '_honeill_variant_of';
+    /** Bytes on disk used by an attachment's files. */
+    private const BYTES_META = '_honeill_bytes';
 
     private const OPT_DISTANCE = 'honeill_visual_distance';
     private const OPT_BATCH = 'honeill_batch_size';
@@ -40,16 +44,22 @@ final class Honeill_Media_Duplicate_Manager
     private const OPT_IGNORED = 'honeill_ignored_signatures';
     /** Sets of attachment IDs marked "not duplicates of each other" (kept across re-scans). */
     private const OPT_DISMISSED = 'honeill_dismissed_sets';
+    /** Running total of disk space freed, in bytes. */
+    private const OPT_FREED = 'honeill_space_freed';
 
     private const DEFAULT_BATCH_SIZE = 75;
     private const DEFAULT_VISUAL_DISTANCE = 6;
 
     /** Hard cap on distinct visual hashes compared per render (keeps the O(n^2) pass bounded). */
     private const MAX_DISTINCT_HASHES = 4000;
+    private const TABS = array('exact', 'similar', 'thumbnails', 'settings');
+
     /** Groups shown per page. */
     private const GROUPS_PER_PAGE = 20;
     /** Most images a similar group can hold, so one bad match can't sweep up hundreds. */
     private const MAX_GROUP_SIZE = 12;
+    /** Fingerprint distance at or below which two images of the same shape count as the same picture. */
+    private const SAME_PICTURE_DISTANCE = 4;
     /** Detail score (greyscale entropy x100) below which an image counts as low-detail. */
     private const LOW_DETAIL = 200;
     /** Largest colour signature difference (summed over 15 channels of 0–255) accepted between two low-detail images. */
@@ -78,6 +88,10 @@ final class Honeill_Media_Duplicate_Manager
         add_action('wp_ajax_honeill_dismiss', array(__CLASS__, 'ajax_dismiss'));
         add_action('wp_ajax_honeill_merge_all', array(__CLASS__, 'ajax_merge_all'));
         add_action('admin_post_honeill_reset_visual', array(__CLASS__, 'reset_visual'));
+        add_action('admin_post_honeill_scan_thumbnails', array(__CLASS__, 'scan_thumbnails'));
+        add_action('admin_post_honeill_thumbnails', array(__CLASS__, 'thumbnails_action'));
+        add_action('wp_ajax_honeill_thumbnails', array(__CLASS__, 'ajax_thumbnails'));
+        add_action('wp_ajax_honeill_thumbnails_next', array(__CLASS__, 'ajax_thumbnails_next'));
     }
 
     public static function register_menu(): void
@@ -151,6 +165,14 @@ final class Honeill_Media_Duplicate_Manager
                 /* translators: 1: groups handled so far, 2: groups still to go. */
                 'mergeAllProgress' => __('%1$d group(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
                 /* translators: 1: copies merged, 2: groups with problems. */
+                'confirmThumbsRegenerate' => __('Regenerate the image details and resized copies of every original that has none? This can take a while on a big library. Keep this page open.', 'honeill-media-duplicate-manager'),
+                'confirmThumbsKeep' => __('Remove every imported thumbnail record? References are moved to the original first, and the files stay on disk.', 'honeill-media-duplicate-manager'),
+                'confirmThumbsDelete' => __('Remove every imported thumbnail record and delete the files the originals don\'t need? References are moved to the originals first. This cannot be undone, so make sure you have a backup.', 'honeill-media-duplicate-manager'),
+                /* translators: 1: originals handled so far, 2: originals still to go. */
+                'thumbsProgress' => __('%1$d original(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
+                /* translators: %d: originals handled. */
+                'thumbsDone' => __('Finished: %d original(s) handled. Reloading…', 'honeill-media-duplicate-manager'),
+                /* translators: 1: copies merged, 2: groups with problems. */
                 'mergeAllDone' => __('Finished: %1$d copies merged. %2$d group(s) need a look. Reloading…', 'honeill-media-duplicate-manager'),
             )
         );
@@ -168,7 +190,7 @@ final class Honeill_Media_Duplicate_Manager
 
         $tab = self::get_key('tab', 'exact');
 
-        if (!in_array($tab, array('exact', 'similar', 'settings'), true)) {
+        if (!in_array($tab, self::TABS, true)) {
             $tab = 'exact';
         }
 
@@ -180,6 +202,8 @@ final class Honeill_Media_Duplicate_Manager
 
         if ($tab === 'similar') {
             self::render_similar_tab();
+        } elseif ($tab === 'thumbnails') {
+            self::render_thumbnails_tab();
         } elseif ($tab === 'settings') {
             self::render_settings_tab();
         } else {
@@ -197,6 +221,16 @@ final class Honeill_Media_Duplicate_Manager
             return;
         }
 
+        if ($notice === 'message') {
+            $message = get_transient('honeill_message_' . get_current_user_id());
+            delete_transient('honeill_message_' . get_current_user_id());
+            if (is_array($message) && isset($message['type'], $message['text'])) {
+                $type = in_array($message['type'], array('success', 'warning', 'error'), true) ? $message['type'] : 'info';
+                echo '<div class="notice notice-' . esc_attr($type) . ' is-dismissible"><p>' . esc_html((string) $message['text']) . '</p></div>';
+            }
+            return;
+        }
+
         if ($notice === 'merged' || $notice === 'repointed') {
             $message = self::merge_result_message(
                 $notice === 'merged' ? 'delete' : 'repoint',
@@ -211,6 +245,7 @@ final class Honeill_Media_Duplicate_Manager
         $messages = array(
             'exact_batch' => __('Exact duplicate scan batch complete.', 'honeill-media-duplicate-manager'),
             'visual_batch' => __('Similar image scan batch complete.', 'honeill-media-duplicate-manager'),
+            'thumbs_batch' => __('Imported thumbnail check: batch complete.', 'honeill-media-duplicate-manager'),
             'scan_complete' => __('Scan complete — every image has been indexed.', 'honeill-media-duplicate-manager'),
             'settings_saved' => __('Settings saved.', 'honeill-media-duplicate-manager'),
             'nothing_selected' => __('Nothing was selected to delete.', 'honeill-media-duplicate-manager'),
@@ -288,6 +323,7 @@ final class Honeill_Media_Duplicate_Manager
         $tabs = array(
             'exact' => __('Exact Duplicates', 'honeill-media-duplicate-manager'),
             'similar' => __('Similar Images', 'honeill-media-duplicate-manager'),
+            'thumbnails' => __('Imported Thumbnails', 'honeill-media-duplicate-manager'),
             'settings' => __('Settings', 'honeill-media-duplicate-manager'),
         );
 
@@ -340,7 +376,15 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         $capped = false;
-        self::render_groups(self::get_similar_groups($distance, $capped), 'similar');
+        $groups = self::get_similar_groups($distance, $capped);
+        $kind = self::get_key('kind', 'all');
+        self::render_kind_filter($groups, $kind);
+        if ($kind !== 'all') {
+            $groups = array_filter($groups, static function (array $ids) use ($kind): bool {
+                return self::group_kind($ids) === $kind;
+            });
+        }
+        self::render_groups($groups, 'similar');
 
         if ($capped) {
             /* translators: %d: maximum number of distinct image signatures compared per pass. */
@@ -598,7 +642,7 @@ final class Honeill_Media_Duplicate_Manager
         $reason = self::post_key('reason');
         if ($reason !== '' && isset(self::skip_reason_labels()[$reason])) {
             // Versions before 0.6 stored "1" instead of a reason.
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_query_meta_key, WordPress.DB.SlowDBQuery.slow_query_meta_value -- Clearing this plugin's own bookkeeping meta.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Clearing this plugin's own bookkeeping meta.
             $wpdb->delete($wpdb->postmeta, array('meta_key' => self::VISUAL_SKIP_META, 'meta_value' => $reason === 'unknown' ? '1' : $reason));
         } else {
             delete_post_meta_by_key(self::VISUAL_SKIP_META);
@@ -678,6 +722,7 @@ final class Honeill_Media_Duplicate_Manager
             $master_hash = (string) $items[0]['hash'];
             echo '<div class="honeill-grid">';
             foreach ($items as $item) {
+                $item['kind'] = $mode === 'similar' && $item['id'] !== $recommended_master ? self::pair_kind($item, $items[0]) : '';
                 self::render_group_card($item, $recommended_master, $mode, $master_hash);
             }
             echo '</div>';
@@ -744,8 +789,9 @@ final class Honeill_Media_Duplicate_Manager
             return;
         }
 
+        $extra = $tab === 'similar' && self::get_key('kind') !== '' ? array('kind' => self::get_key('kind')) : array();
         $links = paginate_links(array(
-            'base' => add_query_arg('paged', '%#%', self::admin_url($tab)),
+            'base' => add_query_arg('paged', '%#%', self::admin_url($tab, $extra)),
             'format' => '',
             'current' => $page,
             'total' => $pages,
@@ -790,6 +836,10 @@ final class Honeill_Media_Duplicate_Manager
         echo '<dt>' . esc_html__('Match', 'honeill-media-duplicate-manager') . '</dt><dd class="honeill-card__match">' . esc_html(self::match_label($mode, $is_master, $item['hash'], $master_hash)) . '</dd>';
         echo '</dl>';
 
+        if (!empty($item['kind']) && $item['kind'] !== 'other') {
+            echo '<p class="honeill-kind">' . esc_html($item['kind'] === 'format' ? __('Same image, different format', 'honeill-media-duplicate-manager') : __('Same image, different size', 'honeill-media-duplicate-manager')) . '</p>';
+        }
+
         echo '<p class="honeill-card__links">';
         echo '<button type="button" class="button button-small honeill-compare-open"' . ($is_master ? ' hidden' : '') . '>' . esc_html__('Compare with master', 'honeill-media-duplicate-manager') . '</button> ';
         $edit = get_edit_post_link($id);
@@ -812,6 +862,96 @@ final class Honeill_Media_Duplicate_Manager
         }
         /* translators: %d: visual similarity to the master, as a percentage. */
         return sprintf(__('%d%% similar', 'honeill-media-duplicate-manager'), self::similarity_percent($hash, $master_hash));
+    }
+
+    /**
+     * How a copy relates to the master: the same picture saved in another format, the same picture at
+     * another size, or just similar. "Same picture" means a near-identical fingerprint and the same shape.
+     *
+     * @param array{type:string,width:int,height:int,hash:string} $copy
+     * @param array{type:string,width:int,height:int,hash:string} $master
+     */
+    private static function pair_kind(array $copy, array $master): string
+    {
+        if ($copy['hash'] === '' || $master['hash'] === '' || !$copy['height'] || !$master['height']) {
+            return 'other';
+        }
+        $ratio_a = $copy['width'] / $copy['height'];
+        $ratio_b = $master['width'] / $master['height'];
+        if (self::hamming_distance($copy['hash'], $master['hash']) > self::SAME_PICTURE_DISTANCE || abs($ratio_a - $ratio_b) > max($ratio_a, $ratio_b) * 0.02) {
+            return 'other';
+        }
+        if ($copy['type'] !== $master['type']) {
+            return 'format';
+        }
+        if ($copy['width'] !== $master['width'] || $copy['height'] !== $master['height']) {
+            return 'size';
+        }
+        return 'other';
+    }
+
+    /**
+     * The kind of a whole group, judged against its first image: "format" or "size" when every other
+     * image is that, otherwise "other".
+     *
+     * @param int[] $ids
+     */
+    private static function group_kind(array $ids): string
+    {
+        static $memo = array();
+        $key = implode(',', $ids);
+        if (isset($memo[$key])) {
+            return $memo[$key];
+        }
+
+        $items = array();
+        foreach ($ids as $id) {
+            $details = self::image_details($id);
+            $items[] = array('type' => $details['type'], 'width' => $details['width'], 'height' => $details['height'], 'hash' => (string) get_post_meta($id, self::VISUAL_META, true));
+        }
+
+        $kinds = array();
+        for ($i = 1, $n = count($items); $i < $n; $i++) {
+            $kinds[self::pair_kind($items[$i], $items[0])] = true;
+        }
+
+        return $memo[$key] = count($kinds) === 1 ? (string) key($kinds) : 'other';
+    }
+
+    /** @param array<string,int[]> $groups */
+    private static function render_kind_filter(array $groups, string $active): void
+    {
+        if (empty($groups)) {
+            return;
+        }
+
+        // One query loads the metadata of every image in every group.
+        $all_ids = array();
+        foreach ($groups as $ids) {
+            $all_ids = array_merge($all_ids, $ids);
+        }
+        update_postmeta_cache(array_unique($all_ids));
+        _prime_post_caches(array_unique($all_ids), false, false);
+
+        $counts = array('all' => count($groups), 'format' => 0, 'size' => 0, 'other' => 0);
+        foreach ($groups as $ids) {
+            $counts[self::group_kind($ids)]++;
+        }
+
+        $labels = array(
+            'all' => __('All', 'honeill-media-duplicate-manager'),
+            'format' => __('Same image, different format', 'honeill-media-duplicate-manager'),
+            'size' => __('Same image, different size', 'honeill-media-duplicate-manager'),
+            'other' => __('Other similar images', 'honeill-media-duplicate-manager'),
+        );
+
+        echo '<ul class="subsubsub honeill-kinds">';
+        $links = array();
+        foreach ($labels as $kind => $label) {
+            $url = $kind === 'all' ? self::admin_url('similar') : self::admin_url('similar', array('kind' => $kind));
+            $links[] = '<li><a href="' . esc_url($url) . '"' . ($kind === $active ? ' class="current" aria-current="page"' : '') . '>' . esc_html($label) . ' <span class="count">(' . esc_html(number_format_i18n($counts[$kind])) . ')</span></a>';
+        }
+        echo wp_kses_post(implode(' |</li>', $links)) . '</li></ul><div class="clear"></div>';
     }
 
     /** Share of the 64 fingerprint bits two images have in common. */
@@ -1204,7 +1344,7 @@ final class Honeill_Media_Duplicate_Manager
         global $wpdb;
 
         $table = $wpdb->prefix . 'yoast_indexable';
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Yoast's own table (fixed name from the site prefix, not input); values are prepared.
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Yoast's own table (fixed name from the site prefix, not input); values are prepared.
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) !== $table) {
             return 0;
         }
@@ -1253,7 +1393,7 @@ final class Honeill_Media_Duplicate_Manager
                 $count++;
             }
         }
-        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         self::$resized = null;
 
@@ -1283,6 +1423,11 @@ final class Honeill_Media_Duplicate_Manager
             'pixels' => $width * $height,
             'type' => (string) get_post_mime_type($attachment_id),
         ));
+    }
+
+    private static function add_space_freed(int $bytes): void
+    {
+        update_option(self::OPT_FREED, (int) get_option(self::OPT_FREED, 0) + max(0, $bytes), false);
     }
 
     /** Remove an attachment record's links to files, so deleting the record deletes no files. */
@@ -1375,13 +1520,14 @@ final class Honeill_Media_Duplicate_Manager
      *
      * @return int Number of rows (posts and meta/option rows) that reference $old_id.
      */
-    private static function replace_attachment_references(int $old_id, int $new_id, bool $dry_run = false, bool $skip_user_and_term_meta = false): int
+    private static function replace_attachment_references(int $old_id, int $new_id, bool $dry_run = false, bool $skip_user_and_term_meta = false, bool $ids_only = false): int
     {
         global $wpdb;
 
-        $url_map = self::build_url_map($old_id, $new_id);
-        $path_seed = self::path_seed($old_id);
-        self::$resized = self::build_resized_context($old_id, $new_id);
+        // $ids_only: the old file stays on disk, so its URLs keep working and only IDs need moving.
+        $url_map = $ids_only ? array() : self::build_url_map($old_id, $new_id);
+        $path_seed = $ids_only ? '' : self::path_seed($old_id);
+        self::$resized = $ids_only ? null : self::build_resized_context($old_id, $new_id);
 
         $count = self::replace_in_posts($old_id, $new_id, $url_map, $path_seed, $dry_run);
 
@@ -2130,11 +2276,15 @@ final class Honeill_Media_Duplicate_Manager
                     AND NOT EXISTS (
                         SELECT 1 FROM {$wpdb->postmeta} c WHERE c.post_id = m.post_id AND c.meta_key = '_wp_attachment_context'
                     )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM {$wpdb->postmeta} t WHERE t.post_id = m.post_id AND t.meta_key = %s AND t.meta_value <> 'none'
+                    )
                 GROUP BY m.meta_value
                 ORDER BY MIN(m.post_id) ASC
                 LIMIT %d",
                 self::VISUAL_INFO_META,
                 self::VISUAL_META,
+                self::VARIANT_META,
                 self::MAX_DISTINCT_HASHES + 1
             )
         );
@@ -2285,6 +2435,549 @@ final class Honeill_Media_Duplicate_Manager
     {
         sort($ids, SORT_NUMERIC);
         return 'sim:' . md5(implode(',', $ids));
+    }
+
+    /* ---------------------------------------------------------------------
+     * Imported thumbnails
+     *
+     * Some imports and migrations register every generated size of an image as an attachment of its
+     * own ("photo-300x200.jpg" next to "photo.jpg"). They have no metadata of their own and aren't
+     * duplicates in the usual sense: they are part of one family under the original.
+     * ------------------------------------------------------------------- */
+
+    /** Filename ending "-{W}x{H}.{ext}" (MySQL REGEXP form, for the candidate query). */
+    private const SIZE_SUFFIX_REGEXP = '-[0-9]+x[0-9]+[.][A-Za-z0-9]+$';
+
+    /**
+     * Image attachments that look like a generated size by name and haven't been checked yet.
+     *
+     * @return int[]
+     */
+    private static function get_unchecked_variant_candidates(int $limit): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Batched scan query; progress must reflect live data.
+        return array_map('absint', $wpdb->get_col($wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p
+            INNER JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
+            WHERE p.post_type = 'attachment' AND p.post_mime_type LIKE %s AND f.meta_value REGEXP %s
+                AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} v WHERE v.post_id = p.ID AND v.meta_key = %s)
+            ORDER BY p.ID ASC LIMIT %d",
+            'image/%',
+            self::SIZE_SUFFIX_REGEXP,
+            self::VARIANT_META,
+            $limit
+        )));
+    }
+
+    private static function count_variant_candidates(): int
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live count for scan progress.
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM {$wpdb->posts} p
+            INNER JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
+            WHERE p.post_type = 'attachment' AND p.post_mime_type LIKE %s AND f.meta_value REGEXP %s",
+            'image/%',
+            self::SIZE_SUFFIX_REGEXP
+        ));
+    }
+
+    public static function scan_thumbnails(): void
+    {
+        self::verify_action('honeill_scan_thumbnails');
+
+        $deadline = time() + self::SCAN_TIME_BUDGET;
+        foreach (self::get_unchecked_variant_candidates(self::get_batch_size() * 4) as $id) {
+            $parent = self::find_variant_parent($id);
+            update_post_meta($id, self::VARIANT_META, $parent);
+            if ($parent !== 'none') {
+                $file = (string) get_attached_file($id);
+                update_post_meta($id, self::BYTES_META, $file !== '' && is_readable($file) ? (int) filesize($file) : 0);
+            }
+            if (time() >= $deadline) {
+                break;
+            }
+        }
+
+        $remaining = self::count_variant_candidates() - self::count_meta_rows(self::VARIANT_META);
+        $args = array('honeill_notice' => $remaining > 0 ? 'thumbs_batch' : 'scan_complete');
+        if ($remaining > 0 && self::post_flag('scan_all')) {
+            $args['honeill_auto'] = 1;
+        }
+        wp_safe_redirect(self::admin_url('thumbnails', $args));
+        exit;
+    }
+
+    /**
+     * Whether an attachment is an imported thumbnail: its file is named "-{W}x{H}" (or "-1-{W}x{H}"),
+     * it has no metadata of its own, and the original (the same name without the size, in the same
+     * folder) exists. Returns the original's attachment ID, "file:{path}" when only the original file
+     * exists, or "none".
+     */
+    private static function find_variant_parent(int $id): string
+    {
+        $relative = (string) get_post_meta($id, '_wp_attached_file', true);
+        $base_names = self::variant_base_names(wp_basename($relative));
+        if (!$base_names) {
+            return 'none';
+        }
+
+        $meta = wp_get_attachment_metadata($id);
+        if (is_array($meta) && !empty($meta['width'])) {
+            return 'none'; // it has metadata: a real upload that happens to be named like a size
+        }
+
+        $dir = dirname($relative);
+        $dir = $dir === '.' ? '' : $dir . '/';
+        $uploads = wp_get_upload_dir();
+
+        foreach ($base_names as $base) {
+            $parent = self::attachment_id_for_file($dir . $base, $id);
+            if ($parent) {
+                return (string) $parent;
+            }
+        }
+        foreach ($base_names as $base) {
+            if (file_exists(trailingslashit($uploads['basedir']) . $dir . $base)) {
+                return 'file:' . $dir . $base;
+            }
+        }
+
+        return 'none';
+    }
+
+    /**
+     * Possible originals for a size-suffixed filename, most likely first:
+     * "photo-1-300x200.jpg" → photo-1.jpg, photo-1-scaled.jpg, photo.jpg, photo-scaled.jpg.
+     *
+     * @return string[]
+     */
+    private static function variant_base_names(string $basename): array
+    {
+        if (!preg_match('/^(.+)-(\d+)x(\d+)\.([a-z0-9]+)$/i', $basename, $m)) {
+            return array();
+        }
+
+        $stems = array($m[1]);
+        if (preg_match('/^(.+)-\d{1,3}$/', $m[1], $n)) { // WordPress's "-1", "-2" for repeated names, not years
+            $stems[] = $n[1];
+        }
+
+        $names = array();
+        foreach ($stems as $stem) {
+            $names[] = $stem . '.' . $m[4];
+            $names[] = $stem . '-scaled.' . $m[4];
+        }
+        return $names;
+    }
+
+    private static function attachment_id_for_file(string $relative, int $not_id = 0): int
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Indexed lookup during a batched scan.
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value = %s AND post_id <> %d ORDER BY post_id ASC LIMIT 1",
+            $relative,
+            $not_id
+        ));
+    }
+
+    /**
+     * Families of imported thumbnails, keyed by parent: an attachment ID, or "file:{path}".
+     *
+     * @return array<string,int[]>
+     */
+    private static function get_variant_families(): array
+    {
+        global $wpdb;
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregation over this plugin's scan results.
+        $wpdb->query('SET SESSION group_concat_max_len = 1000000');
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT meta_value AS parent, GROUP_CONCAT(post_id ORDER BY post_id) AS ids, COUNT(*) AS total
+            FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value <> 'none'
+            GROUP BY meta_value ORDER BY total DESC, MIN(post_id) ASC",
+            self::VARIANT_META
+        ));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        $families = array();
+        foreach ($rows as $row) {
+            $families[(string) $row->parent] = array_map('absint', explode(',', $row->ids));
+        }
+        return $families;
+    }
+
+    /** @return array{count:int,bytes:int} */
+    private static function variant_totals(): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Summary over this plugin's scan results.
+        $row = $wpdb->get_row($wpdb->prepare(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(CAST(b.meta_value AS UNSIGNED)), 0) AS bytes
+            FROM {$wpdb->postmeta} v
+            LEFT JOIN {$wpdb->postmeta} b ON b.post_id = v.post_id AND b.meta_key = %s
+            WHERE v.meta_key = %s AND v.meta_value <> 'none'",
+            self::BYTES_META,
+            self::VARIANT_META
+        ));
+
+        return array('count' => $row ? (int) $row->total : 0, 'bytes' => $row ? (int) $row->bytes : 0);
+    }
+
+    private static function render_thumbnails_tab(): void
+    {
+        $total = self::count_variant_candidates();
+        $done = self::count_meta_rows(self::VARIANT_META);
+        $remaining = max(0, $total - $done);
+        $auto = self::get_flag('honeill_auto') && $remaining > 0;
+        $pct = $total > 0 ? (int) floor(min($done, $total) / $total * 100) : 100;
+
+        echo '<section class="honeill-panel">';
+        echo '<h2>' . esc_html__('Imported thumbnails', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p>' . esc_html__('Some imports and migrations add every resized copy of an image to the media library as an attachment of its own (for example photo-300x200.jpg next to photo.jpg). They have no image details of their own, so they clutter the library and are skipped by the other scans. Here they are grouped under their original.', 'honeill-media-duplicate-manager') . '</p>';
+
+        echo '<form class="honeill-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '"' . ($auto ? ' data-honeill-autosubmit="1"' : '') . '>';
+        wp_nonce_field('honeill_scan_thumbnails');
+        echo '<input type="hidden" name="action" value="honeill_scan_thumbnails">';
+        if ($auto) {
+            echo '<input type="hidden" name="scan_all" value="1">';
+        }
+        echo '<div class="honeill-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
+        /* translators: 1: attachments checked so far, 2: attachments named like a resized copy. */
+        echo '<p><strong>' . esc_html(sprintf(__('Checked %1$s of %2$s attachments named like a resized copy', 'honeill-media-duplicate-manager'), number_format_i18n(min($done, $total)), number_format_i18n($total))) . '</strong></p>';
+        if ($remaining > 0) {
+            submit_button(__('Check next batch', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false);
+            echo ' ';
+            submit_button(__('Check all remaining', 'honeill-media-duplicate-manager'), 'primary', 'scan_all', false);
+        }
+        echo '</form>';
+
+        $totals = self::variant_totals();
+        if ($totals['count'] > 0) {
+            /* translators: 1: number of attachments, 2: disk space they use (e.g. "2.1 GB"). */
+            echo '<p class="honeill-scale"><strong>' . esc_html(sprintf(_n('%1$s attachment looks like an imported thumbnail, using %2$s.', '%1$s attachments look like imported thumbnails, using %2$s.', $totals['count'], 'honeill-media-duplicate-manager'), number_format_i18n($totals['count']), size_format($totals['bytes'], 1) ?: '0 B')) . '</strong></p>';
+        }
+        echo '</section>';
+
+        $families = self::get_variant_families();
+        if (empty($families)) {
+            echo '<section class="honeill-empty"><p>' . esc_html($done > 0 ? __('No imported thumbnails found.', 'honeill-media-duplicate-manager') : __('Run the check above to look for imported thumbnails.', 'honeill-media-duplicate-manager')) . '</p></section>';
+            return;
+        }
+
+        self::render_thumbnails_bulk_bar(count($families));
+
+        $count = count($families);
+        $pages = (int) ceil($count / self::GROUPS_PER_PAGE);
+        $page = max(1, min($pages, self::get_int('paged') ?: 1));
+        self::render_pagination('thumbnails', $page, $pages);
+
+        foreach (array_slice($families, ($page - 1) * self::GROUPS_PER_PAGE, self::GROUPS_PER_PAGE, true) as $parent => $ids) {
+            self::render_variant_family((string) $parent, $ids);
+        }
+
+        self::render_pagination('thumbnails', $page, $pages);
+    }
+
+    private static function render_thumbnails_bulk_bar(int $families): void
+    {
+        echo '<div class="honeill-bulk honeill-thumbs-bulk" data-nonce="' . esc_attr(wp_create_nonce('honeill_thumbnails')) . '">';
+        /* translators: %d: number of families of imported thumbnails. */
+        echo '<p class="honeill-bulk__intro">' . esc_html(sprintf(_n('%d original with imported thumbnails.', '%d originals with imported thumbnails.', $families, 'honeill-media-duplicate-manager'), $families)) . ' ' . esc_html__('Regenerate missing image details first, then remove the thumbnail records.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<button type="button" class="button honeill-thumbs-all" data-task="regenerate">' . esc_html__('Regenerate missing image details for every original', 'honeill-media-duplicate-manager') . '</button>';
+        echo '<button type="button" class="button honeill-thumbs-all" data-task="keep">' . esc_html__('Remove every thumbnail record, keep the files', 'honeill-media-duplicate-manager') . '</button>';
+        if (self::get_delete_mode() === 'delete') {
+            echo '<button type="button" class="button honeill-thumbs-all" data-task="delete">' . esc_html__('Remove every thumbnail record and delete unneeded files', 'honeill-media-duplicate-manager') . '</button>';
+        }
+        echo '<p class="honeill-bulk__status" role="status" aria-live="polite"></p>';
+        echo '</div>';
+    }
+
+    /** @param int[] $ids */
+    private static function render_variant_family(string $parent, array $ids): void
+    {
+        $parent_id = ctype_digit($parent) ? (int) $parent : 0;
+        $parent_file = $parent_id ? (string) get_attached_file($parent_id) : '';
+        $parent_meta = $parent_id ? wp_get_attachment_metadata($parent_id) : array();
+        $needs_meta = $parent_id && (!is_array($parent_meta) || empty($parent_meta['width']));
+        $heading_id = 'honeill-family-' . md5($parent);
+        $bytes = 0;
+        foreach ($ids as $id) {
+            $bytes += (int) get_post_meta($id, self::BYTES_META, true);
+        }
+
+        echo '<section class="honeill-group honeill-family" aria-labelledby="' . esc_attr($heading_id) . '" data-parent="' . esc_attr($parent) . '">';
+        echo '<div class="honeill-group__header"><div>';
+        if ($parent_id) {
+            /* translators: %s: file name of the original image. */
+            echo '<h2 id="' . esc_attr($heading_id) . '">' . esc_html(sprintf(__('Original: %s', 'honeill-media-duplicate-manager'), wp_basename($parent_file))) . '</h2>';
+        } else {
+            /* translators: %s: file name of the original image. */
+            echo '<h2 id="' . esc_attr($heading_id) . '">' . esc_html(sprintf(__('Original file (not in the media library): %s', 'honeill-media-duplicate-manager'), wp_basename(substr($parent, 5)))) . '</h2>';
+        }
+        /* translators: 1: number of thumbnail records, 2: disk space they use. */
+        echo '<p class="honeill-muted">' . esc_html(sprintf(_n('%1$d thumbnail record, using %2$s.', '%1$d thumbnail records, using %2$s.', count($ids), 'honeill-media-duplicate-manager'), count($ids), size_format($bytes, 1) ?: '0 B')) . '</p>';
+        echo '</div>';
+        /* translators: %d: number of images in this family. */
+        echo '<span class="honeill-badge">' . esc_html(sprintf(_n('%d record', '%d records', count($ids), 'honeill-media-duplicate-manager'), count($ids))) . '</span>';
+        echo '</div>';
+
+        echo '<div class="honeill-family__body">';
+        if ($parent_id) {
+            echo '<div class="honeill-family__parent">' . wp_get_attachment_image($parent_id, 'thumbnail', false, array('loading' => 'lazy')) . '</div>';
+        }
+        echo '<ul class="honeill-family__list">';
+        foreach (array_slice($ids, 0, 30) as $id) {
+            $file = (string) get_attached_file($id);
+            echo '<li><code>' . esc_html(wp_basename($file)) . '</code> <span class="honeill-muted">#' . esc_html((string) $id) . '</span></li>';
+        }
+        if (count($ids) > 30) {
+            /* translators: %d: number of further records not listed. */
+            echo '<li class="honeill-muted">' . esc_html(sprintf(__('…and %d more', 'honeill-media-duplicate-manager'), count($ids) - 30)) . '</li>';
+        }
+        echo '</ul></div>';
+
+        if ($needs_meta) {
+            echo '<p class="honeill-card__warning">' . esc_html__('The original has no image details (metadata), so WordPress can\'t make or list its resized copies. Regenerate them before removing these records.', 'honeill-media-duplicate-manager') . '</p>';
+        }
+
+        echo '<div class="honeill-actions">';
+        if ($needs_meta) {
+            self::render_family_action($parent, 'regenerate', __('Regenerate the original\'s image details', 'honeill-media-duplicate-manager'), 'secondary');
+        }
+        if ($parent_id) {
+            self::render_family_action($parent, 'keep', __('Remove these records, keep the files', 'honeill-media-duplicate-manager'), 'primary');
+            if (self::get_delete_mode() === 'delete') {
+                self::render_family_action($parent, 'delete', __('Remove these records and delete unneeded files', 'honeill-media-duplicate-manager'), 'secondary');
+            }
+        } else {
+            self::render_family_action($parent, 'keep', __('Remove the records that aren\'t used anywhere, keep the files', 'honeill-media-duplicate-manager'), 'secondary');
+        }
+        echo '</div></section>';
+    }
+
+    private static function render_family_action(string $parent, string $task, string $label, string $style): void
+    {
+        $confirm = array(
+            'regenerate' => __('Regenerate the image details and resized copies of this original?', 'honeill-media-duplicate-manager'),
+            'keep' => __('Remove these attachment records? References to them are moved to the original first, and their files stay on disk.', 'honeill-media-duplicate-manager'),
+            'delete' => __('Remove these attachment records and delete their files? References are moved to the original first. Files that the original still uses as its own resized copies are kept. This cannot be undone.', 'honeill-media-duplicate-manager'),
+        );
+
+        echo '<form class="honeill-ajax-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-ajax-action="honeill_thumbnails" data-confirm="' . esc_attr($confirm[$task]) . '">';
+        wp_nonce_field('honeill_thumbnails');
+        echo '<input type="hidden" name="action" value="honeill_thumbnails">';
+        echo '<input type="hidden" name="parent" value="' . esc_attr($parent) . '">';
+        echo '<input type="hidden" name="task" value="' . esc_attr($task) . '">';
+        submit_button($label, $style, 'submit', false);
+        echo '</form>';
+    }
+
+    /**
+     * Act on one family: regenerate the original's metadata, or remove the thumbnail records
+     * (repointing their references to the original first), keeping or deleting their files.
+     *
+     * @return array{type:string,message:string,remove:bool,freed:int}
+     */
+    private static function run_family_task(string $parent, string $task): array
+    {
+        $families = self::get_variant_families();
+        if (!isset($families[$parent])) {
+            return array('type' => 'error', 'message' => __('Those records have already been dealt with. Reload the page.', 'honeill-media-duplicate-manager'), 'remove' => true, 'freed' => 0);
+        }
+        $ids = $families[$parent];
+        $parent_id = ctype_digit($parent) ? (int) $parent : 0;
+
+        if ($task === 'regenerate') {
+            $ok = $parent_id && self::regenerate_metadata($parent_id);
+            return array(
+                'type' => $ok ? 'success' : 'error',
+                'message' => $ok ? __('The original\'s image details and resized copies were regenerated.', 'honeill-media-duplicate-manager') : __('The original\'s image details could not be regenerated. Its file may be missing or damaged.', 'honeill-media-duplicate-manager'),
+                'remove' => false,
+                'freed' => 0,
+            );
+        }
+
+        $delete_files = $task === 'delete' && self::get_delete_mode() === 'delete' && $parent_id;
+        $removed = 0;
+        $deleted_files = 0;
+        $kept_used = 0;
+        $freed = 0;
+        $refs = 0;
+
+        foreach ($ids as $id) {
+            if ((string) get_post_meta($id, self::VARIANT_META, true) !== $parent || get_post_type($id) !== 'attachment') {
+                continue;
+            }
+
+            if (!$parent_id) {
+                // No original in the library to move references to: only unused records can go.
+                if (self::count_attachment_usage($id) > 0) {
+                    $kept_used++;
+                    continue;
+                }
+                self::detach_files($id);
+                wp_delete_attachment($id, true);
+                $removed++;
+                continue;
+            }
+
+            $file = (string) get_attached_file($id);
+            $can_delete_file = $delete_files && $file !== '' && file_exists($file) && self::variant_file_is_unneeded($id, $parent_id, $file);
+
+            // Keeping the file keeps its URL working, so only attachment IDs need moving.
+            $refs += self::replace_attachment_references($id, $parent_id, false, false, !$can_delete_file);
+            $refs += self::update_yoast_indexables($id, $parent_id);
+
+            if ($can_delete_file) {
+                $size = (int) filesize($file);
+                wp_delete_attachment($id, true);
+                if (!file_exists($file)) {
+                    $freed += $size;
+                    $deleted_files++;
+                }
+            } else {
+                self::detach_files($id);
+                wp_delete_attachment($id, true);
+            }
+            delete_transient('honeill_usage_' . $id);
+            $removed++;
+        }
+        delete_transient('honeill_usage_' . $parent_id);
+
+        /* translators: %d: number of attachment records removed. */
+        $parts = array(sprintf(_n('%d thumbnail record was removed.', '%d thumbnail records were removed.', $removed, 'honeill-media-duplicate-manager'), $removed));
+        if ($delete_files) {
+            /* translators: 1: number of files deleted, 2: disk space freed. */
+            $parts[] = sprintf(_n('%1$d file was deleted, freeing %2$s.', '%1$d files were deleted, freeing %2$s.', $deleted_files, 'honeill-media-duplicate-manager'), $deleted_files, size_format($freed, 1) ?: '0 B');
+        }
+        if ($refs > 0) {
+            /* translators: %d: number of references moved to the original. */
+            $parts[] = sprintf(_n('%d reference was moved to the original.', '%d references were moved to the original.', $refs, 'honeill-media-duplicate-manager'), $refs);
+        }
+        if ($kept_used > 0) {
+            /* translators: %d: number of records kept. */
+            $parts[] = sprintf(_n('%d record was kept because it is in use and its original isn\'t in the media library.', '%d records were kept because they are in use and their original isn\'t in the media library.', $kept_used, 'honeill-media-duplicate-manager'), $kept_used);
+        }
+
+        if ($freed > 0) {
+            self::add_space_freed($freed);
+        }
+
+        return array('type' => $kept_used ? 'warning' : 'success', 'message' => implode(' ', $parts), 'remove' => $kept_used === 0, 'freed' => $freed);
+    }
+
+    /**
+     * A thumbnail's file can only be deleted if nothing else needs it: not the original's own file or
+     * one of its generated sizes (after regenerating, "photo-300x200.jpg" may be both), and not the file
+     * of any other attachment.
+     */
+    private static function variant_file_is_unneeded(int $id, int $parent_id, string $file): bool
+    {
+        $file = wp_normalize_path($file);
+        $parent_file = wp_normalize_path((string) get_attached_file($parent_id));
+        if ($file === $parent_file) {
+            return false;
+        }
+
+        $meta = wp_get_attachment_metadata($parent_id);
+        $dir = dirname($parent_file);
+        if (is_array($meta)) {
+            foreach ((array) ($meta['sizes'] ?? array()) as $size) {
+                if (!empty($size['file']) && wp_normalize_path($dir . '/' . $size['file']) === $file) {
+                    return false;
+                }
+            }
+            if (!empty($meta['original_image']) && wp_normalize_path($dir . '/' . $meta['original_image']) === $file) {
+                return false;
+            }
+        }
+
+        $relative = (string) get_post_meta($id, '_wp_attached_file', true);
+        return self::attachment_id_for_file($relative, $id) === 0;
+    }
+
+    private static function regenerate_metadata(int $attachment_id): bool
+    {
+        $file = (string) get_attached_file($attachment_id);
+        if ($file === '' || !is_readable($file)) {
+            return false;
+        }
+
+        require_once ABSPATH . 'wp-admin/includes/image.php';
+        $meta = wp_generate_attachment_metadata($attachment_id, $file);
+        if (!is_array($meta) || empty($meta['width'])) {
+            return false;
+        }
+
+        wp_update_attachment_metadata($attachment_id, $meta);
+        delete_post_meta($attachment_id, self::VISUAL_SKIP_META); // worth fingerprinting again now
+        return true;
+    }
+
+    /** Family actions without JavaScript. */
+    public static function thumbnails_action(): void
+    {
+        self::verify_action('honeill_thumbnails');
+
+        $result = self::run_family_task(self::post_text('parent'), self::post_key('task'));
+        set_transient('honeill_message_' . get_current_user_id(), array('type' => $result['type'], 'text' => $result['message']), MINUTE_IN_SECONDS);
+
+        wp_safe_redirect(self::admin_url('thumbnails', array('honeill_notice' => 'message')));
+        exit;
+    }
+
+    /** Family actions in the background. */
+    public static function ajax_thumbnails(): void
+    {
+        self::verify_ajax('honeill_thumbnails');
+
+        $result = self::run_family_task(self::post_text('parent'), self::post_key('task'));
+        if ($result['type'] === 'error') {
+            wp_send_json_error($result);
+        }
+        wp_send_json_success($result);
+    }
+
+    /**
+     * The next family for a bulk action, run in the background until none are left. The page sends back
+     * the families it has already handled so none is done twice.
+     */
+    public static function ajax_thumbnails_next(): void
+    {
+        self::verify_ajax('honeill_thumbnails');
+
+        $task = self::post_key('task');
+        if (!in_array($task, array('regenerate', 'keep', 'delete'), true)) {
+            wp_send_json_error(array('message' => __('Unknown action.', 'honeill-media-duplicate-manager')));
+        }
+
+        $skip = array_flip(self::post_text_array('skip'));
+        $families = array_diff_key(self::get_variant_families(), $skip);
+
+        foreach (array_keys($families) as $parent) {
+            $parent = (string) $parent;
+            if ($task === 'regenerate') {
+                $meta = ctype_digit($parent) ? wp_get_attachment_metadata((int) $parent) : null;
+                if (!ctype_digit($parent) || (is_array($meta) && !empty($meta['width']))) {
+                    continue; // nothing to regenerate
+                }
+            }
+            if ($task === 'delete' && !ctype_digit($parent)) {
+                continue;
+            }
+
+            $result = self::run_family_task($parent, $task);
+            wp_send_json_success(array('finished' => false, 'parent' => $parent, 'remaining' => count($families) - 1) + $result);
+        }
+
+        wp_send_json_success(array('finished' => true));
     }
 
     /* ---------------------------------------------------------------------
@@ -2751,7 +3444,7 @@ final class Honeill_Media_Duplicate_Manager
 
     private static function admin_url(string $tab, array $args = array()): string
     {
-        if (!in_array($tab, array('exact', 'similar', 'settings'), true)) {
+        if (!in_array($tab, self::TABS, true)) {
             $tab = 'exact';
         }
 

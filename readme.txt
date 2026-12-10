@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.6.0
+Stable tag: 0.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,10 +14,11 @@ Find exact and visually similar duplicate images in your media library, then saf
 
 Media Duplicate Manager helps you clean up large WordPress media libraries. It finds duplicate images, lets you choose which copy to keep, repoints the references it can find to that image, and then (optionally) deletes the duplicates.
 
-It works in two ways:
+It works in three ways:
 
 * **Exact duplicates** are detected with a SHA-256 hash, so matches are byte-for-byte identical files.
-* **Similar images** are detected with a lightweight perceptual visual hash — useful for compressed, resized, or re-exported versions of the same picture.
+* **Similar images** are detected with a lightweight perceptual visual hash — useful for compressed, resized, or re-exported versions of the same picture, sorted into "different format", "different size" and other similar images.
+* **Imported thumbnails** are resized copies that an import added to the media library as attachments of their own. They are grouped under their original and can be removed in one go.
 
 You stay in control of every deletion:
 
@@ -74,6 +75,13 @@ Open the Settings tab and choose "Show dismissed groups again".
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.7.0 =
+* New: Imported Thumbnails tab. Some imports and migrations add every resized copy of an image to the media library as its own attachment (photo-300x200.jpg next to photo.jpg), often thousands of them. The new check finds attachments named like a resized copy that have no image details of their own and whose original exists, groups them under the original, and shows how many there are and how much space they use.
+* New: remove those records in one go, per original or for the whole library. References to them (featured images, ACF fields, blocks) are moved to the original first. Choose to keep the files, or delete the ones nothing needs: a file is never deleted while the original still uses it as one of its own resized copies, or while another attachment uses it.
+* New: "Regenerate the original's image details" for originals that have no metadata, so WordPress can make and list their resized copies again. Available per original and for the whole library.
+* New: the Similar tab sorts groups into "Same image, different format" (for example WebP and JPEG), "Same image, different size" (for example 1920×1260, 410×270 and 325×215 exports) and "Other similar images", and labels each copy.
+* Improved: imported thumbnails are left out of the similar image groups, where they only got in the way.
 
 = 0.6.0 =
 * New: bulk actions. Tick groups (or "Select all groups on this page") to merge them using their suggested masters, or to keep them all. The Exact tab also has "Merge all groups using suggested masters", which works through every page.
@@ -145,6 +153,9 @@ Open the Settings tab and choose "Show dismissed groups again".
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.7.0 =
+New Imported Thumbnails tab for libraries where every resized copy became its own attachment, and format/size categories for similar images.
 
 = 0.6.0 =
 Bulk and background merging, image details and side-by-side compare, far fewer skipped images, and better similar matching for logos and icons.
