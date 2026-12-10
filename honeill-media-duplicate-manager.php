@@ -172,6 +172,7 @@ final class Honeill_Media_Duplicate_Manager
                 'thumbsProgress' => __('%1$d original(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: originals handled. */
                 'thumbsDone' => __('Finished: %d original(s) handled. Reloading…', 'honeill-media-duplicate-manager'),
+                /* translators: 1: copies merged, 2: groups with problems. */
                 'mergeAllDone' => __('Finished: %1$d copies merged. %2$d group(s) need a look. Reloading…', 'honeill-media-duplicate-manager'),
             )
         );
@@ -641,7 +642,7 @@ final class Honeill_Media_Duplicate_Manager
         $reason = self::post_key('reason');
         if ($reason !== '' && isset(self::skip_reason_labels()[$reason])) {
             // Versions before 0.6 stored "1" instead of a reason.
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_query_meta_key, WordPress.DB.SlowDBQuery.slow_query_meta_value -- Clearing this plugin's own bookkeeping meta.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Clearing this plugin's own bookkeeping meta.
             $wpdb->delete($wpdb->postmeta, array('meta_key' => self::VISUAL_SKIP_META, 'meta_value' => $reason === 'unknown' ? '1' : $reason));
         } else {
             delete_post_meta_by_key(self::VISUAL_SKIP_META);
@@ -1343,7 +1344,7 @@ final class Honeill_Media_Duplicate_Manager
         global $wpdb;
 
         $table = $wpdb->prefix . 'yoast_indexable';
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- Yoast's own table (fixed name from the site prefix, not input); values are prepared.
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Yoast's own table (fixed name from the site prefix, not input); values are prepared.
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) !== $table) {
             return 0;
         }
@@ -1392,7 +1393,7 @@ final class Honeill_Media_Duplicate_Manager
                 $count++;
             }
         }
-        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         self::$resized = null;
 
