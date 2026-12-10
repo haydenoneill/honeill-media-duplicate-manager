@@ -219,3 +219,128 @@
 .honeill-pagination .current {
 	font-weight: 600;
 }
+
+/* Bulk actions */
+.honeill-bulk {
+	align-items: center;
+	background: #fff;
+	border: 1px solid #dcdcde;
+	border-radius: 8px;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px 14px;
+	margin: 0 0 20px;
+	padding: 12px 20px;
+}
+
+.honeill-bulk__status {
+	flex-basis: 100%;
+	margin: 0;
+}
+
+.honeill-bulk__status:empty {
+	display: none;
+}
+
+.honeill-group__select {
+	display: inline-block;
+	margin-bottom: 6px;
+}
+
+.honeill-card__links {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin: 8px 0 0;
+}
+
+.honeill-skips ul {
+	list-style: disc;
+	margin: 0 0 10px 20px;
+}
+
+/* Compare dialog */
+.honeill-compare {
+	border: 0;
+	border-radius: 8px;
+	max-height: 90vh;
+	max-width: min(1200px, 94vw);
+	padding: 20px;
+	width: 100%;
+}
+
+.honeill-compare::backdrop {
+	background: rgba(0, 0, 0, 0.6);
+}
+
+.honeill-compare__header {
+	align-items: center;
+	display: flex;
+	gap: 12px;
+	justify-content: space-between;
+}
+
+.honeill-compare__header h2 {
+	margin: 0;
+}
+
+.honeill-compare__modes {
+	align-items: center;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px 12px;
+	margin: 12px 0;
+}
+
+.honeill-compare__modes [aria-pressed="true"] {
+	background: #f0f6fc;
+	border-color: #2271b1;
+}
+
+.honeill-compare__stage {
+	display: grid;
+	gap: 16px;
+	grid-template-columns: 1fr 1fr;
+}
+
+.honeill-compare__stage figure {
+	margin: 0;
+}
+
+.honeill-compare__stage img {
+	background: repeating-conic-gradient(#f0f0f1 0% 25%, #fff 0% 50%) 50% / 20px 20px;
+	display: block;
+	height: auto;
+	max-height: 65vh;
+	max-width: 100%;
+	object-fit: contain;
+	width: 100%;
+}
+
+.honeill-compare__stage[data-view="overlay"] {
+	grid-template-columns: 1fr;
+	position: relative;
+}
+
+.honeill-compare__stage[data-view="overlay"] figure {
+	grid-area: 1 / 1;
+}
+
+.honeill-compare__stage[data-view="overlay"] figure:last-child img {
+	background: none;
+}
+
+.honeill-compare__stage[data-view="overlay"] figcaption {
+	display: none;
+}
+
+@media (max-width: 782px) {
+	.honeill-compare__stage {
+		grid-template-columns: 1fr;
+	}
+
+	.honeill-bulk .button {
+		width: 100%;
+	}
+}

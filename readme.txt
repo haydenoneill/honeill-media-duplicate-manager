@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.5.2
+Stable tag: 0.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,9 +21,10 @@ It works in two ways:
 
 You stay in control of every deletion:
 
-* Pick one **master** to keep per group (the most-used image is recommended, oldest as a tie-break).
+* Pick one **master** to keep per group (the suggested master is the copy used on the site, then the highest resolution, then the oldest).
 * Tick only the copies you want deleted — leave the rest and they are kept untouched.
-* "Keep all" dismisses a group you have decided are not duplicates.
+* "Keep all" dismisses a group you have decided are not duplicates, and it stays dismissed through re-scans.
+* Merge one group at a time, tick several, or merge every exact group using the suggested masters.
 * A confirmation dialog shows how many files will be affected before anything is deleted.
 
 Before deleting, the plugin repoints common references, including every generated image size (`-300x200`, etc.) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, and ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
@@ -60,7 +61,7 @@ No. Nothing is deleted unless you tick a copy and confirm. You can keep all or j
 
 = What image types are supported for similar matching? =
 
-JPEG, PNG, GIF, and WebP. Other types (for example SVG) are indexed for exact matching but skipped for visual matching.
+JPEG, PNG, GIF, WebP, and (where the server supports them) AVIF and BMP. If GD can't open a file, Imagick is used when it's installed. SVG and other non-image files are indexed for exact matching but skipped for visual matching, and the Similar tab lists every skipped image with the reason.
 
 = How do I undo a dismissed group? =
 
@@ -73,6 +74,17 @@ Open the Settings tab and choose "Show dismissed groups again".
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.6.0 =
+* New: bulk actions. Tick groups (or "Select all groups on this page") to merge them using their suggested masters, or to keep them all. The Exact tab also has "Merge all groups using suggested masters", which works through every page.
+* New: merging and "Keep all" happen in the background. The group's card disappears instead of the whole page reloading.
+* New: each card shows the image's dimensions, file type and how closely it matches the master, and a "Compare with master" button opens both images side by side or overlaid.
+* New: the similar scan explains every skipped image (file missing, unsupported type, too large, out of memory, damaged) with a list of each set and a "Retry" button.
+* Improved: far fewer images are skipped. When GD can't open an image (for example some WebP or AVIF files, or very large originals), Imagick is used instead, and images without metadata are read from the file itself.
+* Improved: logos, icons and flat illustrations are no longer grouped just because they are mostly white. Low-detail images now have to match in colour too, and images of different shapes need a much closer match.
+* Improved: the suggested master is the copy that's used on the site, then the highest resolution, then the oldest upload.
+* Improved: "Keep all — these are not duplicates" now survives re-scans. The group only comes back if a new image joins it.
+* Tip: images scanned by earlier versions don't have the new detail and colour information. Use "Start the similar scan again" on the Similar tab to fingerprint everything with the new method.
 
 = 0.5.2 =
 * Fixed: "Used in" counts missed post meta and options unless the deep scan was on, so images used in ACF fields (including inside repeaters, flexible content and options pages) showed as used in 0 places. Post meta and options are now always counted; the deep scan adds term and user meta.
@@ -133,6 +145,9 @@ Open the Settings tab and choose "Show dismissed groups again".
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.6.0 =
+Bulk and background merging, image details and side-by-side compare, far fewer skipped images, and better similar matching for logos and icons.
 
 = 0.5.2 =
 Fixes "Used in 0 places" for images in ACF fields, stale Yoast social images after merging, and huge mixed similar-image groups.
