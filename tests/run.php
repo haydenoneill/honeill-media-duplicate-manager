@@ -96,6 +96,65 @@ check('anchor grouping does not chain A~B~C', call('cluster_by_anchor', $hashes,
 check('anchor grouping: C pairs with nothing left', count(call('cluster_by_anchor', $hashes, $members, 8, 12)), 1);
 check('group size is capped', call('cluster_by_anchor', array('0000000000000000'), array(array(1, 2, 3, 4, 5)), 6, 3), array(array(1, 2, 3)));
 
+// --- Bucketed grouping gives exactly the same groups as comparing every pair. ----------------------
+function brute_force_groups(array $hashes, array $members, int $max, int $size): array
+{
+    $keys = array_keys($hashes);
+    $assigned = array();
+    $clusters = array();
+    foreach ($keys as $pos => $i) {
+        if (isset($assigned[$i])) {
+            continue;
+        }
+        $assigned[$i] = true;
+        $ids = array_slice($members[$i], 0, $size);
+        for ($k = $pos + 1; $k < count($keys) && count($ids) < $size; $k++) {
+            $j = $keys[$k];
+            if (!isset($assigned[$j]) && call('hamming_distance', $hashes[$i], $hashes[$j]) <= $max) {
+                $assigned[$j] = true;
+                foreach ($members[$j] as $id) {
+                    if (count($ids) < $size) {
+                        $ids[] = $id;
+                    }
+                }
+            }
+        }
+        if (count($ids) > 1) {
+            $clusters[] = array_values(array_unique($ids));
+        }
+    }
+    return $clusters;
+}
+mt_srand(42);
+$hashes = array();
+$members = array();
+for ($n = 0; $n < 400; $n++) {
+    // Families of near-identical hashes, so plenty of real matches at every distance.
+    $base = $n % 40 === 0 || !$hashes ? sprintf('%08x%08x', mt_rand(), mt_rand()) : $hashes[mt_rand(0, count($hashes) - 1)];
+    $bin = str_pad(base_convert(substr($base, 0, 8), 16, 2), 32, '0', STR_PAD_LEFT) . str_pad(base_convert(substr($base, 8), 16, 2), 32, '0', STR_PAD_LEFT);
+    for ($f = mt_rand(0, 5); $f > 0; $f--) {
+        $b = mt_rand(0, 63);
+        $bin[$b] = $bin[$b] === '1' ? '0' : '1';
+    }
+    $hashes[$n] = sprintf('%08s%08s', base_convert(substr($bin, 0, 32), 2, 16), base_convert(substr($bin, 32), 2, 16));
+    $members[$n] = array($n + 1000);
+}
+foreach (array(2, 6, 10, 20) as $max) {
+    check("bucketed grouping matches brute force at distance {$max}", call('cluster_by_anchor', $hashes, $members, $max, 12), brute_force_groups($hashes, $members, $max, 12));
+}
+
+$big = array();
+$big_members = array();
+for ($n = 0; $n < 25000; $n++) {
+    $big[$n] = sprintf('%08x%08x', mt_rand(), mt_rand());
+    $big_members[$n] = array($n);
+}
+$t = microtime(true);
+call('cluster_by_anchor', $big, $big_members, 6, 12);
+$seconds = microtime(true) - $t;
+echo '     (25,000 distinct fingerprints grouped in ' . round($seconds, 2) . "s)\n";
+check('25,000 distinct fingerprints group in under 10 seconds', $seconds < 10, true);
+
 // --- Skip reasons survive the redirect. -------------------------------------------------------
 $encoded = call('encode_skipped', array('changed' => 2, 'notingroup' => 1));
 check('skip reasons round-trip', call('decode_skipped', sanitize_key($encoded)), array('changed' => 2, 'notingroup' => 1));
