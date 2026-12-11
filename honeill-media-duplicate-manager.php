@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.9.1
+ * Version: 0.9.2
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.9.1';
+    public const VERSION = '0.9.2';
 
     private const SHA_META = '_honeill_sha256';
     private const VISUAL_META = '_honeill_visual_hash';
@@ -3493,12 +3493,12 @@ final class Honeill_Media_Duplicate_Manager
         echo '<h3>' . esc_html__('Copy for support', 'honeill-media-duplicate-manager') . '</h3>';
         echo '<p><label for="honeill-mdm-log-export">' . esc_html__('The diagnostics as plain text.', 'honeill-media-duplicate-manager') . '</label></p>';
         echo '<textarea id="honeill-mdm-log-export" class="large-text code" rows="8" readonly>' . esc_textarea('Honeill Media Duplicate Manager ' . self::VERSION . ', WordPress ' . get_bloginfo('version') . ', PHP ' . PHP_VERSION . ', image library: ' . self::image_library() . "\n" . $L::export()) . '</textarea>';
-        echo '<p class="honeill-diag-actions"><button type="button" class="button" data-honeill-copy="honeill-mdm-log-export">' . esc_html__('Copy to clipboard', 'honeill-media-duplicate-manager') . '</button> <span role="status" class="honeill-copied"></span></p>';
+        echo '<div class="honeill-diag-actions" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0"><button type="button" class="button" data-honeill-copy="honeill-mdm-log-export">' . esc_html__('Copy to clipboard', 'honeill-media-duplicate-manager') . '</button><span role="status" class="honeill-copied"></span>';
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Delete every diagnostic entry? Your media and scan results aren\'t affected.', 'honeill-media-duplicate-manager') . '">';
         wp_nonce_field('honeill_mdm_diagnostics', '_honeill_mdm_clear_nonce');
         echo '<input type="hidden" name="action" value="honeill_mdm_diagnostics"><input type="hidden" name="clear" value="1">';
         submit_button(__('Clear diagnostics', 'honeill-media-duplicate-manager'), 'delete', 'submit', false, array('id' => 'honeill-mdm-log-clear'));
-        echo '</form></section>';
+        echo '</form></div></section>';
     }
 
     public static function save_diagnostics(): void

@@ -24,6 +24,9 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     const ACTION = 'honeill_media_duplicate_manager_telemetry';
     const USER_LATER = 'honeill_media_duplicate_manager_telemetry_later'; // user meta: when "dismiss" was clicked
     const LATER_PERIOD = 90 * DAY_IN_SECONDS;
+    // Shared by every Honeill plugin: "No thanks" in one stops them all asking; dismissing hides them all for a while.
+    const SUITE_DECLINED = 'honeill_plugins_telemetry_declined';
+    const SUITE_LATER = 'honeill_plugins_telemetry_later';
 
     /** @var string */
     private static $version = '';
@@ -67,10 +70,10 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     /** The one-time question: only for administrators, only on the plugin's own pages, until answered or dismissed. */
     public static function notice(): void
     {
-        if (get_option(self::OPTION, '') !== '' || !current_user_can('manage_options')) {
+        if (get_option(self::OPTION, '') !== '' || get_option(self::SUITE_DECLINED) || !current_user_can('manage_options')) {
             return;
         }
-        $later = (int) get_user_meta(get_current_user_id(), self::USER_LATER, true);
+        $later = max((int) get_user_meta(get_current_user_id(), self::USER_LATER, true), (int) get_user_meta(get_current_user_id(), self::SUITE_LATER, true));
         if ($later && time() - $later < self::LATER_PERIOD) {
             return;
         }
@@ -94,7 +97,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
      */
     public static function enqueue(string $hook): void
     {
-        if (!in_array($hook, self::$screens, true) || get_option(self::OPTION, '') !== '') {
+        if (!in_array($hook, self::$screens, true) || get_option(self::OPTION, '') !== '' || get_option(self::SUITE_DECLINED)) {
             return;
         }
         $handle = self::SLUG . '-telemetry';
@@ -106,15 +109,15 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     /** The same choice on the plugin's own settings screen, so it can be changed later. */
     public static function render_setting(): void
     {
-        echo '<p>';
-        if (self::opted_in()) {
-            echo esc_html__('Usage statistics: on. Basic, non-personal site information is sent once a week.', 'honeill-media-duplicate-manager') . ' ';
+        $on = self::opted_in();
+        echo '<p>' . ($on ? esc_html__('Usage statistics: on. Basic, non-personal site information is sent once a week.', 'honeill-media-duplicate-manager') : esc_html__('Usage statistics: off. Nothing is sent.', 'honeill-media-duplicate-manager')) . '</p>';
+        echo '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:0 0 16px">';
+        if ($on) {
             self::button('no', __('Turn off and delete my data', 'honeill-media-duplicate-manager'), 'button-secondary');
         } else {
-            echo esc_html__('Usage statistics: off. Nothing is sent.', 'honeill-media-duplicate-manager') . ' ';
             self::button('yes', __('Turn on', 'honeill-media-duplicate-manager'), 'button-secondary');
         }
-        echo ' <a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></p>';
+        echo '<a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></div>';
     }
 
     private static function button(string $choice, string $label, string $class): void
@@ -139,6 +142,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         if ($choice === 'later') {
             // Dismissed without answering: hide the question for this user for a while, change nothing else.
             update_user_meta(get_current_user_id(), self::USER_LATER, time());
+            update_user_meta(get_current_user_id(), self::SUITE_LATER, time());
             if (wp_doing_ajax() || self::wants_json()) {
                 wp_send_json_success();
             }
@@ -152,6 +156,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         } else {
             $was_in = self::opted_in();
             update_option(self::OPTION, 'no', false);
+            update_option(self::SUITE_DECLINED, '1', false);
             self::unschedule();
             if ($was_in) {
                 self::forget();

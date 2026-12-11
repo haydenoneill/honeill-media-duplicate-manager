@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.9.1
+Stable tag: 0.9.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -88,6 +88,10 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.9.2 =
+* Improved: tidier settings screens — code examples scroll instead of being cut off, buttons and fields line up, consistent spacing.
+* Improved: "No thanks" to usage statistics in any Honeill plugin now stops all of them asking.
 
 = 0.9.1 =
 * New: a Settings link on the Plugins screen.
@@ -188,6 +192,9 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.9.2 =
+Tidier settings screen; one "No thanks" now covers every Honeill plugin.
 
 = 0.9.1 =
 Adds a Settings link on the Plugins screen.
