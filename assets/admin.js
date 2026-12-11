@@ -678,6 +678,31 @@
 		});
 	}
 
+	function initCopyButtons() {
+		document.querySelectorAll('[data-honeill-copy]').forEach(function (button) {
+			button.addEventListener('click', function () {
+				var field = document.getElementById(button.getAttribute('data-honeill-copy'));
+				var status = button.parentNode.querySelector('.honeill-copied');
+				var fallback = function () {
+					field.select();
+					document.execCommand('copy');
+					if (status) {
+						status.textContent = honeill.copied;
+					}
+				};
+				if (navigator.clipboard) {
+					navigator.clipboard.writeText(field.value).then(function () {
+						if (status) {
+							status.textContent = honeill.copied;
+						}
+					}, fallback);
+				} else {
+					fallback();
+				}
+			});
+		});
+	}
+
 	document.addEventListener('DOMContentLoaded', function () {
 		document.querySelectorAll('.honeill-merge-form').forEach(initMergeForm);
 		document.querySelectorAll('.honeill-dismiss-form').forEach(initDismissForm);
@@ -687,6 +712,7 @@
 		document.querySelectorAll('.honeill-unused-form').forEach(initUnused);
 		initCompare();
 		initConfirmForms();
+		initCopyButtons();
 		initAutoScan();
 	});
 })();

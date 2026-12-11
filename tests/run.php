@@ -53,6 +53,24 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     public static function boot(...$a) {}
 }
 
+$GLOBALS['stub']['options'] = array();
+$GLOBALS['stub']['actions'] = array();
+$GLOBALS['stub']['logged'] = array();
+function get_option($k, $d = false) { return $GLOBALS['stub']['options'][$k] ?? $d; }
+function update_option($k, $v, $autoload = null) { $GLOBALS['stub']['options'][$k] = $v; return true; }
+function do_action($hook, ...$args) { $GLOBALS['stub']['actions'][] = array_merge(array($hook), $args); }
+function get_current_user_id() { return 7; }
+
+final class Honeill_Media_Duplicate_Manager_Logger
+{
+    public const ERROR = 1;
+    public const WARNING = 2;
+    public const INFO = 3;
+    public const DEBUG = 4;
+    public static function info($code, $message, $context = array()) { $GLOBALS['stub']['logged'][] = array('info', $code, $context); }
+    public static function __callStatic($name, $args) { $GLOBALS['stub']['logged'][] = array_merge(array($name), $args); }
+}
+
 // Load the class without its trailing boot calls.
 $source = file_get_contents(__DIR__ . '/../honeill-media-duplicate-manager.php');
 $source = substr($source, 0, strpos($source, "require_once __DIR__ . '/includes/telemetry.php';"));
@@ -305,6 +323,32 @@ $GLOBALS['stub']['metadata'][30] = array('width' => 10, 'height' => 10, 'origina
 check('an attachment\'s bytes include its sizes and original (missing files count as 0)', call('attachment_bytes', 30), 6100);
 $GLOBALS['stub']['files'][31] = $dir . '/big-300x200.jpg';
 check('savings keep the largest image of each group', call('potential_savings', array('g' => array(30, 31))), array('count' => 1, 'bytes' => 100));
+
+// --- Clean-up history (Public API: honeill_media_duplicate_manager_cleaned). ----------------------
+call('add_space_freed', 500);
+check('a bare byte count only adds to the total', array((int) get_option('honeill_space_freed'), Honeill_Media_Duplicate_Manager::cleanup_history(), $GLOBALS['stub']['actions']), array(500, array(), array()));
+call('add_space_freed', 2048, 'merge', 3);
+call('add_space_freed', 0, 'unused', 0);
+$history = Honeill_Media_Duplicate_Manager::cleanup_history();
+check('a clean-up is recorded with its type, count, bytes and user', array(count($history), $history[0]['type'], $history[0]['count'], $history[0]['bytes'], $history[0]['user']), array(1, 'merge', 3, 2048, 7));
+check('nothing removed records nothing', count($GLOBALS['stub']['actions']), 1);
+check('the cleaned action carries type, count and bytes', $GLOBALS['stub']['actions'][0], array('honeill_media_duplicate_manager_cleaned', 'merge', 3, 2048));
+check('the clean-up is logged at info level', array($GLOBALS['stub']['logged'][0][0], $GLOBALS['stub']['logged'][0][1]), array('info', 'cleaned_merge'));
+check('the running total includes it', (int) get_option('honeill_space_freed'), 2548);
+for ($i = 0; $i < 120; $i++) {
+    call('add_space_freed', 1, 'thumbnails', 1);
+}
+check('history keeps the newest 100', array(count(Honeill_Media_Duplicate_Manager::cleanup_history()), Honeill_Media_Duplicate_Manager::cleanup_history()[0]['type']), array(100, 'thumbnails'));
+$GLOBALS['stub']['options']['honeill_cleanup_history'] = array(
+    array('time' => time(), 'type' => 'merge', 'count' => 2, 'bytes' => 100, 'user' => 1),
+    array('time' => time() - 40 * DAY_IN_SECONDS, 'type' => 'unused', 'count' => 5, 'bytes' => 900, 'user' => 1),
+    'junk',
+);
+check('totals count only clean-ups since the cut-off', Honeill_Media_Duplicate_Manager::cleanup_totals(time() - 30 * DAY_IN_SECONDS), array('count' => 2, 'bytes' => 100, 'runs' => 1));
+check('totals since 0 cover everything and ignore junk', Honeill_Media_Duplicate_Manager::cleanup_totals(0), array('count' => 7, 'bytes' => 1000, 'runs' => 2));
+$GLOBALS['stub']['options']['honeill_cleanup_history'] = 'corrupted';
+check('a corrupted history reads as empty', Honeill_Media_Duplicate_Manager::cleanup_history(), array());
+check('the image library is reported', in_array(Honeill_Media_Duplicate_Manager::image_library(), array('Imagick', 'GD', 'none'), true), true);
 
 array_map('unlink', glob($dir . '/*'));
 rmdir($dir);

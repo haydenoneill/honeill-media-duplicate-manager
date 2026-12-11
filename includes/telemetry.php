@@ -120,7 +120,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     private static function button(string $choice, string $label, string $class): void
     {
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" style="display:inline">';
-        wp_nonce_field(self::ACTION);
+        echo '<input type="hidden" name="_wpnonce" value="' . esc_attr(wp_create_nonce(self::ACTION)) . '">'; // no id: two of these forms sit side by side
         echo '<input type="hidden" name="action" value="' . esc_attr(self::ACTION) . '">';
         echo '<input type="hidden" name="choice" value="' . esc_attr($choice) . '">';
         echo '<button type="submit" class="button ' . esc_attr($class) . '">' . esc_html($label) . '</button></form>';

@@ -45,6 +45,26 @@ Plain numbers are only changed where they are known to be image references. Pric
 3. Run the Similar Image scan and review matches manually.
 4. Check Imported Thumbnails and Unused Media.
 
+## Diagnostics
+
+The Diagnostics tab keeps the plugin's own log in `{prefix}honeill_media_duplicate_manager_log`: Errors and Warnings by default, Info adds every scan batch and clean-up, Debug adds per-image detail and switches itself off after 24 hours. Entries are kept for 30 days (at most 1,000). Site Health reports missing image libraries and errors from the last 24 hours.
+
+## Public API
+
+These are stable and covered by `tests/run.php`. Anything not listed is internal.
+
+| Name | Type | Notes |
+| --- | --- | --- |
+| `honeill_media_duplicate_manager_cleaned` | action | `($type, $count, $bytes)` after a clean-up; `$type` is `merge`, `unused` or `thumbnails` |
+| `honeill_media_duplicate_manager_merged` | action | `($keep_id, $merged_ids, $references)` after copies are merged into `$keep_id` |
+| `honeill_media_duplicate_manager_log_days` | filter | Days to keep diagnostics (default 30) |
+| `honeill_media_duplicate_manager_log_max_rows` | filter | Most diagnostic rows to keep (default 1,000) |
+| `Honeill_Media_Duplicate_Manager::cleanup_history()` | method | Latest 100 clean-ups, newest first |
+| `Honeill_Media_Duplicate_Manager::cleanup_totals( $since )` | method | `count`, `bytes`, `runs` since a timestamp |
+| `Honeill_Media_Duplicate_Manager::stats()` | method | Library and clean-up figures |
+| `wp honeill-mdm stats` | WP-CLI | `--format=table\|json\|yaml` |
+| `wp honeill-mdm diagnostics [clear]` | WP-CLI | `--limit`, `--format` |
+
 ## Usage statistics (opt-in)
 
 The plugin can send basic, non-personal site information (site address, WordPress/PHP/database versions, language, theme, web server, memory limit, and user/post/page/media counts) to its author once a week, **only if an administrator opts in**. It's off by default, can be turned off at any time in the plugin settings, and opting out or deleting the plugin erases the site's data. Details: <https://plugin-telemetry.haydenoneill.co.uk/privacy>. The code is in `includes/telemetry.php`.
@@ -56,6 +76,7 @@ Logic checks that don't need WordPress run with `php tests/run.php` (CI runs the
 ```
 honeill-media-duplicate-manager.php   main plugin file
 includes/telemetry.php                opt-in usage statistics
+includes/logger.php                   diagnostics log (shared design across the suite)
 uninstall.php                         cleanup when the plugin is deleted
 assets/admin.css, assets/admin.js     admin screen
 readme.txt                            WordPress.org readme (changelog lives here)
