@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.11.0
+Stable tag: 0.11.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,27 +60,31 @@ Before deleting, the plugin repoints common references, including every generate
 
 = Will deleting a duplicate break images on my pages? =
 
-The plugin repoints the references it can find — including resized image URLs — to the master before deleting. To be safe, use a staging site and a backup first, and consider the "Safe mode" setting, which repoints references without deleting the files.
+It shouldn't. Before deleting a copy, the plugin points everything it can find that used it (images in posts and blocks, featured images, galleries, WooCommerce, ACF fields, the site logo and icon, and every resized version) at the copy you keep. Some page builders keep their own copy of a page and may need refreshing, so try it on a staging site and take a backup first. If you'd rather keep the files, turn on "Safe mode" in Settings: it repoints everything but leaves the duplicate files for you to delete later.
 
 = Does it delete anything automatically? =
 
-No. Nothing is deleted unless you tick a copy and confirm. You can keep all or just some versions of any group.
+No. Nothing is deleted unless you tick it and confirm. You can keep every version in a group, or just some.
 
-= What image types are supported for similar matching? =
+= Which images can it compare visually? =
 
-JPEG, PNG, GIF, WebP, and (where the server supports them) AVIF and BMP. If GD can't open a file, Imagick is used when it's installed. SVG and other non-image files are indexed for exact matching but skipped for visual matching, and the Similar tab lists every skipped image with the reason.
+JPEG, PNG, GIF and WebP, plus AVIF and BMP where your server supports them. SVGs and other files are still checked for exact copies, but not compared visually; the Similar Images tab lists anything it skipped and why.
 
-= How do I undo a dismissed group? =
+= How long does a scan take? =
+
+Usually seconds to a few minutes, even for thousands of images. The first scan reads every image; after that, only new images are checked. The page shows progress as it goes, and you can stop it at any time.
+
+= I dismissed a group by mistake. How do I get it back? =
 
 Open the Settings tab and choose "Show dismissed groups again".
 
-= Something didn't work. Where do I look? =
-
-Open the Diagnostics tab. It records problems by default (images that couldn't be read, merges that skipped copies, deletions WordPress refused), and you can switch on more detail while you investigate; Debug switches itself off after 24 hours. "Copy for support" gives you everything as plain text. Site Health also flags problems from the last 24 hours.
-
 = Can I see what's been cleaned up? =
 
-Yes. The Overview shows a clean-up history: every merge, unused-media deletion and thumbnail clean-up, when it happened, who ran it, and the space it freed.
+Yes. The Overview tab shows every clean-up: when it happened, who ran it, what was removed and how much space it freed.
+
+= Something didn't work. Where do I look? =
+
+The Diagnostics tab. It records problems by default, such as images that couldn't be read or copies WordPress refused to delete, and you can switch on more detail for 24 hours while you look into it. "Copy for support" gives you everything as plain text. Site Health also flags problems from the last 24 hours.
 
 == Screenshots ==
 
@@ -89,6 +93,10 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.11.1 =
+* Clearer FAQs, including how long a scan takes.
+* The menu item and screen title are now "Honeill Media Duplicate Manager", matching the plugin's name and the other Honeill plugins.
 
 = 0.11.0 =
 * New: optional feature counts in usage statistics, with their own separate yes. Sites that already share usage statistics are asked once whether to add them; nothing extra is sent unless they agree. See "External services" for exactly what is counted.
@@ -203,6 +211,9 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.11.1 =
+Clearer help text and consistent naming. No changes to how the plugin works.
 
 = 0.11.0 =
 Adds optional feature counts to usage statistics, with their own separate consent.

@@ -40,7 +40,7 @@ Plain numbers are only changed where they are known to be image references. Pric
 
 ## Usage
 
-1. Go to **Media → Honeill Duplicate Manager** and measure disk usage on the Overview.
+1. Go to **Media → Honeill Media Duplicate Manager** and measure disk usage on the Overview.
 2. Run the Exact Duplicate scan to completion, then merge groups one at a time or in bulk.
 3. Run the Similar Image scan and review matches manually.
 4. Check Imported Thumbnails and Unused Media.

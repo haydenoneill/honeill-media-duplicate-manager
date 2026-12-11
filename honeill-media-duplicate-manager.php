@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.11.0
+ * Version: 0.11.1
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.11.0';
+    public const VERSION = '0.11.1';
 
     private const SHA_META = '_honeill_sha256';
     /** The main file's size in bytes (0 = unreadable). Only files that share a size are hashed. */
@@ -129,8 +129,8 @@ final class Honeill_Media_Duplicate_Manager
     public static function register_menu(): void
     {
         add_media_page(
-            __('Media Duplicate Manager', 'honeill-media-duplicate-manager'),
-            __('Honeill Duplicate Manager', 'honeill-media-duplicate-manager'),
+            __('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
+            __('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
             'manage_options',
             'honeill-media-duplicate-manager',
             array(__CLASS__, 'render_page')
@@ -234,7 +234,7 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         echo '<div class="wrap honeill-wrap">';
-        echo '<h1>' . esc_html__('Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
+        echo '<h1>' . esc_html__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
         echo '<p class="honeill-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. Use entirely at your own risk — no liability is accepted for any data loss.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_notices();
         self::render_tabs($tab);
