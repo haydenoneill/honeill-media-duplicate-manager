@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.9.0
+ * Version: 0.9.1
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.9.0';
+    public const VERSION = '0.9.1';
 
     private const SHA_META = '_honeill_sha256';
     private const VISUAL_META = '_honeill_visual_hash';
@@ -111,6 +111,13 @@ final class Honeill_Media_Duplicate_Manager
         if (defined('WP_CLI') && WP_CLI) {
             WP_CLI::add_command('honeill-mdm', 'Honeill_Media_Duplicate_Manager_CLI');
         }
+    }
+
+    /** "Settings" on the Plugins screen. */
+    public static function action_links(array $links): array
+    {
+        array_unshift($links, '<a href="' . esc_url(self::admin_url('settings')) . '">' . esc_html__('Settings', 'honeill-media-duplicate-manager') . '</a>');
+        return $links;
     }
 
     public static function register_menu(): void
@@ -4321,6 +4328,7 @@ final class Honeill_Media_Duplicate_Manager
 }
 
 require_once __DIR__ . '/includes/telemetry.php';
+add_filter('plugin_action_links_' . plugin_basename(__FILE__), array('Honeill_Media_Duplicate_Manager', 'action_links'));
 Honeill_Media_Duplicate_Manager_Telemetry::boot(__FILE__, Honeill_Media_Duplicate_Manager::VERSION, array('media_page_honeill-media-duplicate-manager'));
 require_once __DIR__ . '/includes/logger.php';
 Honeill_Media_Duplicate_Manager_Logger::boot();

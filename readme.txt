@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.9.0
+Stable tag: 0.9.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -88,6 +88,9 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.9.1 =
+* New: a Settings link on the Plugins screen.
 
 = 0.9.0 =
 * New: clean-up history on the Overview, with the space freed in the last 30 days.
@@ -185,6 +188,9 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.9.1 =
+Adds a Settings link on the Plugins screen.
 
 = 0.9.0 =
 Adds a clean-up history, a Diagnostics tab, a Site Health check and WP-CLI commands.
