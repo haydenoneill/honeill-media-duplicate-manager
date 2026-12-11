@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.10.0
+Stable tag: 0.11.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -43,6 +43,7 @@ Before deleting, the plugin repoints common references, including every generate
 * **Only if you opt in.** Honeill Media Duplicate Manager sends nothing until an administrator clicks "Allow" on the one-time notice (or turns it on in the plugin settings). It is off by default and can be turned off at any time.
 * **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased.
 * **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server software, the active theme's name and the PHP memory limit. No personal data or content is sent.
+* **Feature counts, only with a separate yes:** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree.
 * **Privacy and terms:** https://plugin-telemetry.haydenoneill.co.uk/privacy
 
 == Installation ==
@@ -88,6 +89,10 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.11.0 =
+* New: optional feature counts in usage statistics, with their own separate yes. Sites that already share usage statistics are asked once whether to add them; nothing extra is sent unless they agree. See "External services" for exactly what is counted.
+* Changed: turning usage statistics on from the settings screen now turns on the basic statistics only; feature counts have their own button.
 
 = 0.10.0 =
 * Faster: "Scan all" now runs in the background with a live progress bar and a Stop button, instead of reloading the whole page between batches.
@@ -198,6 +203,9 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.11.0 =
+Adds optional feature counts to usage statistics, with their own separate consent.
 
 = 0.10.0 =
 Much faster scans on large media libraries, with a live progress bar.

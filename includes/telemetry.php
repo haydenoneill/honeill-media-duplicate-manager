@@ -4,7 +4,8 @@
  *
  * Nothing is sent unless an administrator explicitly opts in. Once they do, the plugin sends a
  * small report once a week (site address, WordPress/PHP/database versions, language, multisite,
- * user/post/page/media counts, web server, theme name, memory limit). Opting out — or deleting
+ * user/post/page/media counts, web server, theme name, memory limit), plus a few feature counts
+ * only if the administrator also agrees to those (a separate choice). Opting out — or deleting
  * the plugin — asks the server to erase everything stored for this site.
  * What is sent and why: https://plugin-telemetry.haydenoneill.co.uk/privacy
  */
@@ -20,6 +21,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     const SLUG = 'honeill-media-duplicate-manager';
     const OPTION = 'honeill_media_duplicate_manager_telemetry';        // '' = not asked yet, 'yes', 'no'
     const OPTION_ID = 'honeill_media_duplicate_manager_install_id';    // random UUID, created on opt-in
+    const COUNTS = 'honeill_media_duplicate_manager_telemetry_counts'; // '' = not asked, 'yes', 'no': feature counts too
     const CRON = 'honeill_media_duplicate_manager_telemetry_send';
     const ACTION = 'honeill_media_duplicate_manager_telemetry';
     const USER_LATER = 'honeill_media_duplicate_manager_telemetry_later'; // user meta: when "dismiss" was clicked
@@ -32,11 +34,14 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     private static $version = '';
     /** @var string[] Admin screen IDs where the one-time question may appear (the plugin's own pages only). */
     private static $screens = array();
+    /** @var string What this plugin's feature counts are, in plain words; '' if it sends none. */
+    private static $counts = '';
 
-    public static function boot(string $plugin_file, string $version, array $own_screens): void
+    public static function boot(string $plugin_file, string $version, array $own_screens, string $counts = ''): void
     {
         self::$version = $version;
         self::$screens = $own_screens;
+        self::$counts = $counts;
 
         add_action(self::CRON, array(__CLASS__, 'send'));
         add_action('admin_init', array(__CLASS__, 'sync_schedule'));
@@ -49,6 +54,21 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     public static function opted_in(): bool
     {
         return get_option(self::OPTION, '') === 'yes';
+    }
+
+    /** Feature counts go out only with their own, separate yes. */
+    public static function shares_counts(): bool
+    {
+        return self::$counts !== '' && self::opted_in() && get_option(self::COUNTS, '') === 'yes';
+    }
+
+    /** Which question is still open: 'statistics' (never asked), 'counts' (said yes before counts existed) or ''. */
+    private static function open_question(): string
+    {
+        if (get_option(self::OPTION, '') === '') {
+            return get_option(self::SUITE_DECLINED) ? '' : 'statistics';
+        }
+        return self::$counts !== '' && self::opted_in() && get_option(self::COUNTS, '') === '' ? 'counts' : '';
     }
 
     /** Keep the weekly event in step with the choice (also restores it after reactivation). */
@@ -70,7 +90,8 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
     /** The one-time question: only for administrators, only on the plugin's own pages, until answered or dismissed. */
     public static function notice(): void
     {
-        if (get_option(self::OPTION, '') !== '' || get_option(self::SUITE_DECLINED) || !current_user_can('manage_options')) {
+        $question = self::open_question();
+        if ($question === '' || !current_user_can('manage_options')) {
             return;
         }
         $later = max((int) get_user_meta(get_current_user_id(), self::USER_LATER, true), (int) get_user_meta(get_current_user_id(), self::SUITE_LATER, true));
@@ -82,12 +103,30 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
             return;
         }
 
-        echo '<div class="notice notice-info is-dismissible" data-honeill-telemetry="1" data-action="' . esc_attr(self::ACTION) . '" data-nonce="' . esc_attr(wp_create_nonce(self::ACTION)) . '" data-url="' . esc_url(admin_url('admin-post.php')) . '"><p><strong>' . esc_html__('Help improve Honeill Media Duplicate Manager?', 'honeill-media-duplicate-manager') . '</strong> ';
-        echo esc_html__('Allow it to send basic, non-personal site information to its author once a week: your site address, WordPress, PHP and database versions, language, theme, web server, memory limit, and how many users, posts, pages and media items the site has. No content or personal data is sent. You can turn this off at any time in the plugin settings, and your data is then deleted.', 'honeill-media-duplicate-manager');
-        echo ' <a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></p><p>';
-        self::button('yes', __('Allow', 'honeill-media-duplicate-manager'), 'button-primary');
-        echo ' ';
-        self::button('no', __('No thanks', 'honeill-media-duplicate-manager'), 'button-secondary');
+        echo '<div class="notice notice-info is-dismissible" data-honeill-telemetry="1" data-action="' . esc_attr(self::ACTION) . '" data-nonce="' . esc_attr(wp_create_nonce(self::ACTION)) . '" data-url="' . esc_url(admin_url('admin-post.php')) . '"><p>';
+        if ($question === 'counts') {
+            echo '<strong>' . esc_html__('Share feature counts too?', 'honeill-media-duplicate-manager') . '</strong> ';
+            /* translators: %s: what the feature counts are. */
+            echo esc_html(sprintf(__('You already send basic usage statistics. Honeill Media Duplicate Manager can also send a few counts about how it is used: %s. Numbers only: no names, addresses or anything about your visitors. Nothing extra is sent unless you agree.', 'honeill-media-duplicate-manager'), self::$counts));
+        } else {
+            echo '<strong>' . esc_html__('Help improve Honeill Media Duplicate Manager?', 'honeill-media-duplicate-manager') . '</strong> ';
+            echo esc_html__('Allow it to send basic, non-personal site information to its author once a week: your site address, WordPress, PHP and database versions, language, theme, web server, memory limit, and how many users, posts, pages and media items the site has. No content or personal data is sent. You can turn this off at any time in the plugin settings, and your data is then deleted.', 'honeill-media-duplicate-manager');
+            if (self::$counts !== '') {
+                /* translators: %s: what the feature counts are. */
+                echo ' ' . esc_html(sprintf(__('"Allow" also sends a few counts about how the plugin is used: %s.', 'honeill-media-duplicate-manager'), self::$counts));
+            }
+        }
+        echo ' <a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></p><p style="display:flex;flex-wrap:wrap;gap:8px">';
+        if ($question === 'counts') {
+            self::button('counts', __('Share counts', 'honeill-media-duplicate-manager'), 'button-primary');
+            self::button('nocounts', __('Keep basic only', 'honeill-media-duplicate-manager'), 'button-secondary');
+        } else {
+            self::button('yes', __('Allow', 'honeill-media-duplicate-manager'), 'button-primary');
+            if (self::$counts !== '') {
+                self::button('basic', __('Basic statistics only', 'honeill-media-duplicate-manager'), 'button-secondary');
+            }
+            self::button('no', __('No thanks', 'honeill-media-duplicate-manager'), 'button-secondary');
+        }
         echo '</p></div>';
     }
 
@@ -97,7 +136,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
      */
     public static function enqueue(string $hook): void
     {
-        if (!in_array($hook, self::$screens, true) || get_option(self::OPTION, '') !== '' || get_option(self::SUITE_DECLINED)) {
+        if (!in_array($hook, self::$screens, true) || self::open_question() === '') {
             return;
         }
         $handle = self::SLUG . '-telemetry';
@@ -115,9 +154,17 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         if ($on) {
             self::button('no', __('Turn off and delete my data', 'honeill-media-duplicate-manager'), 'button-secondary');
         } else {
-            self::button('yes', __('Turn on', 'honeill-media-duplicate-manager'), 'button-secondary');
+            self::button('basic', __('Turn on', 'honeill-media-duplicate-manager'), 'button-secondary');
         }
         echo '<a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></div>';
+        if ($on && self::$counts !== '') {
+            $counts = self::shares_counts();
+            /* translators: %s: what the feature counts are. */
+            echo '<p>' . esc_html(sprintf($counts ? __('Feature counts: shared (%s).', 'honeill-media-duplicate-manager') : __('Feature counts: not shared (%s).', 'honeill-media-duplicate-manager'), self::$counts)) . '</p>';
+            echo '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:0 0 16px">';
+            self::button($counts ? 'nocounts' : 'counts', $counts ? __('Stop sharing feature counts', 'honeill-media-duplicate-manager') : __('Share feature counts', 'honeill-media-duplicate-manager'), 'button-secondary');
+            echo '</div>';
+        }
     }
 
     private static function button(string $choice, string $label, string $class): void
@@ -146,11 +193,18 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
             if (wp_doing_ajax() || self::wants_json()) {
                 wp_send_json_success();
             }
-        } elseif ($choice === 'yes') {
+        } elseif ($choice === 'counts' || $choice === 'nocounts') {
+            // The separate feature-counts choice; only meaningful once basic statistics are on.
+            if (self::opted_in()) {
+                update_option(self::COUNTS, $choice === 'counts' ? 'yes' : 'no', false);
+                wp_schedule_single_event(time() + 30, self::CRON); // next report reflects the choice straight away
+            }
+        } elseif ($choice === 'yes' || $choice === 'basic') {
             if (!preg_match('/^[0-9a-f-]{36}$/', (string) get_option(self::OPTION_ID, ''))) {
                 update_option(self::OPTION_ID, wp_generate_uuid4(), false);
             }
             update_option(self::OPTION, 'yes', false);
+            update_option(self::COUNTS, $choice === 'yes' && self::$counts !== '' ? 'yes' : 'no', false);
             self::sync_schedule();
             wp_schedule_single_event(time() + 30, self::CRON); // first report shortly, off this request
         } else {
@@ -162,6 +216,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
                 self::forget();
             }
             delete_option(self::OPTION_ID);
+            delete_option(self::COUNTS);
         }
 
         $back = wp_get_referer();
@@ -202,6 +257,9 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
             'server_software' => substr($server, 0, 128),
             'theme'           => (string) wp_get_theme()->get('Name'),
             'memory_limit'    => defined('WP_MEMORY_LIMIT') ? (string) WP_MEMORY_LIMIT : (string) ini_get('memory_limit'),
+            // Only with the separate yes. The plugin adds its counts through this filter; the server keeps
+            // only the counts it lists for this plugin and drops anything else.
+            'metrics'         => self::shares_counts() ? (array) apply_filters('honeill_media_duplicate_manager_telemetry_metrics', array()) : null,
         );
     }
 
