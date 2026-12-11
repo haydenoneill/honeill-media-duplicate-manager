@@ -678,6 +678,98 @@
 		});
 	}
 
+	// "Scan all" without reloading the page: time-boxed slices over admin-ajax, the progress bar and
+	// count updated in place, and one reload at the end to show the results. Without fetch, the
+	// button submits the form as before.
+	function initBackgroundScans() {
+		if (!window.fetch) {
+			return;
+		}
+		document.querySelectorAll('form[data-honeill-scan]').forEach(function (form) {
+			var all = form.querySelector('[type="submit"][name="scan_all"]');
+			if (!all) {
+				return;
+			}
+			all.addEventListener('click', function (e) {
+				e.preventDefault();
+				runBackgroundScan(form, all);
+			});
+		});
+	}
+
+	function runBackgroundScan(form, all) {
+		var status = form.querySelector('.honeill-scan-status');
+		var count = form.querySelector('.honeill-scan-count');
+		var bar = form.querySelector('.honeill-progress span');
+		var left = form.querySelector('.honeill-scan-remaining');
+		var nonce = form.querySelector('[name="_wpnonce"]');
+		var buttons = form.querySelectorAll('[type="submit"]');
+		var stopped = false;
+		var stop = document.createElement('button');
+
+		stop.type = 'button';
+		stop.className = 'button';
+		stop.textContent = t(L.scanStop);
+		stop.addEventListener('click', function () {
+			stopped = true;
+			stop.disabled = true;
+		});
+		all.insertAdjacentElement('afterend', stop);
+		buttons.forEach(function (b) {
+			b.disabled = true;
+		});
+		form.setAttribute('aria-busy', 'true');
+		if (status) {
+			status.textContent = t(L.scanRunning);
+		}
+
+		function finish(message) {
+			if (status) {
+				status.textContent = message;
+			}
+			buttons.forEach(function (b) {
+				b.disabled = false;
+			});
+			stop.remove();
+			form.removeAttribute('aria-busy');
+		}
+
+		function step() {
+			post('honeill_scan_step', { scan: form.getAttribute('data-honeill-scan'), _wpnonce: nonce ? nonce.value : '' })
+				.then(function (d) {
+					if (bar) {
+						bar.style.width = (d.total ? Math.floor((d.done / d.total) * 100) : 100) + '%';
+					}
+					if (count && count.getAttribute('data-label')) {
+						count.textContent = count.getAttribute('data-label').replace('%1$s', d.done.toLocaleString()).replace('%2$s', d.total.toLocaleString());
+					}
+					if (left && left.getAttribute('data-label')) {
+						left.textContent = left.getAttribute('data-label').replace('%s', d.remaining.toLocaleString());
+					}
+					if (d.remaining <= 0) {
+						if (status) {
+							status.textContent = t(L.scanDone);
+						}
+						var url = new URL(window.location.href);
+						url.searchParams.delete('honeill_auto');
+						url.searchParams.set('honeill_notice', 'scan_complete');
+						window.location.href = url.toString();
+						return;
+					}
+					if (stopped) {
+						finish(t(L.scanStopped));
+						return;
+					}
+					step();
+				})
+				.catch(function (err) {
+					finish(err.message);
+				});
+		}
+
+		step();
+	}
+
 	function initCopyButtons() {
 		document.querySelectorAll('[data-honeill-copy]').forEach(function (button) {
 			button.addEventListener('click', function () {
@@ -713,6 +805,7 @@
 		initCompare();
 		initConfirmForms();
 		initCopyButtons();
+		initBackgroundScans();
 		initAutoScan();
 	});
 })();

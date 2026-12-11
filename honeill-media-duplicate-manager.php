@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.9.2
+ * Version: 0.10.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,14 +24,15 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.9.2';
+    public const VERSION = '0.10.0';
 
     private const SHA_META = '_honeill_sha256';
+    /** The main file's size in bytes (0 = unreadable). Only files that share a size are hashed. */
+    private const FSIZE_META = '_honeill_filesize';
     private const VISUAL_META = '_honeill_visual_hash';
     private const VISUAL_SKIP_META = '_honeill_visual_skipped';
     /** "{detail}|{colour}|{ratio}": greyscale entropy x100, colour signature (30 hex digits), width/height x1000. */
     private const VISUAL_INFO_META = '_honeill_visual_info';
-    private const SCANNED_META = '_honeill_scanned_at';
     /** Imported thumbnails: the original's attachment ID, "file:{path}" if only its file exists, or "none". */
     private const VARIANT_META = '_honeill_variant_of';
     /** Bytes on disk used by an attachment's files. */
@@ -72,6 +73,10 @@ final class Honeill_Media_Duplicate_Manager
     private const MAX_COLOUR_DISTANCE = 90;
     /** Soft time budget (seconds) for a single scan request. */
     private const SCAN_TIME_BUDGET = 20;
+    /** Seconds per background scan request: short enough for any host's timeout and a lively progress bar. */
+    private const STEP_TIME_BUDGET = 5;
+    /** Scans the background loop can drive, by their form action. */
+    private const STEP_SCANS = array('honeill_scan_exact', 'honeill_scan_visual', 'honeill_scan_thumbnails', 'honeill_scan_bytes', 'honeill_scan_usage');
 
     /** @var array<int,int> Per-request usage memo. */
     private static $usage_memo = array();
@@ -105,6 +110,7 @@ final class Honeill_Media_Duplicate_Manager
         add_action('admin_post_honeill_delete_unused', array(__CLASS__, 'delete_unused_action'));
         add_action('wp_ajax_honeill_delete_unused', array(__CLASS__, 'ajax_delete_unused'));
         add_action('admin_post_honeill_mdm_diagnostics', array(__CLASS__, 'save_diagnostics'));
+        add_action('wp_ajax_honeill_scan_step', array(__CLASS__, 'ajax_scan_step'));
         add_filter('site_status_tests', array(__CLASS__, 'site_health_tests'));
         add_action('honeill_media_duplicate_manager_prune', array('Honeill_Media_Duplicate_Manager_Logger', 'prune'));
         add_action('admin_init', array(__CLASS__, 'schedule_prune'));
@@ -171,6 +177,10 @@ final class Honeill_Media_Duplicate_Manager
                 'similarText' => __('%d%% similar', 'honeill-media-duplicate-manager'),
                 'dismissNotice' => __('Dismiss this notice.', 'honeill-media-duplicate-manager'),
                 'copied' => __('Copied.', 'honeill-media-duplicate-manager'),
+                'scanRunning' => __('Scanning in the background. You can leave this tab open; it reloads with the results when it finishes.', 'honeill-media-duplicate-manager'),
+                'scanStop' => __('Stop', 'honeill-media-duplicate-manager'),
+                'scanStopped' => __('Stopped. Progress so far is saved; carry on any time.', 'honeill-media-duplicate-manager'),
+                'scanDone' => __('Finished. Loading the results…', 'honeill-media-duplicate-manager'),
                 'requestFailed' => __('The request failed. Reload the page and try again.', 'honeill-media-duplicate-manager'),
                 'selectGroups' => __('Select at least one group first.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of selected groups. */
@@ -508,7 +518,7 @@ final class Honeill_Media_Duplicate_Manager
 
         $pct = $total > 0 ? (int) floor((($done + $skipped) / $total) * 100) : 100;
 
-        echo '<form class="honeill-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '"' . ($auto ? ' data-honeill-autosubmit="1"' : '') . '>';
+        echo '<form class="honeill-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-honeill-scan="' . esc_attr($action) . '"' . ($auto ? ' data-honeill-autosubmit="1"' : '') . '>';
         wp_nonce_field($action);
         echo '<input type="hidden" name="action" value="' . esc_attr($action) . '">';
         if ($auto) {
@@ -517,10 +527,12 @@ final class Honeill_Media_Duplicate_Manager
 
         echo '<div class="honeill-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
         /* translators: 1: number of images indexed so far, 2: total number of images. */
-        echo '<p><strong>' . esc_html(sprintf(__('Indexed %1$d of %2$d images', 'honeill-media-duplicate-manager'), min($done + $skipped, $total), $total)) . '</strong>';
+        $label = __('Indexed %1$s of %2$s images', 'honeill-media-duplicate-manager');
+        echo '<p><strong class="honeill-scan-count" data-label="' . esc_attr($label) . '">' . esc_html(sprintf($label, number_format_i18n(min($done + $skipped, $total)), number_format_i18n($total))) . '</strong>';
         echo '</p>';
-        /* translators: %d: number of images still to be scanned. */
-        echo '<p>' . esc_html(sprintf(__('Remaining: %d', 'honeill-media-duplicate-manager'), $remaining)) . '</p>';
+        /* translators: %s: number of images still to be scanned. */
+        $remaining_label = __('Remaining: %s', 'honeill-media-duplicate-manager');
+        echo '<p class="honeill-scan-remaining" data-label="' . esc_attr($remaining_label) . '">' . esc_html(sprintf($remaining_label, number_format_i18n($remaining))) . '</p>';
 
         if ($remaining > 0) {
             submit_button(__('Scan next batch', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false);
@@ -529,6 +541,7 @@ final class Honeill_Media_Duplicate_Manager
         } else {
             echo '<p class="honeill-muted">' . esc_html__('Nothing left to scan. Re-run after uploading new images.', 'honeill-media-duplicate-manager') . '</p>';
         }
+        echo '<p class="honeill-scan-status" role="status"></p>';
         echo '</form>';
 
         if ($skipped > 0) {
@@ -1013,78 +1026,154 @@ final class Honeill_Media_Duplicate_Manager
     public static function scan_exact(): void
     {
         self::verify_action('honeill_scan_exact');
+        self::exact_step(self::SCAN_TIME_BUDGET);
+        self::redirect_after_scan('exact', self::SHA_META, '');
+    }
 
-        $batch = self::get_batch_size();
-        $ids = self::get_unscanned_image_ids(self::SHA_META, $batch);
-        $deadline = time() + self::SCAN_TIME_BUDGET;
-        $processed = 0;
+    /**
+     * One time-boxed slice of the exact scan. Reading every byte of every image is what makes exact
+     * scans slow, and a file can only be a byte-for-byte copy of another file of exactly the same
+     * size, so: record every file's size (a cheap stat), hash only files that share a size, and mark
+     * the rest as checked. A file marked unique is hashed later if a same-sized file arrives.
+     *
+     * @return int Images finished in this slice.
+     */
+    private static function exact_step(float $budget): int
+    {
+        $deadline = microtime(true) + $budget;
+        $finished = 0;
+        $hashed = 0;
 
-        foreach ($ids as $attachment_id) {
-            $file = get_attached_file($attachment_id);
-
-            if ($file && is_readable($file)) {
-                $hash = hash_file('sha256', $file);
-                update_post_meta($attachment_id, self::SHA_META, $hash ?: '');
-            } else {
-                // Mark as visited so it is not retried forever.
-                update_post_meta($attachment_id, self::SHA_META, '');
-            }
-
-            update_post_meta($attachment_id, self::SCANNED_META, current_time('mysql'));
-            $processed++;
-
-            if (time() >= $deadline) {
+        while (microtime(true) < $deadline) {
+            $ids = self::get_unscanned_image_ids(self::FSIZE_META, 500);
+            if (!$ids) {
                 break;
+            }
+            update_meta_cache('post', $ids);
+            foreach ($ids as $id) {
+                $file = (string) get_attached_file($id);
+                update_post_meta($id, self::FSIZE_META, $file !== '' && is_readable($file) ? (int) filesize($file) : 0);
             }
         }
 
-        Honeill_Media_Duplicate_Manager_Logger::info('scan_exact', __('Exact-duplicate scan batch finished.', 'honeill-media-duplicate-manager'), array('processed' => $processed, 'batch' => $batch, 'hit_time_limit' => time() >= $deadline));
-        self::redirect_after_scan('exact', self::SHA_META, '');
+        while (microtime(true) < $deadline) {
+            $ids = self::get_same_size_unhashed_ids(200);
+            if (!$ids) {
+                break;
+            }
+            update_meta_cache('post', $ids);
+            foreach ($ids as $id) {
+                $file = (string) get_attached_file($id);
+                $hash = $file !== '' && is_readable($file) ? (string) hash_file('sha256', $file) : '';
+                if ($hash === '') {
+                    update_post_meta($id, self::FSIZE_META, 0); // unreadable: never picked again
+                }
+                update_post_meta($id, self::SHA_META, $hash);
+                $hashed++;
+                $finished++;
+                if (microtime(true) >= $deadline) {
+                    break 2;
+                }
+            }
+        }
+
+        // Every size is known and every shared size hashed: what's left has a size no other file has.
+        while (microtime(true) < $deadline && !self::get_unscanned_image_ids(self::FSIZE_META, 1) && !self::get_same_size_unhashed_ids(1)) {
+            $ids = self::get_unscanned_image_ids(self::SHA_META, 500);
+            if (!$ids) {
+                break;
+            }
+            foreach ($ids as $id) {
+                update_post_meta($id, self::SHA_META, '');
+                $finished++;
+            }
+        }
+
+        Honeill_Media_Duplicate_Manager_Logger::info('scan_exact', __('Exact-duplicate scan batch finished.', 'honeill-media-duplicate-manager'), array('finished' => $finished, 'hashed' => $hashed, 'seconds' => $budget));
+        return $finished;
+    }
+
+    /**
+     * Images whose file size matches another image's and that have no hash yet (or were marked
+     * unique before the other file arrived).
+     *
+     * @return int[]
+     */
+    private static function get_same_size_unhashed_ids(int $limit): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live scan state; fixed SQL with prepared values.
+        return array_map('absint', $wpdb->get_col($wpdb->prepare(
+            "SELECT f.post_id FROM {$wpdb->postmeta} f
+            INNER JOIN {$wpdb->posts} p ON p.ID = f.post_id AND p.post_type = 'attachment' AND p.post_status = 'inherit'
+            INNER JOIN (
+                SELECT meta_value FROM {$wpdb->postmeta}
+                WHERE meta_key = %s AND meta_value NOT IN ('', '0')
+                GROUP BY meta_value HAVING COUNT(*) > 1
+            ) shared ON shared.meta_value = f.meta_value
+            LEFT JOIN {$wpdb->postmeta} h ON h.post_id = f.post_id AND h.meta_key = %s
+            WHERE f.meta_key = %s AND (h.meta_id IS NULL OR h.meta_value = '')
+            ORDER BY f.post_id ASC LIMIT %d",
+            self::FSIZE_META,
+            self::SHA_META,
+            self::FSIZE_META,
+            $limit
+        )));
     }
 
     public static function scan_visual(): void
     {
         self::verify_action('honeill_scan_visual');
+        self::visual_step(self::SCAN_TIME_BUDGET);
+        self::redirect_after_scan('similar', self::VISUAL_META, self::VISUAL_SKIP_META);
+    }
 
-        $batch = self::get_batch_size();
-        $ids = self::get_unscanned_image_ids(self::VISUAL_META, $batch, self::VISUAL_SKIP_META);
-        $deadline = time() + self::SCAN_TIME_BUDGET;
+    /** One time-boxed slice of the similar-image scan. @return int Images finished. */
+    private static function visual_step(float $budget): int
+    {
+        $deadline = microtime(true) + $budget;
         $fingerprinted = 0;
         $skips = array();
 
-        foreach ($ids as $attachment_id) {
-            // Mark skipped BEFORE decoding: if an oversized or corrupt image kills the request,
-            // the next batch moves past it instead of retrying it forever (and it is reported as
-            // having run out of memory).
-            update_post_meta($attachment_id, self::VISUAL_SKIP_META, 'memory');
-
-            $reason = '';
-            $file = self::visual_source_file($attachment_id, $reason);
-            $fingerprint = $file !== '' ? self::create_visual_fingerprint($file, $reason) : null;
-
-            if ($fingerprint) {
-                update_post_meta($attachment_id, self::VISUAL_META, $fingerprint['hash']);
-                update_post_meta($attachment_id, self::VISUAL_INFO_META, $fingerprint['info']);
-                delete_post_meta($attachment_id, self::VISUAL_SKIP_META);
-                $fingerprinted++;
-            } else {
-                $reason = $reason !== '' ? $reason : 'corrupt';
-                update_post_meta($attachment_id, self::VISUAL_SKIP_META, $reason);
-                $skips[$reason] = ($skips[$reason] ?? 0) + 1;
-                Honeill_Media_Duplicate_Manager_Logger::debug('visual_skip', 'An image couldn\'t be fingerprinted.', array('attachment' => $attachment_id, 'reason' => $reason));
-            }
-
-            update_post_meta($attachment_id, self::SCANNED_META, current_time('mysql'));
-
-            if (time() >= $deadline) {
+        while (microtime(true) < $deadline) {
+            $ids = self::get_unscanned_image_ids(self::VISUAL_META, self::get_batch_size(), self::VISUAL_SKIP_META);
+            if (!$ids) {
                 break;
+            }
+            update_meta_cache('post', $ids);
+            foreach ($ids as $attachment_id) {
+                // Mark skipped BEFORE decoding: if an oversized or corrupt image kills the request,
+                // the next batch moves past it instead of retrying it forever (and it is reported as
+                // having run out of memory).
+                update_post_meta($attachment_id, self::VISUAL_SKIP_META, 'memory');
+
+                $reason = '';
+                $file = self::visual_source_file($attachment_id, $reason);
+                $fingerprint = $file !== '' ? self::create_visual_fingerprint($file, $reason) : null;
+
+                if ($fingerprint) {
+                    update_post_meta($attachment_id, self::VISUAL_META, $fingerprint['hash']);
+                    update_post_meta($attachment_id, self::VISUAL_INFO_META, $fingerprint['info']);
+                    delete_post_meta($attachment_id, self::VISUAL_SKIP_META);
+                    $fingerprinted++;
+                } else {
+                    $reason = $reason !== '' ? $reason : 'corrupt';
+                    update_post_meta($attachment_id, self::VISUAL_SKIP_META, $reason);
+                    $skips[$reason] = ($skips[$reason] ?? 0) + 1;
+                    Honeill_Media_Duplicate_Manager_Logger::debug('visual_skip', 'An image couldn\'t be fingerprinted.', array('attachment' => $attachment_id, 'reason' => $reason));
+                }
+
+                if (microtime(true) >= $deadline) {
+                    break 2;
+                }
             }
         }
 
         $level = $skips ? Honeill_Media_Duplicate_Manager_Logger::WARNING : Honeill_Media_Duplicate_Manager_Logger::INFO;
-        Honeill_Media_Duplicate_Manager_Logger::log($level, 'scan_similar', $skips ? __('Similar-image scan batch finished; some images were skipped (see the Similar Images tab for which and why).', 'honeill-media-duplicate-manager') : __('Similar-image scan batch finished.', 'honeill-media-duplicate-manager'), array('fingerprinted' => $fingerprinted, 'skipped' => $skips, 'batch' => $batch));
+        Honeill_Media_Duplicate_Manager_Logger::log($level, 'scan_similar', $skips ? __('Similar-image scan batch finished; some images were skipped (see the Similar Images tab for which and why).', 'honeill-media-duplicate-manager') : __('Similar-image scan batch finished.', 'honeill-media-duplicate-manager'), array('fingerprinted' => $fingerprinted, 'skipped' => $skips, 'seconds' => $budget));
 
-        self::redirect_after_scan('similar', self::VISUAL_META, self::VISUAL_SKIP_META);
+        return $fingerprinted + array_sum($skips);
     }
 
     private static function redirect_after_scan(string $tab, string $done_meta, string $skip_meta): void
@@ -2671,19 +2760,7 @@ final class Honeill_Media_Duplicate_Manager
     public static function scan_thumbnails(): void
     {
         self::verify_action('honeill_scan_thumbnails');
-
-        $deadline = time() + self::SCAN_TIME_BUDGET;
-        foreach (self::get_unchecked_variant_candidates(self::get_batch_size() * 4) as $id) {
-            $parent = self::find_variant_parent($id);
-            update_post_meta($id, self::VARIANT_META, $parent);
-            if ($parent !== 'none') {
-                $file = (string) get_attached_file($id);
-                update_post_meta($id, self::BYTES_META, $file !== '' && is_readable($file) ? (int) filesize($file) : 0);
-            }
-            if (time() >= $deadline) {
-                break;
-            }
-        }
+        self::thumbnails_step(self::SCAN_TIME_BUDGET);
 
         $remaining = self::count_variant_candidates() - self::count_meta_rows(self::VARIANT_META);
         $args = array('honeill_notice' => $remaining > 0 ? 'thumbs_batch' : 'scan_complete');
@@ -2692,6 +2769,33 @@ final class Honeill_Media_Duplicate_Manager
         }
         wp_safe_redirect(self::admin_url('thumbnails', $args));
         exit;
+    }
+
+    /** One time-boxed slice of the imported-thumbnail check. @return int Attachments finished. */
+    private static function thumbnails_step(float $budget): int
+    {
+        $deadline = microtime(true) + $budget;
+        $finished = 0;
+        while (microtime(true) < $deadline) {
+            $ids = self::get_unchecked_variant_candidates(self::get_batch_size() * 4);
+            if (!$ids) {
+                break;
+            }
+            update_meta_cache('post', $ids);
+            foreach ($ids as $id) {
+                $parent = self::find_variant_parent($id);
+                update_post_meta($id, self::VARIANT_META, $parent);
+                if ($parent !== 'none') {
+                    $file = (string) get_attached_file($id);
+                    update_post_meta($id, self::BYTES_META, $file !== '' && is_readable($file) ? (int) filesize($file) : 0);
+                }
+                $finished++;
+                if (microtime(true) >= $deadline) {
+                    break 2;
+                }
+            }
+        }
+        return $finished;
     }
 
     /**
@@ -2825,7 +2929,7 @@ final class Honeill_Media_Duplicate_Manager
         echo '<h2>' . esc_html__('Imported thumbnails', 'honeill-media-duplicate-manager') . '</h2>';
         echo '<p>' . esc_html__('Some imports and migrations add every resized copy of an image to the media library as an attachment of its own (for example photo-300x200.jpg next to photo.jpg). They have no image details of their own, so they clutter the library and are skipped by the other scans. Here they are grouped under their original.', 'honeill-media-duplicate-manager') . '</p>';
 
-        echo '<form class="honeill-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '"' . ($auto ? ' data-honeill-autosubmit="1"' : '') . '>';
+        echo '<form class="honeill-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-honeill-scan="honeill_scan_thumbnails"' . ($auto ? ' data-honeill-autosubmit="1"' : '') . '>';
         wp_nonce_field('honeill_scan_thumbnails');
         echo '<input type="hidden" name="action" value="honeill_scan_thumbnails">';
         if ($auto) {
@@ -2833,12 +2937,14 @@ final class Honeill_Media_Duplicate_Manager
         }
         echo '<div class="honeill-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
         /* translators: 1: attachments checked so far, 2: attachments named like a resized copy. */
-        echo '<p><strong>' . esc_html(sprintf(__('Checked %1$s of %2$s attachments named like a resized copy', 'honeill-media-duplicate-manager'), number_format_i18n(min($done, $total)), number_format_i18n($total))) . '</strong></p>';
+        $label = __('Checked %1$s of %2$s attachments named like a resized copy', 'honeill-media-duplicate-manager');
+        echo '<p><strong class="honeill-scan-count" data-label="' . esc_attr($label) . '">' . esc_html(sprintf($label, number_format_i18n(min($done, $total)), number_format_i18n($total))) . '</strong></p>';
         if ($remaining > 0) {
             submit_button(__('Check next batch', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false);
             echo ' ';
             submit_button(__('Check all remaining', 'honeill-media-duplicate-manager'), 'primary', 'scan_all', false);
         }
+        echo '<p class="honeill-scan-status" role="status"></p>';
         echo '</form>';
 
         $totals = self::variant_totals();
@@ -3255,15 +3361,7 @@ final class Honeill_Media_Duplicate_Manager
     public static function scan_bytes(): void
     {
         self::verify_action('honeill_scan_bytes');
-
-        $deadline = time() + self::SCAN_TIME_BUDGET;
-        foreach (self::get_attachments_without(self::BYTES_META, 500) as $id) {
-            update_post_meta($id, self::BYTES_META, self::attachment_bytes($id));
-            if (time() >= $deadline) {
-                break;
-            }
-        }
-
+        self::survey_step(self::BYTES_META, self::SCAN_TIME_BUDGET);
         self::redirect_after_survey('overview', self::BYTES_META);
     }
 
@@ -3275,16 +3373,70 @@ final class Honeill_Media_Duplicate_Manager
     public static function scan_usage(): void
     {
         self::verify_action('honeill_scan_usage');
+        self::survey_step(self::USAGE_META, self::SCAN_TIME_BUDGET);
+        self::redirect_after_survey('unused', self::USAGE_META);
+    }
 
-        $deadline = time() + self::SCAN_TIME_BUDGET;
-        foreach (self::get_attachments_without(self::USAGE_META, self::get_batch_size()) as $id) {
-            update_post_meta($id, self::USAGE_META, self::replace_attachment_references($id, 0, true));
-            if (time() >= $deadline) {
+    /** One time-boxed slice of a survey: disk usage (BYTES_META) or where attachments are used (USAGE_META). */
+    private static function survey_step(string $meta_key, float $budget): int
+    {
+        $deadline = microtime(true) + $budget;
+        $finished = 0;
+        $chunk = $meta_key === self::BYTES_META ? 500 : self::get_batch_size();
+        while (microtime(true) < $deadline) {
+            $ids = self::get_attachments_without($meta_key, $chunk);
+            if (!$ids) {
                 break;
             }
+            update_meta_cache('post', $ids);
+            foreach ($ids as $id) {
+                update_post_meta($id, $meta_key, $meta_key === self::BYTES_META ? self::attachment_bytes($id) : self::replace_attachment_references($id, 0, true));
+                $finished++;
+                if (microtime(true) >= $deadline) {
+                    break 2;
+                }
+            }
+        }
+        return $finished;
+    }
+
+    /**
+     * Background "Scan all": one time-boxed slice of the named scan, then the progress the page
+     * shows. Same capability and nonce as the scan's own form.
+     */
+    public static function ajax_scan_step(): void
+    {
+        $scan = self::post_key('scan');
+        if (!in_array($scan, self::STEP_SCANS, true)) {
+            wp_send_json_error(array('message' => __('Unknown scan.', 'honeill-media-duplicate-manager')), 400);
+        }
+        self::verify_ajax($scan);
+
+        $budget = (float) self::STEP_TIME_BUDGET;
+        switch ($scan) {
+            case 'honeill_scan_exact':
+                self::exact_step($budget);
+                $total = self::count_image_attachments();
+                $done = min($total, self::count_meta_rows(self::SHA_META));
+                break;
+            case 'honeill_scan_visual':
+                self::visual_step($budget);
+                $total = self::count_image_attachments();
+                $done = min($total, self::count_meta_rows(self::VISUAL_META) + self::count_meta_rows(self::VISUAL_SKIP_META));
+                break;
+            case 'honeill_scan_thumbnails':
+                self::thumbnails_step($budget);
+                $total = self::count_variant_candidates();
+                $done = min($total, self::count_meta_rows(self::VARIANT_META));
+                break;
+            default:
+                $meta = $scan === 'honeill_scan_bytes' ? self::BYTES_META : self::USAGE_META;
+                self::survey_step($meta, $budget);
+                $total = self::count_attachments();
+                $done = min($total, self::count_meta_rows($meta));
         }
 
-        self::redirect_after_survey('unused', self::USAGE_META);
+        wp_send_json_success(array('done' => $done, 'total' => $total, 'remaining' => max(0, $total - $done)));
     }
 
     private static function redirect_after_survey(string $tab, string $meta_key): void
@@ -3316,19 +3468,20 @@ final class Honeill_Media_Duplicate_Manager
         $auto = self::get_flag('honeill_auto') && $remaining > 0;
         $pct = $total > 0 ? (int) floor($done / $total * 100) : 100;
 
-        echo '<form class="honeill-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '"' . ($auto ? ' data-honeill-autosubmit="1"' : '') . '>';
+        echo '<form class="honeill-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-honeill-scan="' . esc_attr($action) . '"' . ($auto ? ' data-honeill-autosubmit="1"' : '') . '>';
         wp_nonce_field($action);
         echo '<input type="hidden" name="action" value="' . esc_attr($action) . '">';
         if ($auto) {
             echo '<input type="hidden" name="scan_all" value="1">';
         }
         echo '<div class="honeill-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
-        echo '<p><strong>' . esc_html(sprintf($label_done, number_format_i18n($done), number_format_i18n($total))) . '</strong></p>';
+        echo '<p><strong class="honeill-scan-count" data-label="' . esc_attr($label_done) . '">' . esc_html(sprintf($label_done, number_format_i18n($done), number_format_i18n($total))) . '</strong></p>';
         if ($remaining > 0) {
             submit_button($button_next, 'secondary', 'submit', false);
             echo ' ';
             submit_button($button_all, 'primary', 'scan_all', false);
         }
+        echo '<p class="honeill-scan-status" role="status"></p>';
         echo '</form>';
 
         return $remaining === 0;
