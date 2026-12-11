@@ -24,6 +24,9 @@ function honeill_media_duplicate_manager_uninstall_site()
         'honeill_ignored_signatures',
         'honeill_dismissed_sets',
         'honeill_space_freed',
+        'honeill_cleanup_history',
+        'honeill_media_duplicate_manager_log_level',
+        'honeill_media_duplicate_manager_log_db',
     );
 
     // If this site opted in to usage statistics, ask for its data to be erased.
@@ -42,6 +45,9 @@ function honeill_media_duplicate_manager_uninstall_site()
     delete_option('honeill_media_duplicate_manager_telemetry');
     delete_option('honeill_media_duplicate_manager_install_id');
     wp_clear_scheduled_hook('honeill_media_duplicate_manager_telemetry_send');
+    wp_clear_scheduled_hook('honeill_media_duplicate_manager_prune');
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- dropping this plugin's own diagnostics table on uninstall
+    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}honeill_media_duplicate_manager_log");
     delete_metadata('user', 0, 'honeill_media_duplicate_manager_telemetry_later', '', true);
 
     // Per-attachment meta written by the plugin.

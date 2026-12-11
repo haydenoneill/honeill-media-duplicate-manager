@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.8.1
+Stable tag: 0.9.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -73,6 +73,14 @@ JPEG, PNG, GIF, WebP, and (where the server supports them) AVIF and BMP. If GD c
 
 Open the Settings tab and choose "Show dismissed groups again".
 
+= Something didn't work. Where do I look? =
+
+Open the Diagnostics tab. It records problems by default (images that couldn't be read, merges that skipped copies, deletions WordPress refused), and you can switch on more detail while you investigate; Debug switches itself off after 24 hours. "Copy for support" gives you everything as plain text. Site Health also flags problems from the last 24 hours.
+
+= Can I see what's been cleaned up? =
+
+Yes. The Overview shows a clean-up history: every merge, unused-media deletion and thumbnail clean-up, when it happened, who ran it, and the space it freed.
+
 == Screenshots ==
 
 1. Exact duplicate groups with a suggested master, per-copy delete controls and bulk actions.
@@ -80,6 +88,15 @@ Open the Settings tab and choose "Show dismissed groups again".
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.9.0 =
+* New: clean-up history on the Overview, with the space freed in the last 30 days.
+* New: Diagnostics tab with an adjustable log (errors and warnings by default; Debug switches itself off after 24 hours), plus "Copy for support".
+* New: Site Health check for image-library support and recent problems.
+* New: WP-CLI commands `wp honeill-mdm stats` and `wp honeill-mdm diagnostics [clear]`.
+* New: `honeill_media_duplicate_manager_cleaned` and `honeill_media_duplicate_manager_merged` actions for developers.
+* Improved: the current tab is announced to screen readers.
+* Fixed: duplicate form IDs on the usage statistics notice.
 
 = 0.8.1 =
 * Fixed: the similar scan only compared the first 4,000 distinct image fingerprints, so on big libraries most images were never compared. Fingerprints are now grouped into buckets so that only images that could possibly match are compared, which gives exactly the same groups and handles 25,000 fingerprints in a few seconds.
@@ -168,6 +185,9 @@ Open the Settings tab and choose "Show dismissed groups again".
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.9.0 =
+Adds a clean-up history, a Diagnostics tab, a Site Health check and WP-CLI commands.
 
 = 0.8.1 =
 The similar scan now compares every image, not just the first 4,000 fingerprints.

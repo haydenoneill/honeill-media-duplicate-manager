@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.8.1
+ * Version: 0.9.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.8.1';
+    public const VERSION = '0.9.0';
 
     private const SHA_META = '_honeill_sha256';
     private const VISUAL_META = '_honeill_visual_hash';
@@ -48,6 +48,9 @@ final class Honeill_Media_Duplicate_Manager
     private const OPT_DISMISSED = 'honeill_dismissed_sets';
     /** Running total of disk space freed, in bytes. */
     private const OPT_FREED = 'honeill_space_freed';
+    /** The most recent clean-ups (merges, unused deletions, thumbnail clean-ups), newest first. */
+    private const OPT_HISTORY = 'honeill_cleanup_history';
+    private const HISTORY_SIZE = 100;
 
     private const DEFAULT_BATCH_SIZE = 75;
     private const DEFAULT_VISUAL_DISTANCE = 6;
@@ -55,7 +58,7 @@ final class Honeill_Media_Duplicate_Manager
     /** Hard cap on distinct visual hashes compared per render (keeps the O(n^2) pass bounded). */
     /** Safety limit on distinct fingerprints grouped in one pass (bucketing keeps this fast well beyond it). */
     private const MAX_DISTINCT_HASHES = 100000;
-    private const TABS = array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'settings');
+    private const TABS = array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'settings', 'diagnostics');
 
     /** Groups shown per page. */
     private const GROUPS_PER_PAGE = 20;
@@ -101,6 +104,13 @@ final class Honeill_Media_Duplicate_Manager
         add_action('admin_post_honeill_reset_usage', array(__CLASS__, 'reset_usage'));
         add_action('admin_post_honeill_delete_unused', array(__CLASS__, 'delete_unused_action'));
         add_action('wp_ajax_honeill_delete_unused', array(__CLASS__, 'ajax_delete_unused'));
+        add_action('admin_post_honeill_mdm_diagnostics', array(__CLASS__, 'save_diagnostics'));
+        add_filter('site_status_tests', array(__CLASS__, 'site_health_tests'));
+        add_action('honeill_media_duplicate_manager_prune', array('Honeill_Media_Duplicate_Manager_Logger', 'prune'));
+        add_action('admin_init', array(__CLASS__, 'schedule_prune'));
+        if (defined('WP_CLI') && WP_CLI) {
+            WP_CLI::add_command('honeill-mdm', 'Honeill_Media_Duplicate_Manager_CLI');
+        }
     }
 
     public static function register_menu(): void
@@ -153,6 +163,7 @@ final class Honeill_Media_Duplicate_Manager
                 /* translators: %d: visual similarity to the master, as a percentage. */
                 'similarText' => __('%d%% similar', 'honeill-media-duplicate-manager'),
                 'dismissNotice' => __('Dismiss this notice.', 'honeill-media-duplicate-manager'),
+                'copied' => __('Copied.', 'honeill-media-duplicate-manager'),
                 'requestFailed' => __('The request failed. Reload the page and try again.', 'honeill-media-duplicate-manager'),
                 'selectGroups' => __('Select at least one group first.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of selected groups. */
@@ -221,6 +232,8 @@ final class Honeill_Media_Duplicate_Manager
             self::render_thumbnails_tab();
         } elseif ($tab === 'settings') {
             self::render_settings_tab();
+        } elseif ($tab === 'diagnostics') {
+            self::render_diagnostics_tab();
         } else {
             self::render_exact_tab();
         }
@@ -349,15 +362,17 @@ final class Honeill_Media_Duplicate_Manager
             'thumbnails' => __('Imported Thumbnails', 'honeill-media-duplicate-manager'),
             'unused' => __('Unused Media', 'honeill-media-duplicate-manager'),
             'settings' => __('Settings', 'honeill-media-duplicate-manager'),
+            'diagnostics' => __('Diagnostics', 'honeill-media-duplicate-manager'),
         );
 
-        echo '<nav class="nav-tab-wrapper honeill-tabs">';
+        echo '<nav class="nav-tab-wrapper honeill-tabs" aria-label="' . esc_attr__('Secondary menu', 'honeill-media-duplicate-manager') . '">';
 
         foreach ($tabs as $slug => $label) {
             printf(
-                '<a href="%s" class="nav-tab %s">%s</a>',
+                '<a href="%s" class="nav-tab %s"%s>%s</a>',
                 esc_url(self::admin_url($slug)),
                 $active === $slug ? 'nav-tab-active' : '',
+                $active === $slug ? ' aria-current="page"' : '',
                 esc_html($label)
             );
         }
@@ -1016,6 +1031,7 @@ final class Honeill_Media_Duplicate_Manager
             }
         }
 
+        Honeill_Media_Duplicate_Manager_Logger::info('scan_exact', __('Exact-duplicate scan batch finished.', 'honeill-media-duplicate-manager'), array('processed' => $processed, 'batch' => $batch, 'hit_time_limit' => time() >= $deadline));
         self::redirect_after_scan('exact', self::SHA_META, '');
     }
 
@@ -1026,6 +1042,8 @@ final class Honeill_Media_Duplicate_Manager
         $batch = self::get_batch_size();
         $ids = self::get_unscanned_image_ids(self::VISUAL_META, $batch, self::VISUAL_SKIP_META);
         $deadline = time() + self::SCAN_TIME_BUDGET;
+        $fingerprinted = 0;
+        $skips = array();
 
         foreach ($ids as $attachment_id) {
             // Mark skipped BEFORE decoding: if an oversized or corrupt image kills the request,
@@ -1041,8 +1059,12 @@ final class Honeill_Media_Duplicate_Manager
                 update_post_meta($attachment_id, self::VISUAL_META, $fingerprint['hash']);
                 update_post_meta($attachment_id, self::VISUAL_INFO_META, $fingerprint['info']);
                 delete_post_meta($attachment_id, self::VISUAL_SKIP_META);
+                $fingerprinted++;
             } else {
-                update_post_meta($attachment_id, self::VISUAL_SKIP_META, $reason !== '' ? $reason : 'corrupt');
+                $reason = $reason !== '' ? $reason : 'corrupt';
+                update_post_meta($attachment_id, self::VISUAL_SKIP_META, $reason);
+                $skips[$reason] = ($skips[$reason] ?? 0) + 1;
+                Honeill_Media_Duplicate_Manager_Logger::debug('visual_skip', 'An image couldn\'t be fingerprinted.', array('attachment' => $attachment_id, 'reason' => $reason));
             }
 
             update_post_meta($attachment_id, self::SCANNED_META, current_time('mysql'));
@@ -1051,6 +1073,9 @@ final class Honeill_Media_Duplicate_Manager
                 break;
             }
         }
+
+        $level = $skips ? Honeill_Media_Duplicate_Manager_Logger::WARNING : Honeill_Media_Duplicate_Manager_Logger::INFO;
+        Honeill_Media_Duplicate_Manager_Logger::log($level, 'scan_similar', $skips ? __('Similar-image scan batch finished; some images were skipped (see the Similar Images tab for which and why).', 'honeill-media-duplicate-manager') : __('Similar-image scan batch finished.', 'honeill-media-duplicate-manager'), array('fingerprinted' => $fingerprinted, 'skipped' => $skips, 'batch' => $batch));
 
         self::redirect_after_scan('similar', self::VISUAL_META, self::VISUAL_SKIP_META);
     }
@@ -1317,6 +1342,7 @@ final class Honeill_Media_Duplicate_Manager
 
         $delete_mode = self::get_delete_mode();
         $keep_file = (string) get_attached_file($keep_id);
+        $merged = array();
 
         foreach ($in_group as $old_id) {
             if (get_post_type($old_id) !== 'attachment') {
@@ -1355,12 +1381,24 @@ final class Honeill_Media_Duplicate_Manager
 
             delete_transient('honeill_usage_' . $old_id);
             $result['done']++;
+            $merged[] = $old_id;
         }
 
         // Kept image usage changed — drop its cached count.
         delete_transient('honeill_usage_' . $keep_id);
         delete_post_meta($keep_id, self::USAGE_META);
-        self::add_space_freed($result['freed']);
+        if ($result['skipped']) {
+            Honeill_Media_Duplicate_Manager_Logger::warning('merge_skipped', __('Some images in a group weren\'t merged. The reasons are below; re-scan and try again.', 'honeill-media-duplicate-manager'), array('kept' => $keep_id, 'skipped' => $result['skipped'], 'mode' => $mode));
+        }
+        if ($merged) {
+            Honeill_Media_Duplicate_Manager_Logger::debug('merged', 'Group merged.', array('kept' => $keep_id, 'merged' => $merged, 'references' => $result['refs'], 'mode' => $mode, 'delete_mode' => $delete_mode));
+            /**
+             * Fires after duplicates are merged into $keep_id. $merged_ids no longer have their own
+             * references (and are deleted when the delete mode is "delete").
+             */
+            do_action('honeill_media_duplicate_manager_merged', $keep_id, $merged, $result['refs']);
+        }
+        self::add_space_freed($result['freed'], 'merge', $result['done']);
 
         return $result;
     }
@@ -1457,9 +1495,53 @@ final class Honeill_Media_Duplicate_Manager
         ));
     }
 
-    private static function add_space_freed(int $bytes): void
+    /**
+     * Record a finished clean-up: the running total, the history shown on the Overview, the
+     * diagnostics log and the `honeill_media_duplicate_manager_cleaned` action.
+     *
+     * @param string $type  merge | unused | thumbnails
+     * @param int    $count Attachment records removed or merged.
+     */
+    private static function add_space_freed(int $bytes, string $type = '', int $count = 0): void
     {
-        update_option(self::OPT_FREED, (int) get_option(self::OPT_FREED, 0) + max(0, $bytes), false);
+        $bytes = max(0, $bytes);
+        update_option(self::OPT_FREED, (int) get_option(self::OPT_FREED, 0) + $bytes, false);
+        if ($type === '' || $count < 1) {
+            return;
+        }
+
+        $history = get_option(self::OPT_HISTORY, array());
+        $history = is_array($history) ? $history : array();
+        array_unshift($history, array('time' => time(), 'type' => $type, 'count' => $count, 'bytes' => $bytes, 'user' => get_current_user_id()));
+        update_option(self::OPT_HISTORY, array_slice($history, 0, self::HISTORY_SIZE), false);
+
+        Honeill_Media_Duplicate_Manager_Logger::info('cleaned_' . $type, __('Clean-up finished.', 'honeill-media-duplicate-manager'), array('type' => $type, 'count' => $count, 'bytes' => $bytes));
+
+        /**
+         * Fires after a clean-up: $type is merge, unused or thumbnails; $count records; $bytes freed.
+         */
+        do_action('honeill_media_duplicate_manager_cleaned', $type, $count, $bytes);
+    }
+
+    /** @return array<int,array{time:int,type:string,count:int,bytes:int,user:int}> newest first */
+    public static function cleanup_history(): array
+    {
+        $history = get_option(self::OPT_HISTORY, array());
+        return is_array($history) ? array_values(array_filter($history, 'is_array')) : array();
+    }
+
+    /** @return array{count:int,bytes:int,runs:int} totals for clean-ups since $since (a timestamp) */
+    public static function cleanup_totals(int $since = 0): array
+    {
+        $totals = array('count' => 0, 'bytes' => 0, 'runs' => 0);
+        foreach (self::cleanup_history() as $entry) {
+            if ((int) ($entry['time'] ?? 0) >= $since) {
+                $totals['count'] += (int) ($entry['count'] ?? 0);
+                $totals['bytes'] += (int) ($entry['bytes'] ?? 0);
+                $totals['runs']++;
+            }
+        }
+        return $totals;
     }
 
     /** Suggested privacy policy text: the plugin handles media files, not people. */
@@ -1468,7 +1550,7 @@ final class Honeill_Media_Duplicate_Manager
         if (!function_exists('wp_add_privacy_policy_content')) {
             return;
         }
-        $content = '<p class="privacy-policy-tutorial">' . esc_html__('Honeill Media Duplicate Manager compares the files in your media library to find duplicates. It collects no information about visitors or users, sets no cookies and sends nothing anywhere, apart from the optional, opt-in usage statistics described in its readme, which contain no personal data. You don\'t need to add anything to your privacy policy for it.', 'honeill-media-duplicate-manager') . '</p>';
+        $content = '<p class="privacy-policy-tutorial">' . esc_html__('Honeill Media Duplicate Manager compares the files in your media library to find duplicates. It collects no information about visitors, sets no cookies and sends nothing anywhere, apart from the optional, opt-in usage statistics described in its readme, which contain no personal data. For its clean-up history it stores the user ID of the administrator who ran each of the last 100 clean-ups; this is removed when the plugin is deleted. You don\'t normally need to add anything to your privacy policy for it.', 'honeill-media-duplicate-manager') . '</p>';
         wp_add_privacy_policy_content(__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'), wp_kses_post($content));
     }
 
@@ -2960,9 +3042,7 @@ final class Honeill_Media_Duplicate_Manager
             $parts[] = sprintf(_n('%d record was kept because it is in use and its original isn\'t in the media library.', '%d records were kept because they are in use and their original isn\'t in the media library.', $kept_used, 'honeill-media-duplicate-manager'), $kept_used);
         }
 
-        if ($freed > 0) {
-            self::add_space_freed($freed);
-        }
+        self::add_space_freed($freed, 'thumbnails', $removed);
 
         return array('type' => $kept_used ? 'warning' : 'success', 'message' => implode(' ', $parts), 'remove' => $kept_used === 0, 'freed' => $freed);
     }
@@ -3309,6 +3389,186 @@ final class Honeill_Media_Duplicate_Manager
             echo '<td>' . esc_html($row[2]) . '</td></tr>';
         }
         echo '</tbody></table></section>';
+
+        self::render_history_panel();
+    }
+
+    /** What has been cleaned up and when: totals for 30 days and all time, and the latest runs. */
+    private static function render_history_panel(): void
+    {
+        $history = self::cleanup_history();
+        $month = self::cleanup_totals(time() - 30 * DAY_IN_SECONDS);
+        $labels = array(
+            'merge' => __('Duplicates merged', 'honeill-media-duplicate-manager'),
+            'unused' => __('Unused media deleted', 'honeill-media-duplicate-manager'),
+            'thumbnails' => __('Imported thumbnails cleaned up', 'honeill-media-duplicate-manager'),
+        );
+
+        echo '<section class="honeill-panel">';
+        echo '<h2>' . esc_html__('Clean-up history', 'honeill-media-duplicate-manager') . '</h2>';
+        if (!$history) {
+            echo '<p class="honeill-muted">' . esc_html__('Nothing cleaned up yet. Each merge, unused-media deletion and thumbnail clean-up will be listed here with the space it freed.', 'honeill-media-duplicate-manager') . '</p></section>';
+            return;
+        }
+        echo '<div class="honeill-stats">';
+        /* translators: %s: number of clean-ups. */
+        self::render_stat(__('Freed in the last 30 days', 'honeill-media-duplicate-manager'), size_format($month['bytes'], 1) ?: '0 B', sprintf(_n('%s clean-up', '%s clean-ups', $month['runs'], 'honeill-media-duplicate-manager'), number_format_i18n($month['runs'])));
+        self::render_stat(__('Records removed in the last 30 days', 'honeill-media-duplicate-manager'), number_format_i18n($month['count']), '');
+        echo '</div>';
+        echo '<table class="widefat striped"><caption class="screen-reader-text">' . esc_html__('Latest clean-ups, newest first', 'honeill-media-duplicate-manager') . '</caption><thead><tr>';
+        echo '<th scope="col">' . esc_html__('When', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('What', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Records', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Space freed', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('By', 'honeill-media-duplicate-manager') . '</th></tr></thead><tbody>';
+        foreach (array_slice($history, 0, 10) as $entry) {
+            $user = !empty($entry['user']) ? get_userdata((int) $entry['user']) : false;
+            echo '<tr><td>' . esc_html(wp_date(get_option('date_format') . ' ' . get_option('time_format'), (int) $entry['time'])) . '</td>';
+            echo '<td>' . esc_html($labels[$entry['type']] ?? $entry['type']) . '</td>';
+            echo '<td>' . esc_html(number_format_i18n((int) $entry['count'])) . '</td>';
+            echo '<td>' . esc_html(size_format((int) $entry['bytes'], 1) ?: '0 B') . '</td>';
+            echo '<td>' . esc_html($user ? $user->display_name : '—') . '</td></tr>';
+        }
+        echo '</tbody></table></section>';
+    }
+
+    /* ---------------------------------------------------------------------
+     * Diagnostics: the plugin's own activity and error log
+     * ------------------------------------------------------------------- */
+
+    public static function schedule_prune(): void
+    {
+        if (!wp_next_scheduled('honeill_media_duplicate_manager_prune')) {
+            wp_schedule_event(time() + DAY_IN_SECONDS, 'daily', 'honeill_media_duplicate_manager_prune');
+        }
+    }
+
+    private static function render_diagnostics_tab(): void
+    {
+        $L = 'Honeill_Media_Duplicate_Manager_Logger';
+        $level = $L::level();
+        $setting = get_option('honeill_media_duplicate_manager_log_level', array());
+        $names = array(1 => __('Error', 'honeill-media-duplicate-manager'), 2 => __('Warning', 'honeill-media-duplicate-manager'), 3 => __('Info', 'honeill-media-duplicate-manager'), 4 => __('Debug', 'honeill-media-duplicate-manager'));
+
+        echo '<section class="honeill-panel">';
+        echo '<h2>' . esc_html__('Diagnostics', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p class="honeill-muted">' . esc_html__('What the plugin has been doing and anything that went wrong: scan batches, images that couldn\'t be read, merges that skipped images, deletions WordPress refused.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        wp_nonce_field('honeill_mdm_diagnostics', '_honeill_mdm_level_nonce');
+        echo '<input type="hidden" name="action" value="honeill_mdm_diagnostics">';
+        echo '<table class="form-table" role="presentation"><tr><th scope="row"><label for="honeill-mdm-log-level">' . esc_html__('What to record', 'honeill-media-duplicate-manager') . '</label></th><td><select id="honeill-mdm-log-level" name="level">';
+        foreach ($L::levels() as $value => $label) {
+            echo '<option value="' . esc_attr((string) $value) . '"' . selected($level, $value, false) . '>' . esc_html($label) . '</option>';
+        }
+        echo '</select>';
+        if ($level === $L::DEBUG && !empty($setting['until'])) {
+            /* translators: %s: date and time. */
+            echo '<p class="description">' . esc_html(sprintf(__('Debug logging switches itself off at %s.', 'honeill-media-duplicate-manager'), wp_date(get_option('date_format') . ' ' . get_option('time_format'), (int) $setting['until']))) . '</p>';
+        } else {
+            echo '<p class="description">' . esc_html__('Entries are kept for 30 days (at most 1,000). "Errors, warnings and activity" also records every scan batch and clean-up.', 'honeill-media-duplicate-manager') . '</p>';
+        }
+        echo '</td></tr></table>';
+        submit_button(__('Save', 'honeill-media-duplicate-manager'), 'primary', 'submit', false, array('id' => 'honeill-mdm-log-save'));
+        echo '</form></section>';
+
+        $entries = $L::entries($L::DEBUG, 200);
+        echo '<section class="honeill-panel"><h2>' . esc_html__('Recent entries', 'honeill-media-duplicate-manager') . '</h2>';
+        if (!$entries) {
+            echo '<p>' . esc_html__('Nothing recorded yet. Problems with scans, merges and deletions will appear here.', 'honeill-media-duplicate-manager') . '</p></section>';
+            return;
+        }
+        echo '<table class="widefat striped"><caption class="screen-reader-text">' . esc_html__('Diagnostic entries, newest first', 'honeill-media-duplicate-manager') . '</caption><thead><tr><th scope="col">' . esc_html__('Time', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Level', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Message', 'honeill-media-duplicate-manager') . '</th></tr></thead><tbody>';
+        foreach ($entries as $row) {
+            $time = strtotime($row->logged_at . ' UTC');
+            echo '<tr><td>' . esc_html(wp_date(get_option('date_format') . ' ' . get_option('time_format'), $time ? $time : 0)) . '</td><td>' . esc_html($names[(int) $row->level] ?? '') . '</td><td>' . esc_html($row->message) . ' <code>' . esc_html($row->code) . '</code>';
+            if ($row->context !== '[]' && $row->context !== '') {
+                echo '<details><summary>' . esc_html__('Details', 'honeill-media-duplicate-manager') . '</summary><pre style="white-space:pre-wrap">' . esc_html((string) wp_json_encode(json_decode($row->context, true), JSON_PRETTY_PRINT)) . '</pre></details>';
+            }
+            echo '</td></tr>';
+        }
+        echo '</tbody></table>';
+        echo '<h3>' . esc_html__('Copy for support', 'honeill-media-duplicate-manager') . '</h3>';
+        echo '<p><label for="honeill-mdm-log-export">' . esc_html__('The diagnostics as plain text.', 'honeill-media-duplicate-manager') . '</label></p>';
+        echo '<textarea id="honeill-mdm-log-export" class="large-text code" rows="8" readonly>' . esc_textarea('Honeill Media Duplicate Manager ' . self::VERSION . ', WordPress ' . get_bloginfo('version') . ', PHP ' . PHP_VERSION . ', image library: ' . self::image_library() . "\n" . $L::export()) . '</textarea>';
+        echo '<p class="honeill-diag-actions"><button type="button" class="button" data-honeill-copy="honeill-mdm-log-export">' . esc_html__('Copy to clipboard', 'honeill-media-duplicate-manager') . '</button> <span role="status" class="honeill-copied"></span></p>';
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Delete every diagnostic entry? Your media and scan results aren\'t affected.', 'honeill-media-duplicate-manager') . '">';
+        wp_nonce_field('honeill_mdm_diagnostics', '_honeill_mdm_clear_nonce');
+        echo '<input type="hidden" name="action" value="honeill_mdm_diagnostics"><input type="hidden" name="clear" value="1">';
+        submit_button(__('Clear diagnostics', 'honeill-media-duplicate-manager'), 'delete', 'submit', false, array('id' => 'honeill-mdm-log-clear'));
+        echo '</form></section>';
+    }
+
+    public static function save_diagnostics(): void
+    {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('You do not have permission to perform this action.', 'honeill-media-duplicate-manager'));
+        }
+        check_admin_referer('honeill_mdm_diagnostics', isset($_POST['_honeill_mdm_clear_nonce']) ? '_honeill_mdm_clear_nonce' : '_honeill_mdm_level_nonce');
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- verified by check_admin_referer() above
+        if (isset($_POST['clear'])) {
+            Honeill_Media_Duplicate_Manager_Logger::clear();
+        } else {
+            Honeill_Media_Duplicate_Manager_Logger::set_level(isset($_POST['level']) ? absint($_POST['level']) : Honeill_Media_Duplicate_Manager_Logger::WARNING);
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+        wp_safe_redirect(self::admin_url('diagnostics'));
+        exit;
+    }
+
+    /** "Imagick", "GD" or "none": what similar-image scans can use. */
+    public static function image_library(): string
+    {
+        if (extension_loaded('imagick') && class_exists('Imagick')) {
+            return 'Imagick';
+        }
+        return function_exists('imagecreatefromstring') ? 'GD' : 'none';
+    }
+
+    public static function site_health_tests(array $tests): array
+    {
+        $tests['direct']['honeill_media_duplicate_manager'] = array(
+            'label' => __('Media Duplicate Manager', 'honeill-media-duplicate-manager'),
+            'test' => array(__CLASS__, 'site_health'),
+        );
+        return $tests;
+    }
+
+    /** @return array<string,mixed> */
+    public static function site_health(): array
+    {
+        $result = array(
+            'label' => __('Media Duplicate Manager can scan your media library', 'honeill-media-duplicate-manager'),
+            'status' => 'good',
+            'badge' => array('label' => __('Media', 'honeill-media-duplicate-manager'), 'color' => 'blue'),
+            /* translators: %s: Imagick or GD. */
+            'description' => '<p>' . esc_html(sprintf(__('Exact and similar-image scans both work. Similar images are compared with %s.', 'honeill-media-duplicate-manager'), self::image_library())) . '</p>',
+            'actions' => '<p><a href="' . esc_url(self::admin_url('overview')) . '">' . esc_html__('Open Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</a></p>',
+            'test' => 'honeill_media_duplicate_manager',
+        );
+        $errors = Honeill_Media_Duplicate_Manager_Logger::count_since(Honeill_Media_Duplicate_Manager_Logger::ERROR, time() - DAY_IN_SECONDS);
+        if (self::image_library() === 'none') {
+            $result['status'] = 'recommended';
+            $result['label'] = __('Media Duplicate Manager can\'t find similar images on this server', 'honeill-media-duplicate-manager');
+            $result['description'] = '<p>' . esc_html__('Neither the GD nor the Imagick PHP extension is available, so similar-image scans skip every image. Exact-duplicate scans still work. Ask your host to enable GD or Imagick.', 'honeill-media-duplicate-manager') . '</p>';
+        } elseif ($errors > 0) {
+            $result['status'] = 'recommended';
+            /* translators: %d: number of errors. */
+            $result['label'] = sprintf(_n('Media Duplicate Manager hit %d problem in the last 24 hours', 'Media Duplicate Manager hit %d problems in the last 24 hours', $errors, 'honeill-media-duplicate-manager'), $errors);
+            $result['description'] = '<p>' . esc_html__('The Diagnostics tab explains what happened and what to do.', 'honeill-media-duplicate-manager') . '</p>';
+            $result['actions'] = '<p><a href="' . esc_url(self::admin_url('diagnostics')) . '">' . esc_html__('Open Diagnostics', 'honeill-media-duplicate-manager') . '</a></p>';
+        }
+        return $result;
+    }
+
+    /** @return array<string,mixed> figures for WP-CLI and integrations */
+    public static function stats(): array
+    {
+        $all = self::cleanup_totals(0);
+        $month = self::cleanup_totals(time() - 30 * DAY_IN_SECONDS);
+        return array(
+            'attachments' => self::count_attachments(),
+            'freed_total_bytes' => (int) get_option(self::OPT_FREED, 0),
+            'freed_30_days_bytes' => $month['bytes'],
+            'cleanups_30_days' => $month['runs'],
+            'records_removed_recorded' => $all['count'],
+            'image_library' => self::image_library(),
+        );
     }
 
     private static function render_stat(string $label, string $value, string $note): void
@@ -3471,10 +3731,12 @@ final class Honeill_Media_Duplicate_Manager
             if (wp_delete_attachment($id, true)) {
                 $result['freed'] += $before - self::bytes_of($files);
                 $result['deleted'][] = $id;
+            } else {
+                Honeill_Media_Duplicate_Manager_Logger::error('delete_failed', __('WordPress couldn\'t delete an unused attachment. Another plugin may be blocking deletion, or the database refused it.', 'honeill-media-duplicate-manager'), array('attachment' => $id));
             }
         }
 
-        self::add_space_freed($result['freed']);
+        self::add_space_freed($result['freed'], 'unused', count($result['deleted']));
         return $result;
     }
 
@@ -4060,5 +4322,67 @@ final class Honeill_Media_Duplicate_Manager
 
 require_once __DIR__ . '/includes/telemetry.php';
 Honeill_Media_Duplicate_Manager_Telemetry::boot(__FILE__, Honeill_Media_Duplicate_Manager::VERSION, array('media_page_honeill-media-duplicate-manager'));
+require_once __DIR__ . '/includes/logger.php';
+Honeill_Media_Duplicate_Manager_Logger::boot();
+
+if (defined('WP_CLI') && WP_CLI) {
+    /**
+     * Media Duplicate Manager from the command line.
+     */
+    final class Honeill_Media_Duplicate_Manager_CLI
+    {
+        /**
+         * Show library and clean-up figures.
+         *
+         * ## OPTIONS
+         *
+         * [--format=<format>]
+         * : table, json or yaml. Default table.
+         *
+         * @param array<int,string>    $args
+         * @param array<string,string> $assoc
+         */
+        public function stats($args, $assoc): void
+        {
+            $rows = array();
+            foreach (Honeill_Media_Duplicate_Manager::stats() as $key => $value) {
+                $rows[] = array('item' => $key, 'value' => (string) $value);
+            }
+            WP_CLI\Utils\format_items($assoc['format'] ?? 'table', $rows, array('item', 'value'));
+        }
+
+        /**
+         * Show the plugin's diagnostics, or empty them.
+         *
+         * ## OPTIONS
+         *
+         * [<action>]
+         * : "clear" empties the diagnostics.
+         *
+         * [--limit=<limit>]
+         * : How many entries. Default 50.
+         *
+         * [--format=<format>]
+         * : table, json or csv. Default table.
+         *
+         * @param array<int,string>    $args
+         * @param array<string,string> $assoc
+         */
+        public function diagnostics($args, $assoc): void
+        {
+            if (($args[0] ?? '') === 'clear') {
+                Honeill_Media_Duplicate_Manager_Logger::clear();
+                WP_CLI::success('Diagnostics cleared.');
+                return;
+            }
+            $names = array(1 => 'error', 2 => 'warning', 3 => 'info', 4 => 'debug');
+            $rows = array();
+            foreach (Honeill_Media_Duplicate_Manager_Logger::entries(Honeill_Media_Duplicate_Manager_Logger::DEBUG, max(1, (int) ($assoc['limit'] ?? 50))) as $row) {
+                $rows[] = array('time' => $row->logged_at, 'level' => $names[(int) $row->level] ?? '', 'code' => $row->code, 'message' => $row->message, 'context' => $row->context);
+            }
+            WP_CLI\Utils\format_items($assoc['format'] ?? 'table', $rows, array('time', 'level', 'code', 'message', 'context'));
+        }
+    }
+}
 
 Honeill_Media_Duplicate_Manager::boot();
