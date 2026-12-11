@@ -350,6 +350,11 @@ $GLOBALS['stub']['options']['honeill_cleanup_history'] = 'corrupted';
 check('a corrupted history reads as empty', Honeill_Media_Duplicate_Manager::cleanup_history(), array());
 check('the image library is reported', in_array(Honeill_Media_Duplicate_Manager::image_library(), array('Imagick', 'GD', 'none'), true), true);
 
+// --- Feature counts: exactly the keys the telemetry server accepts, nothing else. ----------------
+$m = Honeill_Media_Duplicate_Manager::telemetry_metrics(array());
+check('feature counts send only the agreed keys', array_keys($m), array('images_indexed', 'cleanups_30d', 'records_removed_30d', 'bytes_freed_30d', 'bytes_freed_total', 'delete_mode', 'image_library'));
+check('delete mode is one of the fixed values', in_array($m['delete_mode'], array('delete', 'repoint'), true), true);
+
 array_map('unlink', glob($dir . '/*'));
 rmdir($dir);
 unlink($uploads . '/2021/02/master-1440x945.jpg');

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.10.0
+ * Version: 0.11.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.10.0';
+    public const VERSION = '0.11.0';
 
     private const SHA_META = '_honeill_sha256';
     /** The main file's size in bytes (0 = unreadable). Only files that share a size are hashed. */
@@ -3716,6 +3716,29 @@ final class Honeill_Media_Duplicate_Manager
         return $result;
     }
 
+    /**
+     * The feature counts sent with usage statistics, only when the site agreed to share them. Totals
+     * only: never file names, image addresses or who ran a clean-up.
+     *
+     * @param array<string,mixed> $metrics
+     * @return array<string,mixed>
+     */
+    public static function telemetry_metrics($metrics): array
+    {
+        $month = self::cleanup_totals(time() - 30 * DAY_IN_SECONDS);
+        $library = self::image_library();
+
+        return array_merge((array) $metrics, array(
+            'images_indexed' => self::count_meta_rows(self::SHA_META),
+            'cleanups_30d' => $month['runs'],
+            'records_removed_30d' => $month['count'],
+            'bytes_freed_30d' => $month['bytes'],
+            'bytes_freed_total' => (int) get_option(self::OPT_FREED, 0),
+            'delete_mode' => self::get_delete_mode(),
+            'image_library' => $library,
+        ));
+    }
+
     /** @return array<string,mixed> figures for WP-CLI and integrations */
     public static function stats(): array
     {
@@ -4482,7 +4505,8 @@ final class Honeill_Media_Duplicate_Manager
 
 require_once __DIR__ . '/includes/telemetry.php';
 add_filter('plugin_action_links_' . plugin_basename(__FILE__), array('Honeill_Media_Duplicate_Manager', 'action_links'));
-Honeill_Media_Duplicate_Manager_Telemetry::boot(__FILE__, Honeill_Media_Duplicate_Manager::VERSION, array('media_page_honeill-media-duplicate-manager'));
+Honeill_Media_Duplicate_Manager_Telemetry::boot(__FILE__, Honeill_Media_Duplicate_Manager::VERSION, array('media_page_honeill-media-duplicate-manager'), __('how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed, plus the delete mode and the image library', 'honeill-media-duplicate-manager'));
+add_filter('honeill_media_duplicate_manager_telemetry_metrics', array('Honeill_Media_Duplicate_Manager', 'telemetry_metrics'));
 require_once __DIR__ . '/includes/logger.php';
 Honeill_Media_Duplicate_Manager_Logger::boot();
 
