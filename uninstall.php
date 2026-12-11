@@ -49,6 +49,11 @@ function honeill_media_duplicate_manager_uninstall_site()
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- dropping this plugin's own diagnostics table on uninstall
     $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}honeill_media_duplicate_manager_log");
     delete_metadata('user', 0, 'honeill_media_duplicate_manager_telemetry_later', '', true);
+    // The shared "don't ask" choice belongs to every Honeill plugin: only the last one removes it.
+    if (count((array) glob(WP_PLUGIN_DIR . '/honeill-*', GLOB_ONLYDIR)) <= 1) {
+        delete_option('honeill_plugins_telemetry_declined');
+        delete_metadata('user', 0, 'honeill_plugins_telemetry_later', '', true);
+    }
 
     // Per-attachment meta written by the plugin.
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time cleanup on uninstall using fixed, hardcoded meta keys.
