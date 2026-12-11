@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.9.2
+Stable tag: 0.10.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -88,6 +88,12 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.10.0 =
+* Faster: "Scan all" now runs in the background with a live progress bar and a Stop button, instead of reloading the whole page between batches.
+* Faster: each scan request works for a fixed time slice rather than a fixed number of images, so quick servers get through far more per request.
+* Faster: the exact-duplicate scan only reads files that share their size with another file. A file with a unique size can't be a byte-for-byte copy, so most images no longer need to be read at all.
+* Faster: image details are loaded once per batch instead of once per image, with fewer database writes per image.
 
 = 0.9.2 =
 * Improved: tidier settings screens — code examples scroll instead of being cut off, buttons and fields line up, consistent spacing.
@@ -192,6 +198,9 @@ Yes. The Overview shows a clean-up history: every merge, unused-media deletion a
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.10.0 =
+Much faster scans on large media libraries, with a live progress bar.
 
 = 0.9.2 =
 Tidier settings screen; one "No thanks" now covers every Honeill plugin.

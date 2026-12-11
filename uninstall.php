@@ -59,7 +59,7 @@ function honeill_media_duplicate_manager_uninstall_site()
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time cleanup on uninstall using fixed, hardcoded meta keys.
     $wpdb->query(
         "DELETE FROM {$wpdb->postmeta}
-        WHERE meta_key IN ('_honeill_sha256', '_honeill_visual_hash', '_honeill_visual_skipped', '_honeill_visual_info', '_honeill_scanned_at', '_honeill_variant_of', '_honeill_bytes', '_honeill_usage')"
+        WHERE meta_key IN ('_honeill_sha256', '_honeill_filesize', '_honeill_visual_hash', '_honeill_visual_skipped', '_honeill_visual_info', '_honeill_scanned_at', '_honeill_variant_of', '_honeill_bytes', '_honeill_usage')"
     );
 
     delete_transient('honeill_overview');
