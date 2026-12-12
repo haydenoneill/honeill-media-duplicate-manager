@@ -25,6 +25,8 @@ function honeill_media_duplicate_manager_uninstall_site()
         'honeill_dismissed_sets',
         'honeill_space_freed',
         'honeill_cleanup_history',
+        'honeill_mdm_undo',
+        'honeill_mdm_version',
         'honeill_media_duplicate_manager_log_level',
         'honeill_media_duplicate_manager_log_db',
     );

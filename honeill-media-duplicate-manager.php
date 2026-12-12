@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.11.1
+ * Version: 0.12.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -24,7 +24,7 @@ if (!defined('ABSPATH')) {
 
 final class Honeill_Media_Duplicate_Manager
 {
-    public const VERSION = '0.11.1';
+    public const VERSION = '0.12.0';
 
     private const SHA_META = '_honeill_sha256';
     /** The main file's size in bytes (0 = unreadable). Only files that share a size are hashed. */
@@ -52,6 +52,12 @@ final class Honeill_Media_Duplicate_Manager
     /** The most recent clean-ups (merges, unused deletions, thumbnail clean-ups), newest first. */
     private const OPT_HISTORY = 'honeill_cleanup_history';
     private const HISTORY_SIZE = 100;
+    /** The last merges, oldest first, with everything each one changed, so the newest can be undone. */
+    private const OPT_UNDO = 'honeill_mdm_undo';
+    private const UNDO_SIZE = 10;
+    /** Largest undo journal kept, in bytes (serialised). */
+    private const UNDO_MAX_BYTES = 4194304;
+    private const OPT_VERSION = 'honeill_mdm_version';
 
     private const DEFAULT_BATCH_SIZE = 75;
     private const DEFAULT_VISUAL_DISTANCE = 6;
@@ -84,6 +90,19 @@ final class Honeill_Media_Duplicate_Manager
     /** @var array<string,string>|null Resized-URL context for the merge in progress. */
     private static $resized = null;
 
+    /**
+     * True while counting usage (a dry run with no master). Counting is deliberately cautious: anything
+     * that might be a reference to the image counts, so a copy is never deleted while something may still
+     * show it. Rewriting only changes what is certainly a reference.
+     */
+    private static $counting = false;
+
+    /** @var array<int,array>|null What the merge in progress changed (null when not recording). */
+    private static $journal = null;
+
+    /** Meta keys whose bare-number values may be an image ID (custom fields from plugins other than ACF). */
+    private const MAYBE_IMAGE_KEY = '/(image|img|photo|picture|logo|icon|thumb|banner|background|avatar|media|gallery|attachment|poster|cover|hero|slide)/i';
+
     public static function boot(): void
     {
         add_action('admin_menu', array(__CLASS__, 'register_menu'));
@@ -110,6 +129,9 @@ final class Honeill_Media_Duplicate_Manager
         add_action('admin_post_honeill_delete_unused', array(__CLASS__, 'delete_unused_action'));
         add_action('wp_ajax_honeill_delete_unused', array(__CLASS__, 'ajax_delete_unused'));
         add_action('admin_post_honeill_mdm_diagnostics', array(__CLASS__, 'save_diagnostics'));
+        add_action('admin_post_honeill_undo_merge', array(__CLASS__, 'undo_merge'));
+        add_action('admin_init', array(__CLASS__, 'maybe_upgrade'));
+        add_action('trashed_post', array(__CLASS__, 'forget_trashed'));
         add_action('wp_ajax_honeill_scan_step', array(__CLASS__, 'ajax_scan_step'));
         add_filter('site_status_tests', array(__CLASS__, 'site_health_tests'));
         add_action('honeill_media_duplicate_manager_prune', array('Honeill_Media_Duplicate_Manager_Logger', 'prune'));
@@ -153,19 +175,24 @@ final class Honeill_Media_Duplicate_Manager
         wp_enqueue_script(
             'honeill-media-duplicate-manager',
             plugin_dir_url(__FILE__) . 'assets/admin.js',
-            array(),
+            array('wp-a11y'),
             self::VERSION,
             true
         );
 
+        $trash = self::uses_trash();
         wp_localize_script(
             'honeill-media-duplicate-manager',
             'honeill',
             array(
                 /* translators: %d: number of files selected for deletion. */
-                'confirmDelete' => __('You are about to permanently delete %d file(s). Their references will be repointed to the master first. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmDelete' => $trash
+                    /* translators: %d: number of files selected. */
+                    ? __('You are about to move %d file(s) to the bin. Their references will be repointed to the master first. You can undo this from the top of the page. Continue?', 'honeill-media-duplicate-manager')
+                    /* translators: %d: number of files selected for deletion. */
+                    : __('You are about to permanently delete %d file(s). Their references will be repointed to the master first. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of files whose references will be repointed. */
-                'confirmRepoint' => __('You are about to repoint references for %d file(s) to the master. Files will NOT be deleted. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmRepoint' => __('You are about to repoint references for %d file(s) to the master. Files will NOT be deleted, and you can undo this from the top of the page. Continue?', 'honeill-media-duplicate-manager'),
                 'confirmDismiss' => __('Mark this group as "not duplicates" so it stops appearing?', 'honeill-media-duplicate-manager'),
                 'nothingPicked' => __('Tick at least one copy to delete, or use "Keep all".', 'honeill-media-duplicate-manager'),
                 'deleteMode' => self::get_delete_mode(),
@@ -183,13 +210,20 @@ final class Honeill_Media_Duplicate_Manager
                 'scanDone' => __('Finished. Loading the results…', 'honeill-media-duplicate-manager'),
                 'requestFailed' => __('The request failed. Reload the page and try again.', 'honeill-media-duplicate-manager'),
                 'selectGroups' => __('Select at least one group first.', 'honeill-media-duplicate-manager'),
+                'selectUnused' => __('Tick at least one attachment first.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of selected groups. */
-                'confirmBulkMerge' => __('Merge %d selected group(s)? In each one the suggested master is kept and every other copy is repointed to it and permanently deleted. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmBulkMerge' => $trash
+                    /* translators: %d: number of selected groups. */
+                    ? __('Merge %d selected group(s)? In each one the suggested master is kept and every other copy is repointed to it and moved to the bin. Continue?', 'honeill-media-duplicate-manager')
+                    /* translators: %d: number of selected groups. */
+                    : __('Merge %d selected group(s)? In each one the suggested master is kept and every other copy is repointed to it and permanently deleted. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of selected groups. */
                 'confirmBulkRepoint' => __('Repoint every copy in %d selected group(s) to its suggested master? Files will NOT be deleted. Continue?', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of selected groups. */
                 'confirmBulkDismiss' => __('Mark %d selected group(s) as "not duplicates" so they stop appearing?', 'honeill-media-duplicate-manager'),
-                'confirmMergeAll' => __('Merge every exact duplicate group, on every page? In each one the suggested master is kept and every other copy is repointed to it and permanently deleted. This cannot be undone, so make sure you have a backup. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmMergeAll' => $trash
+                    ? __('Merge every exact duplicate group, on every page? In each one the suggested master is kept and every other copy is repointed to it and moved to the bin. Continue?', 'honeill-media-duplicate-manager')
+                    : __('Merge every exact duplicate group, on every page? In each one the suggested master is kept and every other copy is repointed to it and permanently deleted. This cannot be undone, so make sure you have a backup. Continue?', 'honeill-media-duplicate-manager'),
                 'confirmMergeAllRepoint' => __('Repoint every copy in every exact duplicate group to its suggested master? Files will NOT be deleted. Continue?', 'honeill-media-duplicate-manager'),
                 /* translators: 1: group being processed, 2: number of groups. */
                 'mergingGroup' => __('Merging group %1$d of %2$d…', 'honeill-media-duplicate-manager'),
@@ -210,7 +244,11 @@ final class Honeill_Media_Duplicate_Manager
                 /* translators: %d: originals handled. */
                 'thumbsDone' => __('Finished: %d original(s) handled. Reloading…', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of attachments selected. */
-                'confirmUnused' => __('Permanently delete %d selected attachment(s) and their files? Each is checked for references again first. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmUnused' => $trash
+                    /* translators: %d: number of attachments selected. */
+                    ? __('Move %d selected attachment(s) to the bin? Each is checked for references again first. Continue?', 'honeill-media-duplicate-manager')
+                    /* translators: %d: number of attachments selected. */
+                    : __('Permanently delete %d selected attachment(s) and their files? Each is checked for references again first. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
                 /* translators: 1: copies merged, 2: groups with problems. */
                 'mergeAllDone' => __('Finished: %1$d copies merged. %2$d group(s) need a look. Reloading…', 'honeill-media-duplicate-manager'),
             )
@@ -237,6 +275,9 @@ final class Honeill_Media_Duplicate_Manager
         echo '<h1>' . esc_html__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
         echo '<p class="honeill-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. Use entirely at your own risk — no liability is accepted for any data loss.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_notices();
+        if (in_array($tab, array('overview', 'exact', 'similar'), true)) {
+            self::render_undo_panel();
+        }
         self::render_tabs($tab);
 
         if ($tab === 'overview') {
@@ -322,7 +363,10 @@ final class Honeill_Media_Duplicate_Manager
         $parts = array();
 
         if ($done > 0) {
-            if ($delete_mode === 'delete') {
+            if ($delete_mode === 'delete' && self::uses_trash()) {
+                /* translators: %d: number of duplicates merged and moved to the bin. */
+                $parts[] = sprintf(_n('%d duplicate was merged and moved to the bin.', '%d duplicates were merged and moved to the bin.', $done, 'honeill-media-duplicate-manager'), $done);
+            } elseif ($delete_mode === 'delete') {
                 /* translators: %d: number of duplicates merged and deleted. */
                 $parts[] = sprintf(_n('%d duplicate was merged and deleted.', '%d duplicates were merged and deleted.', $done, 'honeill-media-duplicate-manager'), $done);
             } else {
@@ -335,6 +379,8 @@ final class Honeill_Media_Duplicate_Manager
                 /* translators: 1: disk space freed by this merge, 2: total freed so far. */
                 $parts[] = sprintf(__('%1$s freed (%2$s in total).', 'honeill-media-duplicate-manager'), size_format($freed, 1), size_format((int) get_option(self::OPT_FREED, 0), 1));
             }
+        } elseif (!empty($skipped['stillused']) && $refs > 0) {
+            $parts[] = __('Nothing was deleted.', 'honeill-media-duplicate-manager');
         } else {
             $parts[] = __('Nothing was merged.', 'honeill-media-duplicate-manager');
         }
@@ -346,7 +392,7 @@ final class Honeill_Media_Duplicate_Manager
             }
         }
 
-        $type = $done > 0 ? (empty($skipped) ? 'success' : 'warning') : 'error';
+        $type = $done > 0 || (!empty($skipped['stillused']) && $refs > 0) ? (empty($skipped) ? 'success' : 'warning') : 'error';
 
         return array('type' => $type, 'text' => implode(' ', $parts));
     }
@@ -365,7 +411,10 @@ final class Honeill_Media_Duplicate_Manager
                 return sprintf(_n('%d copy was skipped because it has already been deleted.', '%d copies were skipped because they have already been deleted.', $n, 'honeill-media-duplicate-manager'), $n);
             case 'nomaster':
                 /* translators: %d: number of copies skipped. */
-                return sprintf(_n('%d copy was skipped because the master image no longer exists.', '%d copies were skipped because the master image no longer exists.', $n, 'honeill-media-duplicate-manager'), $n);
+                return sprintf(_n('%d copy was skipped because the master image or its file no longer exists. Pick another master.', '%d copies were skipped because the master image or its file no longer exists. Pick another master.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'stillused':
+                /* translators: %d: number of copies kept. */
+                return sprintf(_n('%d copy was kept because something may still show it that couldn\'t be moved to the master automatically (for example a custom field, or an ACF field while ACF is switched off). Its other references were moved.', '%d copies were kept because something may still show them that couldn\'t be moved to the master automatically (for example a custom field, or an ACF field while ACF is switched off). Their other references were moved.', $n, 'honeill-media-duplicate-manager'), $n);
         }
         return '';
     }
@@ -474,9 +523,9 @@ final class Honeill_Media_Duplicate_Manager
         echo '</td></tr>';
 
         echo '<tr><th scope="row">' . esc_html__('When deleting duplicates', 'honeill-media-duplicate-manager') . '</th><td>';
-        echo '<fieldset>';
-        echo '<label><input type="radio" name="delete_mode" value="delete"' . checked($delete_mode, 'delete', false) . '> ' . esc_html__('Repoint references, then permanently delete the duplicate files (default).', 'honeill-media-duplicate-manager') . '</label><br>';
-        echo '<label><input type="radio" name="delete_mode" value="repoint"' . checked($delete_mode, 'repoint', false) . '> ' . esc_html__('Safe mode: repoint references only and keep the files (delete them yourself later).', 'honeill-media-duplicate-manager') . '</label>';
+        echo '<fieldset><legend class="screen-reader-text">' . esc_html__('When deleting duplicates', 'honeill-media-duplicate-manager') . '</legend>';
+        echo '<label><input type="radio" name="delete_mode" value="delete"' . checked($delete_mode, 'delete', false) . '> ' . esc_html(self::uses_trash() ? __('Repoint references, then move the duplicates to the bin (this site keeps a media bin).', 'honeill-media-duplicate-manager') : __('Repoint references, then permanently delete the duplicate files.', 'honeill-media-duplicate-manager')) . '</label><br>';
+        echo '<label><input type="radio" name="delete_mode" value="repoint"' . checked($delete_mode, 'repoint', false) . '> ' . esc_html__('Safe mode: repoint references only and keep the files (delete them yourself later). The default for new installs.', 'honeill-media-duplicate-manager') . '</label>';
         echo '</fieldset>';
         echo '</td></tr>';
 
@@ -787,7 +836,7 @@ final class Honeill_Media_Duplicate_Manager
             echo '</div>';
 
             echo '<div class="honeill-actions">';
-            submit_button(__('Delete ticked copies', 'honeill-media-duplicate-manager'), 'primary', 'submit', false);
+            submit_button(self::get_delete_mode() === 'delete' ? __('Delete ticked copies', 'honeill-media-duplicate-manager') : __('Repoint ticked copies', 'honeill-media-duplicate-manager'), 'primary', 'submit', false);
             echo '<button type="button" class="button button-link honeill-select-others">' . esc_html__('Tick all other copies', 'honeill-media-duplicate-manager') . '</button>';
             echo '<button type="button" class="button button-link honeill-clear">' . esc_html__('Clear ticks', 'honeill-media-duplicate-manager') . '</button>';
             echo '</div>';
@@ -872,11 +921,23 @@ final class Honeill_Media_Duplicate_Manager
         echo '<div class="honeill-card__image">' . wp_get_attachment_image($id, 'medium', false, array('loading' => 'lazy')) . '</div>';
         echo '<div class="honeill-card__body">';
 
-        echo '<label class="honeill-radio"><input type="radio" name="keep_id" value="' . esc_attr((string) $id) . '"' . checked($is_master, true, false) . '> ';
-        echo '<span class="honeill-radio__text">' . esc_html__('Set as master', 'honeill-media-duplicate-manager') . '</span></label>';
+        // Screen readers hear which file each control is for; every card's labels are otherwise the same.
+        $which = '<span class="screen-reader-text">: ' . esc_html($item['filename']) . ' (' . esc_html__('ID', 'honeill-media-duplicate-manager') . ' ' . esc_html((string) $id) . ')</span>';
+        $safe_mode = self::get_delete_mode() !== 'delete';
 
+        // A record whose file is missing can't be the master: every page using it would break.
+        echo '<label class="honeill-radio"><input type="radio" name="keep_id" value="' . esc_attr((string) $id) . '"' . checked($is_master, true, false) . disabled(!empty($item['missing']), true, false) . '> ';
+        echo '<span class="honeill-radio__text" data-master-label="' . esc_attr__('Master', 'honeill-media-duplicate-manager') . '">' . esc_html__('Set as master', 'honeill-media-duplicate-manager') . '</span>' . $which . '</label>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $which is escaped above.
+
+        if (!empty($item['missing'])) {
+            $check_label = __('Remove this record (no files are deleted)', 'honeill-media-duplicate-manager');
+        } elseif ($safe_mode) {
+            $check_label = __('Repoint this copy to the master', 'honeill-media-duplicate-manager');
+        } else {
+            $check_label = __('Delete this copy', 'honeill-media-duplicate-manager');
+        }
         echo '<label class="honeill-check"><input type="checkbox" name="merge_ids[]" value="' . esc_attr((string) $id) . '"' . disabled($is_master, true, false) . '> ';
-        echo esc_html(!empty($item['missing']) ? __('Remove this record (no files are deleted)', 'honeill-media-duplicate-manager') : __('Delete this copy', 'honeill-media-duplicate-manager')) . '</label>';
+        echo esc_html($check_label) . $which . '</label>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $which is escaped above.
 
         if (!empty($item['missing'])) {
             echo '<p class="honeill-card__warning">' . esc_html__('File missing on disk. This is a leftover database record: merging moves its references to the master and removes the record only, so no files are deleted.', 'honeill-media-duplicate-manager') . '</p>';
@@ -1425,7 +1486,9 @@ final class Honeill_Media_Duplicate_Manager
 
         $merge_ids = array_values(array_diff(array_filter(array_unique(array_map('absint', $merge_ids))), array($keep_id)));
 
-        if (!$keep_id || get_post_type($keep_id) !== 'attachment') {
+        $keep_file = $keep_id ? (string) get_attached_file($keep_id) : '';
+        if (!$keep_id || get_post_type($keep_id) !== 'attachment' || $keep_file === '' || !is_readable($keep_file)) {
+            // Never move references to an image whose file is gone: every page using it would break.
             $skip('nomaster', count($merge_ids));
             return $result;
         }
@@ -1437,8 +1500,9 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         $delete_mode = self::get_delete_mode();
-        $keep_file = (string) get_attached_file($keep_id);
         $merged = array();
+        $touched = array();
+        self::$journal = array();
 
         foreach ($in_group as $old_id) {
             if (get_post_type($old_id) !== 'attachment') {
@@ -1456,8 +1520,20 @@ final class Honeill_Media_Duplicate_Manager
                 continue;
             }
 
+            $touched[] = $old_id;
+            self::carry_details($old_id, $keep_id);
             $result['refs'] += self::replace_attachment_references($old_id, $keep_id);
             $result['refs'] += self::update_yoast_indexables($old_id, $keep_id);
+
+            // Something the merge couldn't rewrite may still show this copy (for example an ACF field while
+            // ACF is switched off, or another plugin's custom field). Keep it rather than break that page.
+            $left = $delete_mode === 'delete' ? self::still_used($old_id) : 0;
+            if ($left > 0) {
+                update_post_meta($old_id, self::USAGE_META, $left);
+                delete_transient('honeill_usage_' . $old_id);
+                $skip('stillused');
+                continue;
+            }
 
             if ($delete_mode === 'delete') {
                 // Two attachment records can point at the very same file (e.g. after an import), and an
@@ -1468,10 +1544,11 @@ final class Honeill_Media_Duplicate_Manager
                 if ($orphan || $same_file) {
                     self::detach_files($old_id);
                 } else {
+                    self::release_shared_files($old_id);
                     $files = self::attachment_files($old_id);
                 }
                 $before = self::bytes_of($files);
-                wp_delete_attachment($old_id, true);
+                self::remove_attachment($old_id);
                 $result['freed'] += $before - self::bytes_of($files);
             }
 
@@ -1479,6 +1556,8 @@ final class Honeill_Media_Duplicate_Manager
             $result['done']++;
             $merged[] = $old_id;
         }
+
+        self::save_undo($keep_id, $merged, $mode, $touched);
 
         // Kept image usage changed — drop its cached count.
         delete_transient('honeill_usage_' . $keep_id);
@@ -1497,6 +1576,218 @@ final class Honeill_Media_Duplicate_Manager
         self::add_space_freed($result['freed'], 'merge', $result['done']);
 
         return $result;
+    }
+
+    /**
+     * Keep the copy's alt text, caption and description when the master has none, so pages that showed
+     * the copy don't lose them.
+     */
+    private static function carry_details(int $old_id, int $keep_id): void
+    {
+        global $wpdb;
+
+        $old_alt = (string) get_post_meta($old_id, '_wp_attachment_image_alt', true);
+        if ($old_alt !== '' && (string) get_post_meta($keep_id, '_wp_attachment_image_alt', true) === '') {
+            if (is_array(self::$journal)) {
+                self::$journal[] = array('alt', $keep_id);
+            }
+            update_post_meta($keep_id, '_wp_attachment_image_alt', $old_alt);
+        }
+
+        $old = get_post($old_id);
+        $keep = get_post($keep_id);
+        if (!$old || !$keep) {
+            return;
+        }
+        $fields = array();
+        foreach (array('post_excerpt', 'post_content') as $field) {
+            if ((string) $keep->{$field} === '' && (string) $old->{$field} !== '') {
+                $fields[$field] = (string) $old->{$field};
+            }
+        }
+        if ($fields) {
+            if (is_array(self::$journal)) {
+                self::$journal[] = array('fields', $keep_id, array_keys($fields));
+            }
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- the attachment's own caption/description; cache cleared below.
+            $wpdb->update($wpdb->posts, $fields, array('ID' => $keep_id));
+            clean_post_cache($keep_id);
+        }
+    }
+
+    /** Save what the merge just changed, so it can be undone. A merge that deleted files for good can't be. */
+    private static function save_undo(int $keep_id, array $merged, string $mode, array $from = array()): void
+    {
+        $journal = self::$journal;
+        self::$journal = null;
+        if (!is_array($journal) || !$journal) {
+            return;
+        }
+
+        $records = get_option(self::OPT_UNDO, array());
+        $records = is_array($records) ? $records : array();
+
+        $deleted = array();
+        foreach ($journal as $entry) {
+            if ($entry[0] === 'deleted') {
+                $deleted[] = (int) $entry[1];
+            }
+        }
+        if ($deleted) {
+            // Images deleted for good can't come back, so no earlier merge that moved them can be undone either.
+            $records = array_values(array_filter($records, static function ($record) use ($deleted): bool {
+                $ids = array_merge(array((int) ($record['keep'] ?? 0)), array_map('intval', (array) ($record['from'] ?? array())), array_map('intval', (array) ($record['merged'] ?? array())));
+                return !array_intersect($ids, $deleted);
+            }));
+            update_option(self::OPT_UNDO, $records, false);
+            return;
+        }
+
+        $records[] = array('time' => time(), 'user' => get_current_user_id(), 'keep' => $keep_id, 'merged' => $merged, 'from' => array_values(array_map('intval', $from ?: $merged)), 'mode' => $mode, 'entries' => $journal);
+        $records = array_slice($records, -self::UNDO_SIZE);
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- measuring the stored size only.
+        while ($records && strlen(serialize($records)) > self::UNDO_MAX_BYTES) {
+            array_shift($records);
+        }
+        update_option(self::OPT_UNDO, $records, false);
+    }
+
+    /** @return array{time:int,keep:int,merged:int[]}|null The merge that "Undo" would reverse. */
+    private static function last_undo(): ?array
+    {
+        $records = get_option(self::OPT_UNDO, array());
+        return is_array($records) && $records ? end($records) : null;
+    }
+
+    /**
+     * Undo the newest merge: put back every reference it moved (unless that place has been edited since),
+     * restore the copies from the bin, and take back any alt text, caption or description it carried over.
+     */
+    public static function undo_merge(): void
+    {
+        self::verify_action('honeill_undo_merge');
+        global $wpdb;
+
+        $records = get_option(self::OPT_UNDO, array());
+        $record = is_array($records) && $records ? array_pop($records) : null;
+        update_option(self::OPT_UNDO, is_array($records) ? $records : array(), false);
+        if (!is_array($record) || empty($record['entries'])) {
+            self::flash('warning', __('There is no merge to undo.', 'honeill-media-duplicate-manager'));
+            wp_safe_redirect(self::admin_url('overview', array('honeill_notice' => 'message')));
+            exit;
+        }
+        // Every image involved must still exist (in the library or the bin), or putting references back would break pages.
+        foreach (array_merge(array((int) $record['keep']), array_map('intval', (array) ($record['from'] ?? array(0)))) as $id) {
+            if (get_post_type($id) !== 'attachment') {
+                self::flash('error', __('That merge can\'t be undone because one of its images has since been deleted. Nothing was changed.', 'honeill-media-duplicate-manager'));
+                wp_safe_redirect(self::admin_url('overview', array('honeill_notice' => 'message')));
+                exit;
+            }
+        }
+
+        $restored = 0;
+        $changed_since = 0;
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- tables and columns come from the plugin's own allowlist, re-checked below; values are prepared.
+        foreach (array_reverse($record['entries']) as $e) {
+            switch ($e[0]) {
+                case 'post':
+                    $now = $wpdb->get_var($wpdb->prepare("SELECT post_content FROM {$wpdb->posts} WHERE ID = %d", $e[1]));
+                    if ($now !== null && md5((string) $now) === $e[3]) {
+                        $wpdb->update($wpdb->posts, array('post_content' => $e[2]), array('ID' => $e[1]));
+                        clean_post_cache($e[1]);
+                        $restored++;
+                    } else {
+                        $changed_since++;
+                    }
+                    break;
+                case 'meta':
+                    list(, $table, $id_column, $value_column, $row_id, $owner_id, $key, $old, $new_hash) = $e;
+                    $owner_column = '';
+                    foreach (self::meta_tables() as $t) {
+                        if ($t[0] === $table && $t[1] === $id_column && $t[3] === $value_column) {
+                            $owner_column = $t[4];
+                        }
+                    }
+                    if (!self::is_allowed_meta_table($table, $id_column, $table === $wpdb->options ? 'option_name' : 'meta_key', $value_column, $owner_column)) {
+                        break;
+                    }
+                    $now = $wpdb->get_var($wpdb->prepare("SELECT {$value_column} FROM {$table} WHERE {$id_column} = %d", $row_id));
+                    if ($now !== null && md5((string) $now) === $new_hash) {
+                        $wpdb->update($table, array($value_column => $old), array($id_column => $row_id));
+                        self::invalidate_meta_cache($table, $owner_id, (string) $key);
+                        $restored++;
+                    } else {
+                        $changed_since++;
+                    }
+                    break;
+                case 'yoast':
+                    $table = $wpdb->prefix . 'yoast_indexable';
+                    $columns = array_intersect(array_keys((array) $e[2]), array('open_graph_image', 'open_graph_image_id', 'open_graph_image_meta', 'twitter_image', 'twitter_image_id'));
+                    if ($columns) {
+                        $wpdb->update($table, array_intersect_key((array) $e[2], array_flip($columns)), array('id' => (int) $e[1]));
+                        $restored++;
+                    }
+                    break;
+                case 'alt':
+                    delete_post_meta($e[1], '_wp_attachment_image_alt');
+                    break;
+                case 'fields':
+                    $wpdb->update($wpdb->posts, array_fill_keys(array_intersect((array) $e[2], array('post_excerpt', 'post_content')), ''), array('ID' => (int) $e[1]));
+                    clean_post_cache((int) $e[1]);
+                    break;
+                case 'trash':
+                    wp_untrash_post((int) $e[1]);
+                    break;
+            }
+        }
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        foreach (array_merge(array((int) $record['keep']), array_map('intval', (array) $record['merged'])) as $id) {
+            delete_transient('honeill_usage_' . $id);
+            delete_post_meta($id, self::USAGE_META);
+        }
+        Honeill_Media_Duplicate_Manager_Logger::info('merge_undone', 'Merge undone.', array('kept' => (int) $record['keep'], 'merged' => $record['merged'], 'restored' => $restored, 'changed_since' => $changed_since));
+
+        /* translators: %d: number of places put back. */
+        $text = sprintf(_n('Merge undone: %d place was put back.', 'Merge undone: %d places were put back.', $restored, 'honeill-media-duplicate-manager'), $restored);
+        if ($changed_since > 0) {
+            /* translators: %d: number of places left as they are. */
+            $text .= ' ' . sprintf(_n('%d place was edited after the merge, so it was left as it is.', '%d places were edited after the merge, so they were left as they are.', $changed_since, 'honeill-media-duplicate-manager'), $changed_since);
+        }
+        $text .= ' ' . __('Run the scans again to see the restored copies in their groups.', 'honeill-media-duplicate-manager');
+        self::flash($changed_since ? 'warning' : 'success', $text);
+        wp_safe_redirect(self::admin_url('overview', array('honeill_notice' => 'message')));
+        exit;
+    }
+
+    /** A one-off message shown on the next page load. */
+    private static function flash(string $type, string $text): void
+    {
+        set_transient('honeill_message_' . get_current_user_id(), array('type' => $type, 'text' => $text), MINUTE_IN_SECONDS * 5);
+    }
+
+    /** "Undo the last merge" button, shown while there is a merge that can be undone. */
+    private static function render_undo_panel(): void
+    {
+        $last = self::last_undo();
+        if (!$last) {
+            return;
+        }
+        $file = wp_basename((string) get_attached_file((int) $last['keep']));
+        echo '<div class="notice notice-info honeill-undo"><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><p>';
+        wp_nonce_field('honeill_undo_merge');
+        echo '<input type="hidden" name="action" value="honeill_undo_merge">';
+        $name = $file !== '' ? $file : '#' . (int) $last['keep'];
+        $copies = count((array) $last['merged']);
+        if ($copies > 0) {
+            /* translators: 1: number of copies, 2: file name of the image kept, 3: how long ago. */
+            echo esc_html(sprintf(_n('Last merge: %1$d copy into %2$s, %3$s ago.', 'Last merge: %1$d copies into %2$s, %3$s ago.', $copies, 'honeill-media-duplicate-manager'), $copies, $name, human_time_diff((int) $last['time']))) . ' ';
+        } else {
+            /* translators: 1: file name of the image kept, 2: how long ago. */
+            echo esc_html(sprintf(__('Last merge: references moved to %1$s, %2$s ago.', 'honeill-media-duplicate-manager'), $name, human_time_diff((int) $last['time']))) . ' ';
+        }
+        echo '<button type="submit" class="button">' . esc_html__('Undo the last merge', 'honeill-media-duplicate-manager') . '</button>';
+        echo '</p></form></div>';
     }
 
     /**
@@ -1555,6 +1846,13 @@ final class Honeill_Media_Duplicate_Manager
             }
 
             if (!empty($data)) {
+                if (is_array(self::$journal)) {
+                    $before = array();
+                    foreach (array_keys($data) as $column) {
+                        $before[$column] = $row->{$column};
+                    }
+                    self::$journal[] = array('yoast', (int) $row->id, $before, md5(wp_json_encode($data)));
+                }
                 $wpdb->update($table, $data, array('id' => (int) $row->id));
                 $count++;
             }
@@ -1744,6 +2042,9 @@ final class Honeill_Media_Duplicate_Manager
     {
         global $wpdb;
 
+        $was_counting = self::$counting;
+        self::$counting = $dry_run && $new_id === 0;
+
         // $ids_only: the old file stays on disk, so its URLs keep working and only IDs need moving.
         $url_map = $ids_only ? array() : self::build_url_map($old_id, $new_id);
         $path_seed = $ids_only ? '' : self::path_seed($old_id);
@@ -1759,8 +2060,65 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         self::$resized = null;
+        self::$counting = $was_counting;
 
         return $count;
+    }
+
+    /**
+     * Whether anything may still show $id: a cautious count of every place a merge would look, including
+     * ones it can't rewrite (an ACF field while ACF is switched off, a custom field from another plugin,
+     * a third-party block). Run after repointing and before anything is deleted.
+     */
+    private static function still_used(int $id): int
+    {
+        return self::replace_attachment_references($id, 0, true);
+    }
+
+    /**
+     * Before an attachment is deleted, drop any of its generated sizes, original or backup files that are
+     * another attachment's own file (common with imported thumbnails, or after regenerating), so WordPress
+     * deletes only files that belong to this attachment alone.
+     */
+    private static function release_shared_files(int $id): void
+    {
+        $relative = (string) get_post_meta($id, '_wp_attached_file', true);
+        if ($relative === '') {
+            return;
+        }
+        $dir = dirname($relative);
+        $prefix = ($dir === '.' || $dir === '') ? '' : $dir . '/';
+        $shared = static function (string $file) use ($prefix, $id): bool {
+            return $file !== '' && self::attachment_id_for_file($prefix . wp_basename($file), $id) > 0;
+        };
+
+        $meta = wp_get_attachment_metadata($id);
+        if (is_array($meta)) {
+            $changed = false;
+            foreach ((array) ($meta['sizes'] ?? array()) as $name => $size) {
+                if (is_array($size) && $shared((string) ($size['file'] ?? ''))) {
+                    unset($meta['sizes'][$name]);
+                    $changed = true;
+                }
+            }
+            if (!empty($meta['original_image']) && $shared((string) $meta['original_image'])) {
+                unset($meta['original_image']);
+                $changed = true;
+            }
+            if ($changed) {
+                wp_update_attachment_metadata($id, $meta);
+            }
+        }
+
+        $backups = get_post_meta($id, '_wp_attachment_backup_sizes', true);
+        if (is_array($backups)) {
+            $kept = array_filter($backups, static function ($backup) use ($shared): bool {
+                return !(is_array($backup) && $shared((string) ($backup['file'] ?? '')));
+            });
+            if (count($kept) !== count($backups)) {
+                update_post_meta($id, '_wp_attachment_backup_sizes', $kept);
+            }
+        }
     }
 
     /**
@@ -1916,18 +2274,24 @@ final class Honeill_Media_Duplicate_Manager
         $like_path_esc = $path_seed !== '' ? '%' . $wpdb->esc_like(str_replace('/', '\\/', $path_seed)) . '%' : '\0never\0';
         $like_class = '%' . $wpdb->esc_like('wp-image-' . $old_id) . '%';
         $like_block = '%' . $wpdb->esc_like(':' . $old_id) . '%';
+        $like_block_quoted = '%' . $wpdb->esc_like(':"' . $old_id . '"') . '%';
+        $like_block_list = '%' . $wpdb->esc_like('[' . $old_id) . '%';
+        $like_caption = '%' . $wpdb->esc_like('attachment_' . $old_id) . '%';
 
         // Revisions are history, not live content — leave them untouched.
         $rows = $wpdb->get_results(
             $wpdb->prepare(
                 "SELECT ID, post_content FROM {$wpdb->posts}
                 WHERE post_type <> 'revision'
-                    AND (post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR (post_content LIKE %s AND post_content LIKE %s))",
+                    AND (post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s OR (post_content LIKE %s AND (post_content LIKE %s OR post_content LIKE %s OR post_content LIKE %s)))",
                 $like_path,
                 $like_path_esc,
                 $like_class,
+                $like_caption,
                 '%' . $wpdb->esc_like('<!-- wp:') . '%',
-                $like_block
+                $like_block,
+                $like_block_quoted,
+                $like_block_list
             )
         );
 
@@ -1941,6 +2305,9 @@ final class Honeill_Media_Duplicate_Manager
 
             $count++;
             if (!$dry_run) {
+                if (is_array(self::$journal)) {
+                    self::$journal[] = array('post', (int) $row->ID, (string) $row->post_content, md5($content));
+                }
                 $wpdb->update($wpdb->posts, array('post_content' => $content), array('ID' => (int) $row->ID));
                 clean_post_cache((int) $row->ID);
             }
@@ -1995,8 +2362,9 @@ final class Honeill_Media_Duplicate_Manager
             $key = (string) $row->row_key;
             $owner_id = $row->owner_id !== null ? (int) $row->owner_id : null;
 
-            // Transients are disposable caches — rewriting them is pointless.
-            if ($table === $wpdb->options && (strpos($key, '_transient_') === 0 || strpos($key, '_site_transient_') === 0)) {
+            // Transients are disposable caches — rewriting them is pointless. The plugin's own records
+            // (the undo journal holds old page content) are history, not uses of the image.
+            if ($table === $wpdb->options && (strpos($key, '_transient_') === 0 || strpos($key, '_site_transient_') === 0 || in_array($key, array(self::OPT_UNDO, self::OPT_HISTORY), true))) {
                 continue;
             }
 
@@ -2015,6 +2383,9 @@ final class Honeill_Media_Duplicate_Manager
 
             $count++;
             if (!$dry_run) {
+                if (is_array(self::$journal)) {
+                    self::$journal[] = array('meta', $table, $id_column, $value_column, (int) $row->row_id, $owner_id, $key, $original, md5($stored));
+                }
                 $wpdb->update($table, array($value_column => $stored), array($id_column => (int) $row->row_id));
                 self::invalidate_meta_cache($table, $owner_id, $key);
             }
@@ -2028,7 +2399,8 @@ final class Honeill_Media_Duplicate_Manager
      * Whether a meta/option row stores attachment IDs (and how). Bare numbers are only ever
      * rewritten for these known keys — anywhere else "42" may be a price, a count or a user ID.
      *
-     * @return string 'none' | 'id' (single ID, or a list of IDs for ACF galleries) | 'csv' | 'theme_mods'
+     * @return string 'none' | 'id' (single ID, or a list of IDs for ACF galleries) | 'csv' | 'theme_mods' | 'widget'
+     *                | 'maybe' (possibly an image ID: counted, so the image is never deleted, but not rewritten)
      */
     private static function id_reference_mode(string $table, string $key, ?int $owner_id): string
     {
@@ -2056,12 +2428,23 @@ final class Honeill_Media_Duplicate_Manager
             if (strpos($key, 'theme_mods_') === 0) {
                 return 'theme_mods';
             }
+            if ($key === 'widget_media_image' || $key === 'widget_media_gallery') {
+                return 'widget';
+            }
             $reference = get_option('_' . $key, '');
         } else {
             return 'none';
         }
 
-        return self::is_acf_attachment_field($reference) ? 'id' : 'none';
+        if (self::is_acf_attachment_field($reference)) {
+            return 'id';
+        }
+        if (is_string($reference) && strpos($reference, 'field_') === 0) {
+            // An ACF field: with ACF running its type is known; without it, it may be an image.
+            return function_exists('acf_get_field') ? 'none' : 'maybe';
+        }
+
+        return preg_match(self::MAYBE_IMAGE_KEY, $key) ? 'maybe' : 'none';
     }
 
     /** True when $reference is the key of an ACF image, gallery or file field (ACF stores it in the "_{name}" row). */
@@ -2087,6 +2470,9 @@ final class Honeill_Media_Duplicate_Manager
 
     private static function replace_in_value($value, array $url_map, int $old_id, int $new_id, string $mode = 'none')
     {
+        if ($mode === 'maybe' && self::$counting) {
+            $mode = 'id';
+        }
         if ($mode === 'id') {
             if (self::is_id($value, $old_id)) {
                 return is_int($value) ? $new_id : (string) $new_id;
@@ -2116,6 +2502,19 @@ final class Honeill_Media_Duplicate_Manager
                 }
             }
             // URLs inside theme mods (header image, background) are handled below.
+        } elseif ($mode === 'widget' && is_array($value)) {
+            // Image and Gallery widgets: each instance holds an attachment_id or a list of ids.
+            foreach ($value as $n => $instance) {
+                if (!is_array($instance)) {
+                    continue;
+                }
+                if (isset($instance['attachment_id']) && self::is_id($instance['attachment_id'], $old_id)) {
+                    $value[$n]['attachment_id'] = is_int($instance['attachment_id']) ? $new_id : (string) $new_id;
+                }
+                if (isset($instance['ids']) && is_array($instance['ids']) && self::is_id_list($instance['ids'])) {
+                    $value[$n]['ids'] = self::replace_in_value($instance['ids'], array(), $old_id, $new_id, 'id');
+                }
+            }
         }
 
         return self::replace_urls_in_value($value, $url_map, $old_id, $new_id);
@@ -2142,10 +2541,29 @@ final class Honeill_Media_Duplicate_Manager
         }
 
         if (is_string($value)) {
+            if (is_serialized($value)) {
+                return self::replace_in_serialized_string($value, $url_map, $old_id, $new_id);
+            }
             return self::replace_in_string($value, $url_map, $old_id, $new_id);
         }
 
         return $value;
+    }
+
+    /**
+     * A string that is itself serialised (some sliders and builders serialise twice): rewrite inside it and
+     * serialise it again, so string lengths stay right. Left alone if it can't be read back.
+     */
+    private static function replace_in_serialized_string(string $value, array $url_map, int $old_id, int $new_id): string
+    {
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize, WordPress.PHP.NoSilencedErrors.Discouraged -- reading a value WordPress already stored (classes are never instantiated); a damaged value is skipped quietly.
+        $inner = @unserialize(trim($value), array('allowed_classes' => false));
+        if ($inner === false && trim($value) !== 'b:0;') {
+            return $value;
+        }
+        $updated = self::replace_urls_in_value($inner, $url_map, $old_id, $new_id);
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_serialize -- written back in the same form it was stored in.
+        return serialize($updated) === serialize($inner) ? $value : serialize($updated);
     }
 
     private static function is_id($value, int $id): bool
@@ -2166,15 +2584,33 @@ final class Honeill_Media_Duplicate_Manager
     private static function replace_in_string(string $value, array $url_map, int $old_id, int $new_id): string
     {
         if (!empty($url_map)) {
+            $plain = array();
+            $site_relative = array();
+            foreach ($url_map as $from => $to) {
+                if ($from[0] === "\x01") {
+                    $site_relative[substr($from, 1)] = $to;
+                } else {
+                    $plain[$from] = $to;
+                }
+            }
             // strtr replaces longest keys first and never re-touches its own output,
             // so sized URLs (-WxH) are handled before the base URL.
-            $value = strtr($value, $url_map);
+            $value = strtr($value, $plain);
+            // "/wp-content/uploads/..." links only count when they aren't part of a link to another site.
+            foreach ($site_relative as $from => $to) {
+                if (strpos($value, $from) !== false) {
+                    $value = (string) preg_replace('#(?<![A-Za-z0-9.\-_~%:\]])' . preg_quote($from, '#') . '#', addcslashes($to, '\\$'), $value);
+                }
+            }
         }
 
         $value = self::replace_resized_urls($value);
 
         // Exact class only: "wp-image-12" must never match inside "wp-image-123".
         $value = (string) preg_replace('/\bwp-image-' . $old_id . '(?!\d)/', 'wp-image-' . $new_id, $value);
+
+        // [caption id="attachment_12"] keeps its link to the image.
+        $value = (string) preg_replace('/(\[caption\b[^\]]*\bid=(["\']))attachment_' . $old_id . '(?!\d)/i', '${1}attachment_' . $new_id, $value);
 
         // [gallery ids="..."] only — other shortcodes' "ids" (e.g. WooCommerce products) are not images.
         $value = (string) preg_replace_callback('/\[gallery\b[^\]]*\]/i', static function (array $m) use ($old_id, $new_id): string {
@@ -2194,7 +2630,64 @@ final class Honeill_Media_Duplicate_Manager
             return str_replace($m[2], $json, $m[0]);
         }, $value);
 
+        // Other blocks: ACF blocks keep image fields as bare IDs in their "data"; anything else is only counted.
+        $value = (string) preg_replace_callback('/<!--\s+wp:([a-z0-9-]+\/)?([a-z0-9-]+)\s+(\{.*?\})\s+(\/)?-->/s', static function (array $m) use ($old_id, $new_id): string {
+            if ($m[1] === '' || $m[1] === 'core/') {
+                if (in_array($m[2], array('image', 'cover', 'media-text', 'gallery'), true)) {
+                    return $m[0];
+                }
+            }
+            $json = $m[1] === 'acf/' ? self::replace_in_acf_block_json($m[3], $old_id, $new_id) : $m[3];
+            if ($json === $m[3] && self::$counting && self::block_json_mentions_id($m[3], $old_id)) {
+                $json .= "\0"; // counted as a reference; never written
+            }
+            return $json === $m[3] ? $m[0] : str_replace($m[3], $json, $m[0]);
+        }, $value);
+
         return $value;
+    }
+
+    /**
+     * ACF blocks store each field as "name": value next to "_name": "field_key". Image, gallery and file
+     * fields hold bare attachment IDs; the field key says which fields those are. Without ACF running, a
+     * field that holds the ID is still counted, but nothing is rewritten.
+     */
+    private static function replace_in_acf_block_json(string $json, int $old_id, int $new_id): string
+    {
+        if (!preg_match_all('/"_([^"\\\\]+)":"(field_[A-Za-z0-9_]+)"/', $json, $refs, PREG_SET_ORDER)) {
+            return $json;
+        }
+
+        foreach ($refs as $ref) {
+            $certain = self::is_acf_attachment_field($ref[2]);
+            if (!$certain && !(self::$counting && !function_exists('acf_get_field'))) {
+                continue;
+            }
+            $json = (string) preg_replace_callback('/("' . preg_quote($ref[1], '/') . '":)(\d+|"\d+"|\[[\d,\s"]*\])/', static function (array $v) use ($old_id, $new_id): string {
+                $raw = $v[2];
+                if ($raw[0] === '[') {
+                    $items = array_map('trim', explode(',', trim($raw, '[]')));
+                    $out = array();
+                    foreach ($items as $item) {
+                        $plain = trim($item, '"');
+                        $item = $plain === (string) $old_id ? str_replace($plain, (string) $new_id, $item) : $item;
+                        if ($item !== '' && !in_array($item, $out, true)) {
+                            $out[] = $item;
+                        }
+                    }
+                    return $v[1] . '[' . implode(',', $out) . ']';
+                }
+                return trim($raw, '"') === (string) $old_id ? $v[1] . str_replace((string) $old_id, (string) $new_id, $raw) : $v[0];
+            }, $json);
+        }
+
+        return $json;
+    }
+
+    /** Whether a block's attributes may hold $id as an image (keys like id, mediaId, imageId, ids, image). */
+    private static function block_json_mentions_id(string $json, int $id): bool
+    {
+        return (bool) preg_match('/"[A-Za-z0-9_]*(?:[Ii]ds?|[Ii]mage|[Mm]edia|[Pp]hoto|[Ll]ogo|[Ii]con|[Pp]oster|[Bb]ackground)[A-Za-z0-9_]*":\s*(?:"?' . $id . '"?(?![\d"])|\[[^\]]*?(?<![\d"])"?' . $id . '"?(?![\d"])[^\]]*\])/', $json);
     }
 
     private static function replace_csv_id_string(string $value, int $old_id, int $new_id): string
@@ -2291,7 +2784,8 @@ final class Honeill_Media_Duplicate_Manager
                 if ($old_variant === '' || $new_variant === '' || $old_variant === $new_variant) {
                     continue;
                 }
-                $map[$old_variant] = $new_variant;
+                // Site-relative paths are marked so they're only replaced where they aren't part of another site's URL.
+                $map[($variant === 'root_relative' ? "\x01" : '') . $old_variant] = $new_variant;
             }
         }
 
@@ -3124,8 +3618,16 @@ final class Honeill_Media_Duplicate_Manager
             $refs += self::replace_attachment_references($id, $parent_id, false, false, !$can_delete_file);
             $refs += self::update_yoast_indexables($id, $parent_id);
 
+            // Anything that couldn't be moved to the original keeps this record.
+            if (self::still_used($id) > 0) {
+                delete_transient('honeill_usage_' . $id);
+                $kept_used++;
+                continue;
+            }
+
             if ($can_delete_file) {
                 $size = (int) filesize($file);
+                self::release_shared_files($id);
                 wp_delete_attachment($id, true);
                 if (!file_exists($file)) {
                     $freed += $size;
@@ -3152,7 +3654,7 @@ final class Honeill_Media_Duplicate_Manager
         }
         if ($kept_used > 0) {
             /* translators: %d: number of records kept. */
-            $parts[] = sprintf(_n('%d record was kept because it is in use and its original isn\'t in the media library.', '%d records were kept because they are in use and their original isn\'t in the media library.', $kept_used, 'honeill-media-duplicate-manager'), $kept_used);
+            $parts[] = sprintf(_n('%d record was kept because something still uses it that couldn\'t be moved to the original.', '%d records were kept because something still uses them that couldn\'t be moved to the original.', $kept_used, 'honeill-media-duplicate-manager'), $kept_used);
         }
 
         self::add_space_freed($freed, 'thumbnails', $removed);
@@ -3683,7 +4185,7 @@ final class Honeill_Media_Duplicate_Manager
     public static function site_health_tests(array $tests): array
     {
         $tests['direct']['honeill_media_duplicate_manager'] = array(
-            'label' => __('Media Duplicate Manager', 'honeill-media-duplicate-manager'),
+            'label' => __('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
             'test' => array(__CLASS__, 'site_health'),
         );
         return $tests;
@@ -3693,7 +4195,7 @@ final class Honeill_Media_Duplicate_Manager
     public static function site_health(): array
     {
         $result = array(
-            'label' => __('Media Duplicate Manager can scan your media library', 'honeill-media-duplicate-manager'),
+            'label' => __('Honeill Media Duplicate Manager can scan your media library', 'honeill-media-duplicate-manager'),
             'status' => 'good',
             'badge' => array('label' => __('Media', 'honeill-media-duplicate-manager'), 'color' => 'blue'),
             /* translators: %s: Imagick or GD. */
@@ -3704,7 +4206,7 @@ final class Honeill_Media_Duplicate_Manager
         $errors = Honeill_Media_Duplicate_Manager_Logger::count_since(Honeill_Media_Duplicate_Manager_Logger::ERROR, time() - DAY_IN_SECONDS);
         if (self::image_library() === 'none') {
             $result['status'] = 'recommended';
-            $result['label'] = __('Media Duplicate Manager can\'t find similar images on this server', 'honeill-media-duplicate-manager');
+            $result['label'] = __('Honeill Media Duplicate Manager can\'t find similar images on this server', 'honeill-media-duplicate-manager');
             $result['description'] = '<p>' . esc_html__('Neither the GD nor the Imagick PHP extension is available, so similar-image scans skip every image. Exact-duplicate scans still work. Ask your host to enable GD or Imagick.', 'honeill-media-duplicate-manager') . '</p>';
         } elseif ($errors > 0) {
             $result['status'] = 'recommended';
@@ -3895,7 +4397,7 @@ final class Honeill_Media_Duplicate_Manager
             if (get_post_type($id) !== 'attachment' || (string) get_post_meta($id, self::USAGE_META, true) !== '0') {
                 continue;
             }
-            $usage = self::replace_attachment_references($id, 0, true);
+            $usage = self::still_used($id);
             if ($usage > 0) {
                 update_post_meta($id, self::USAGE_META, $usage);
                 $result['kept']++;
@@ -3908,10 +4410,11 @@ final class Honeill_Media_Duplicate_Manager
             if ($relative !== '' && self::attachment_id_for_file($relative, $id)) {
                 self::detach_files($id);
             } else {
+                self::release_shared_files($id);
                 $files = self::attachment_files($id);
             }
             $before = self::bytes_of($files);
-            if (wp_delete_attachment($id, true)) {
+            if (self::remove_attachment($id)) {
                 $result['freed'] += $before - self::bytes_of($files);
                 $result['deleted'][] = $id;
             } else {
@@ -4407,7 +4910,69 @@ final class Honeill_Media_Duplicate_Manager
 
     private static function get_delete_mode(): string
     {
-        return get_option(self::OPT_DELETE_MODE, 'delete') === 'repoint' ? 'repoint' : 'delete';
+        // Safe mode unless the site has chosen deletion (sites that used the plugin before 0.12 keep deleting).
+        return get_option(self::OPT_DELETE_MODE, 'repoint') === 'delete' ? 'delete' : 'repoint';
+    }
+
+    /** Whether deleted copies go to the bin (the site has turned on MEDIA_TRASH) rather than being deleted for good. */
+    private static function uses_trash(): bool
+    {
+        return defined('MEDIA_TRASH') && MEDIA_TRASH;
+    }
+
+    /**
+     * New installs start in safe mode. A site that already used the plugin and never chose a mode keeps
+     * the old default (delete), so nothing changes for it.
+     */
+    public static function maybe_upgrade(): void
+    {
+        $stored = (string) get_option(self::OPT_VERSION, '');
+        if ($stored === self::VERSION) {
+            return;
+        }
+        if (get_option(self::OPT_DELETE_MODE, null) === null) {
+            update_option(self::OPT_DELETE_MODE, self::has_been_used() ? 'delete' : 'repoint');
+        }
+        update_option(self::OPT_VERSION, self::VERSION);
+    }
+
+    private static function has_been_used(): bool
+    {
+        global $wpdb;
+
+        if (get_option(self::OPT_HISTORY, null) !== null || get_option(self::OPT_FREED, null) !== null) {
+            return true;
+        }
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one indexed lookup, once per upgrade.
+        return (bool) $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->postmeta} WHERE meta_key IN (%s, %s, %s) LIMIT 1", self::SHA_META, self::VISUAL_META, self::USAGE_META));
+    }
+
+    /** A binned image leaves the duplicate and unused lists until it is restored and scanned again. */
+    public static function forget_trashed($post_id): void
+    {
+        if (get_post_type((int) $post_id) !== 'attachment') {
+            return;
+        }
+        foreach (array(self::SHA_META, self::FSIZE_META, self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META, self::USAGE_META, self::BYTES_META, self::VARIANT_META) as $key) {
+            delete_post_meta((int) $post_id, $key);
+        }
+        delete_transient('honeill_usage_' . (int) $post_id);
+    }
+
+    /** Delete an attachment (to the bin when the site uses one). */
+    private static function remove_attachment(int $id): bool
+    {
+        if (self::uses_trash()) {
+            $ok = (bool) wp_trash_post($id);
+            if ($ok && is_array(self::$journal)) {
+                self::$journal[] = array('trash', $id);
+            }
+            return $ok;
+        }
+        if (is_array(self::$journal)) {
+            self::$journal[] = array('deleted', $id);
+        }
+        return (bool) wp_delete_attachment($id, true);
     }
 
     /** @return array<string,int> */

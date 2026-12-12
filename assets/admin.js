@@ -9,7 +9,24 @@
 	}
 
 	function format(str, a, b) {
-		return t(str).replace('%1$d', a).replace('%2$d', b).replace('%d', a);
+		return t(str).replace('%1$d', a).replace('%2$d', b).replace('%d', a).replace('%%', '%');
+	}
+
+	// Disabling the focused button would drop keyboard focus to the page; move it to the nearest status message.
+	function disable(button) {
+		var hadFocus = document.activeElement === button;
+		button.disabled = true;
+		if (!hadFocus) {
+			return;
+		}
+		var area = button.closest('.honeill-group, .honeill-bulk, form, .honeill-panel') || document;
+		var target = area.querySelector('[role="status"]') || document.querySelector('.honeill-wrap h1');
+		if (target) {
+			if (!target.hasAttribute('tabindex')) {
+				target.setAttribute('tabindex', '-1');
+			}
+			target.focus();
+		}
 	}
 
 	/* ------------------------------------------------------------------
@@ -23,7 +40,12 @@
 		}
 		var box = document.createElement('div');
 		box.className = 'notice is-dismissible notice-' + (type || 'success');
-		box.setAttribute('role', type === 'error' ? 'alert' : 'status');
+		// Announced through WordPress's own live regions: a new element that already holds its text often isn't read out.
+		if (window.wp && window.wp.a11y && window.wp.a11y.speak) {
+			window.wp.a11y.speak(message, type === 'error' ? 'assertive' : 'polite');
+		} else {
+			box.setAttribute('role', type === 'error' ? 'alert' : 'status');
+		}
 		var p = document.createElement('p');
 		p.textContent = message;
 		box.appendChild(p);
@@ -144,7 +166,7 @@
 			}
 			if (isMaster) {
 				del.checked = false;
-				del.disabled = true;
+				disable(del);
 			} else {
 				del.disabled = false;
 			}
@@ -243,7 +265,7 @@
 			e.preventDefault();
 			var button = form.querySelector('[type="submit"]');
 			if (button) {
-				button.disabled = true;
+				disable(button);
 			}
 			mergeForm(form)
 				.then(function (result) {
@@ -354,7 +376,7 @@
 				if (noSelection(groups) || !window.confirm(format(L.deleteMode === 'repoint' ? L.confirmBulkRepoint : L.confirmBulkMerge, groups.length))) {
 					return;
 				}
-				merge.disabled = true;
+				disable(merge);
 				runInSequence(groups, function (section) {
 					var form = section.querySelector('.honeill-merge-form');
 					useSuggested(form);
@@ -373,7 +395,7 @@
 			if (noSelection(groups) || !window.confirm(format(L.confirmBulkDismiss, groups.length))) {
 				return;
 			}
-			dismiss.disabled = true;
+			disable(dismiss);
 			runInSequence(groups, function (section) {
 				return dismissForm(section.querySelector('.honeill-dismiss-form'));
 			}, status, L.keepingGroup).then(function (totals) {
@@ -389,7 +411,7 @@
 				if (!window.confirm(t(L.deleteMode === 'repoint' ? L.confirmMergeAllRepoint : L.confirmMergeAll))) {
 					return;
 				}
-				mergeAll.disabled = true;
+				disable(mergeAll);
 				var handled = [];
 				var merged = 0;
 				var incomplete = 0;
@@ -446,7 +468,7 @@
 			e.preventDefault();
 			var button = form.querySelector('[type="submit"]');
 			if (button) {
-				button.disabled = true;
+				disable(button);
 			}
 			post(form.getAttribute('data-ajax-action'), new window.FormData(form))
 				.then(function (result) {
@@ -487,7 +509,7 @@
 					return;
 				}
 				bar.querySelectorAll('button').forEach(function (b) {
-					b.disabled = true;
+					disable(b);
 				});
 				var handled = [];
 
@@ -543,7 +565,7 @@
 			var n = form.querySelectorAll('input[name="ids[]"]:checked').length;
 			if (n < 1) {
 				e.preventDefault();
-				window.alert(t(L.selectGroups));
+				window.alert(t(L.selectUnused));
 				return;
 			}
 			if (!window.confirm(format(L.confirmUnused, n))) {
@@ -555,7 +577,7 @@
 			}
 			e.preventDefault();
 			var button = form.querySelector('[type="submit"]');
-			button.disabled = true;
+			disable(button);
 			post('honeill_delete_unused', new window.FormData(form))
 				.then(function (result) {
 					(result.deleted || []).forEach(function (id) {
@@ -712,11 +734,11 @@
 		stop.textContent = t(L.scanStop);
 		stop.addEventListener('click', function () {
 			stopped = true;
-			stop.disabled = true;
+			disable(stop);
 		});
 		all.insertAdjacentElement('afterend', stop);
 		buttons.forEach(function (b) {
-			b.disabled = true;
+			disable(b);
 		});
 		form.setAttribute('aria-busy', 'true');
 		if (status) {
