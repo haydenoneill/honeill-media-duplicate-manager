@@ -25,6 +25,16 @@ function wp_get_attachment_url($id) { return $GLOBALS['stub']['urls'][$id] ?? fa
 function wp_get_attachment_metadata($id) { return $GLOBALS['stub']['metadata'][$id] ?? array(); }
 function get_attached_file($id) { return $GLOBALS['stub']['files'][$id] ?? false; }
 function get_post_meta($id, $key = '', $single = false) { return $GLOBALS['stub']['meta'][$id][$key] ?? ''; }
+function update_post_meta($id, $key, $value) { $GLOBALS['stub']['meta'][$id][$key] = $value; return true; }
+function wp_update_attachment_metadata($id, $meta) { $GLOBALS['stub']['metadata'][$id] = $meta; return true; }
+function is_serialized($data)
+{
+    if (!is_string($data)) {
+        return false;
+    }
+    $data = trim($data);
+    return $data === 'N;' || (bool) preg_match('/^([adObis]):/', $data) && @unserialize($data) !== false || $data === 'b:0;';
+}
 function wp_normalize_path($p) { return str_replace('\\', '/', (string) $p); }
 function wp_check_filetype($file)
 {
@@ -358,6 +368,113 @@ check('delete mode is one of the fixed values', in_array($m['delete_mode'], arra
 array_map('unlink', glob($dir . '/*'));
 rmdir($dir);
 unlink($uploads . '/2021/02/master-1440x945.jpg');
+
+// --- Data safety (12 Dec 2026 audit). ------------------------------------------------------------------
+$prop->setValue(null, null);
+$counting = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'counting');
+$counting->setAccessible(true);
+$acf_block = '<!-- wp:acf/hero {"name":"acf/hero","data":{"image":12,"_image":"field_img","count":12,"_count":"field_num","gallery":["12","13"],"_gallery":"field_gal","rows_0_photo":"12","_rows_0_photo":"field_img"},"mode":"edit"} /-->';
+
+// Without ACF running, an ACF block's image field still counts as a use, but nothing is rewritten.
+$counting->setValue(null, true);
+check('ACF block image counts as a use while ACF is off', call('replace_in_string', $acf_block, array(), 12, 0) !== $acf_block, true);
+$counting->setValue(null, false);
+check('ACF block is never rewritten while ACF is off', call('replace_in_string', $acf_block, array(), 12, 99), $acf_block);
+$GLOBALS['stub']['options']['_options_badge'] = 'field_img';
+check('an ACF field is "maybe" while ACF is off', call('id_reference_mode', 'wp_options', 'options_badge', null), 'maybe');
+check('a plain option is not an image', call('id_reference_mode', 'wp_options', 'blogname', null), 'none');
+
+// With ACF: image, gallery and repeater fields move; a number field holding the same value doesn't.
+// Declared at run time: a top-level function would exist from the start and hide the "ACF off" checks above.
+eval('function acf_get_field($key) { $types = array("field_img" => "image", "field_gal" => "gallery", "field_num" => "number"); return isset($types[$key]) ? array("type" => $types[$key]) : false; }');
+check('ACF block: image, gallery and repeater image fields are repointed, numbers are not', call('replace_in_string', $acf_block, array(), 12, 99), '<!-- wp:acf/hero {"name":"acf/hero","data":{"image":99,"_image":"field_img","count":12,"_count":"field_num","gallery":["99","13"],"_gallery":"field_gal","rows_0_photo":"99","_rows_0_photo":"field_img"},"mode":"edit"} /-->');
+check('ACF gallery holding both copies keeps the master once', call('replace_in_string', '<!-- wp:acf/g {"data":{"g":[12,99],"_g":"field_gal"}} /-->', array(), 12, 99), '<!-- wp:acf/g {"data":{"g":[99],"_g":"field_gal"}} /-->');
+
+// Third-party blocks: counted when an image-like attribute holds the ID, never rewritten.
+$counting->setValue(null, true);
+check('a third-party block\'s imageId counts as a use', call('replace_in_string', '<!-- wp:kadence/image {"imageId":12} /-->', array(), 12, 0) !== '<!-- wp:kadence/image {"imageId":12} /-->', true);
+check('a third-party block\'s unrelated number does not', call('replace_in_string', '<!-- wp:kadence/rowlayout {"columns":12,"uniqueID":"_12a"} /-->', array(), 12, 0), '<!-- wp:kadence/rowlayout {"columns":12,"uniqueID":"_12a"} /-->');
+check('an ID inside a longer number does not count', call('replace_in_string', '<!-- wp:x/gallery {"ids":[120,312]} /-->', array(), 12, 0), '<!-- wp:x/gallery {"ids":[120,312]} /-->');
+$counting->setValue(null, false);
+check('a third-party block is never rewritten', call('replace_in_string', '<!-- wp:kadence/image {"imageId":12} /-->', array(), 12, 99), '<!-- wp:kadence/image {"imageId":12} /-->');
+
+// Custom fields from other plugins: an image-like key holding the ID counts, but isn't rewritten.
+check('a custom image field may be an ID', call('id_reference_mode', 'wp_postmeta', 'hero_image', 1), 'maybe');
+check('a price never is', call('id_reference_mode', 'wp_postmeta', 'price', 1), 'none');
+$counting->setValue(null, true);
+check('"maybe" counts while counting', call('replace_in_value', '12', array(), 12, 0, 'maybe'), '0');
+$counting->setValue(null, false);
+check('"maybe" is left alone when merging', call('replace_in_value', '12', array(), 12, 99, 'maybe'), '12');
+
+// Image and Gallery widgets.
+check('widgets are image references', call('id_reference_mode', 'wp_options', 'widget_media_gallery', null), 'widget');
+check('Gallery and Image widgets are repointed', call('replace_in_value', array(2 => array('ids' => array(12, 13)), 3 => array('attachment_id' => 12, 'url' => 'x'), '_multiwidget' => 1), array(), 12, 99, 'widget'), array(2 => array('ids' => array(99, 13)), 3 => array('attachment_id' => 99, 'url' => 'x'), '_multiwidget' => 1));
+
+// [caption id="attachment_12"].
+check('caption shortcodes follow the image', call('replace_in_string', '[caption id="attachment_12" align="alignnone"]x[/caption][caption id="attachment_123"]y[/caption]', array(), 12, 99), '[caption id="attachment_99" align="alignnone"]x[/caption][caption id="attachment_123"]y[/caption]');
+
+// Double-serialised values stay readable.
+$map = array('https://example.test/wp-content/uploads/a/photo-1.jpg' => 'https://example.test/wp-content/uploads/b/photo.jpg');
+$double = serialize(serialize(array('img' => 'https://example.test/wp-content/uploads/a/photo-1.jpg')));
+$out = call('replace_urls_in_value', unserialize($double), $map, 12, 99);
+check('a double-serialised URL is rewritten', unserialize($out), array('img' => 'https://example.test/wp-content/uploads/b/photo.jpg'));
+check('an unreadable serialised string is left alone', call('replace_urls_in_value', 'a:1:{s:3:"bad', $map, 12, 99), 'a:1:{s:3:"bad');
+
+// Site-relative paths change only on this site, never inside another site's link.
+$GLOBALS['stub']['urls'] = array(12 => 'https://example.test/wp-content/uploads/a/photo-1.jpg', 99 => 'https://example.test/wp-content/uploads/b/photo.jpg');
+$GLOBALS['stub']['metadata'] = array();
+$url_map = call('build_url_map', 12, 99);
+check('a site-relative link is repointed', call('replace_in_string', '<img src="/wp-content/uploads/a/photo-1.jpg">', $url_map, 12, 99), '<img src="/wp-content/uploads/b/photo.jpg">');
+check('another site\'s link is untouched', call('replace_in_string', '<a href="https://staging.example.com/wp-content/uploads/a/photo-1.jpg">', $url_map, 12, 99), '<a href="https://staging.example.com/wp-content/uploads/a/photo-1.jpg">');
+
+// Deleting an attachment never takes another attachment's file with it.
+$GLOBALS['stub']['meta'][40] = array('_wp_attached_file' => '2020/01/photo.jpg', '_wp_attachment_backup_sizes' => array('full-orig' => array('file' => 'photo-150x150.jpg'), 'x' => array('file' => 'photo-e1.jpg')));
+$GLOBALS['stub']['metadata'][40] = array('file' => '2020/01/photo.jpg', 'sizes' => array('medium' => array('file' => 'photo-300x200.jpg'), 'thumbnail' => array('file' => 'photo-150x150.jpg')), 'original_image' => 'photo-orig.jpg');
+$GLOBALS['stub']['attached_files'] = array('2020/01/photo-300x200.jpg', '2020/01/photo-150x150.jpg');
+call('release_shared_files', 40);
+check('sizes that are other attachments\' files are released', array_keys($GLOBALS['stub']['metadata'][40]['sizes']), array());
+check('the original stays when it isn\'t shared', $GLOBALS['stub']['metadata'][40]['original_image'], 'photo-orig.jpg');
+check('shared backup files are released too', array_keys($GLOBALS['stub']['meta'][40]['_wp_attachment_backup_sizes']), array('x'));
+
+// Skip reasons survive the redirect.
+check('"still used" survives the redirect', call('decode_skipped', call('encode_skipped', array('stillused' => 2))), array('stillused' => 2));
+
+// --- Safe mode for new installs; existing sites keep deleting. -----------------------------------------
+define('MINUTE_IN_SECONDS', 60);
+$GLOBALS['stub']['options'] = array();
+check('with no choice saved, the mode is safe mode', call('get_delete_mode'), 'repoint');
+Honeill_Media_Duplicate_Manager::maybe_upgrade();
+check('a new install starts in safe mode', get_option('honeill_delete_mode'), 'repoint');
+$GLOBALS['stub']['options'] = array('honeill_cleanup_history' => array());
+Honeill_Media_Duplicate_Manager::maybe_upgrade();
+check('a site that already used the plugin keeps deleting', get_option('honeill_delete_mode'), 'delete');
+$GLOBALS['stub']['options'] = array('honeill_cleanup_history' => array(), 'honeill_delete_mode' => 'repoint');
+Honeill_Media_Duplicate_Manager::maybe_upgrade();
+check('a saved choice is never changed', get_option('honeill_delete_mode'), 'repoint');
+Honeill_Media_Duplicate_Manager::maybe_upgrade();
+check('the upgrade runs once per version', get_option('honeill_mdm_version'), Honeill_Media_Duplicate_Manager::VERSION);
+
+// --- Undo journal. ----------------------------------------------------------------------------------
+$journal = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'journal');
+$journal->setAccessible(true);
+$journal->setValue(null, array(array('post', 3, 'old', md5('new')), array('trash', 12)));
+call('save_undo', 9, array(12), 'exact');
+check('a merge that kept or binned its copies can be undone', array(count(get_option('honeill_mdm_undo')), get_option('honeill_mdm_undo')[0]['keep']), array(1, 9));
+check('recording stops after the merge', $journal->getValue(), null);
+$journal->setValue(null, array(array('post', 3, 'old', md5('new')), array('deleted', 13)));
+call('save_undo', 9, array(13), 'exact');
+check('a merge that deleted files for good is not offered for undo', count(get_option('honeill_mdm_undo')), 1);
+$journal->setValue(null, array(array('meta', 'wp_postmeta', 'meta_id', 'meta_value', 1, 1, 'k', 'o', 'n')));
+call('save_undo', 9, array(), 'exact', array(14));
+$journal->setValue(null, array(array('deleted', 14)));
+call('save_undo', 9, array(14), 'exact', array(14));
+check('deleting a copy for good drops earlier merges that moved it', count(get_option('honeill_mdm_undo')), 1);
+check('a partial merge is described as nothing deleted', strpos(call('merge_result_message', 'delete', 0, 2, array('stillused' => 1))['text'], 'Nothing was deleted.') === 0, true);
+for ($i = 0; $i < 15; $i++) {
+    $journal->setValue(null, array(array('post', $i, 'old', 'x')));
+    call('save_undo', 100 + $i, array(200 + $i), 'exact');
+}
+check('only the last 10 merges are kept', array(count(get_option('honeill_mdm_undo')), call('last_undo')['keep']), array(10, 114));
 
 echo $failures ? "\n{$failures} check(s) failed.\n" : "\nAll checks passed.\n";
 exit($failures ? 1 : 0);

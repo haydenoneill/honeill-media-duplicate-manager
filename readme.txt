@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.11.1
+Stable tag: 0.12.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -41,18 +41,18 @@ Before deleting, the plugin repoints common references, including every generate
 
 * **Service:** Honeill plugin usage statistics (`https://plugin-telemetry.haydenoneill.co.uk/api/v1/report` and `/api/v1/forget`), run by the plugin's author.
 * **Only if you opt in.** Honeill Media Duplicate Manager sends nothing until an administrator clicks "Allow" on the one-time notice (or turns it on in the plugin settings). It is off by default and can be turned off at any time.
-* **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased.
-* **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server software, the active theme's name and the PHP memory limit. No personal data or content is sent.
-* **Feature counts, only with a separate yes:** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree.
+* **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased, and keeps asking for up to a day if the request fails; anything not erased that way is deleted automatically after 12 months without a report.
+* **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server type (for example Apache or nginx, without its version), the active theme's name and the PHP memory limit. Your site address can identify you or your business, so it is treated as personal data; no content, passwords or anything about your visitors is sent.
+* **Feature counts, only with a separate yes (asked as its own question after you allow usage statistics):** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree.
 * **Privacy and terms:** https://plugin-telemetry.haydenoneill.co.uk/privacy
 
 == Installation ==
 
 1. Upload the `honeill-media-duplicate-manager` folder to `/wp-content/plugins/`, or install the ZIP via Plugins > Add New > Upload Plugin.
 2. Activate the plugin through the Plugins menu in WordPress.
-3. Go to **Media > Duplicate Manager**.
+3. Go to **Media > Honeill Media Duplicate Manager**.
 4. Measure disk usage on the Overview page.
-5. Run the Exact Duplicate scan to completion, review a group, choose a master, tick the copies to delete, and merge (or merge every group using the suggested masters).
+5. Run the Exact Duplicate scan to completion, review a group, choose a master, tick the copies to merge, and merge (or merge every group using the suggested masters). New installs start in Safe mode, which keeps the copies' files; choose deletion in Settings when you're happy.
 6. Run the Similar Image scan and review matches manually.
 7. Check the Imported Thumbnails and Unused Media tabs.
 
@@ -60,11 +60,19 @@ Before deleting, the plugin repoints common references, including every generate
 
 = Will deleting a duplicate break images on my pages? =
 
-It shouldn't. Before deleting a copy, the plugin points everything it can find that used it (images in posts and blocks, featured images, galleries, WooCommerce, ACF fields, the site logo and icon, and every resized version) at the copy you keep. Some page builders keep their own copy of a page and may need refreshing, so try it on a staging site and take a backup first. If you'd rather keep the files, turn on "Safe mode" in Settings: it repoints everything but leaves the duplicate files for you to delete later.
+It shouldn't. Before deleting a copy, the plugin points everything it can find that used it at the copy you keep: images in posts and blocks (including ACF blocks), featured images, galleries, image and gallery widgets, WooCommerce, ACF fields, captions, the site logo and icon, and every resized version. If something may still show the copy that it can't move automatically, such as another plugin's custom field or an ACF field while ACF is switched off, the copy is kept and the merge tells you. Some page builders keep their own copy of a page and may need refreshing, so try it on a staging site and take a backup first.
+
+= Can I undo a merge? =
+
+Yes, while the copies still exist: in Safe mode (the default for new installs), or when your site keeps a media bin (`MEDIA_TRASH`), "Undo the last merge" at the top of the page puts every moved reference back and restores the copies. Anything edited since the merge is left as it is. A merge that deleted files for good can't be undone, so keep a backup.
+
+= What happens to alt text and captions? =
+
+If the image you keep has no alt text, caption or description, it takes them from the copy, so pages that showed the copy don't lose them.
 
 = Does it delete anything automatically? =
 
-No. Nothing is deleted unless you tick it and confirm. You can keep every version in a group, or just some.
+No. Nothing is deleted unless you tick it and confirm, and new installs start in Safe mode, which never deletes files. You can keep every version in a group, or just some.
 
 = Which images can it compare visually? =
 
@@ -93,6 +101,20 @@ The Diagnostics tab. It records problems by default, such as images that couldn'
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.12.0 =
+* Safer merges: images used only by ID in ACF blocks, image and gallery widgets, and captions are now moved to the master, and a copy that anything may still show is kept instead of deleted (including other plugins' custom fields, ACF fields while ACF is switched off, and other blocks).
+* Deleting a copy or an unused image no longer removes resized files that belong to another image (common with imported thumbnails).
+* Settings saved twice over by some sliders and builders stay readable after a merge.
+* Links to the same path on another website are no longer changed.
+* A master whose file is missing can't be chosen.
+* New: "Undo the last merge", when the copies still exist (Safe mode, or a site with a media bin).
+* New: deleted copies go to the bin when your site keeps one (`MEDIA_TRASH`).
+* New: the master keeps the copy's alt text, caption and description when it has none.
+* New installs start in Safe mode. Sites already using the plugin keep their current setting.
+* Accessibility: every control on a group card names its file for screen readers, results are announced, keyboard focus is kept after an action, and the settings radios have a legend.
+* Fixed "95%% similar" after changing the master, and the wording on buttons in Safe mode.
+* Usage statistics (opt-in only): the question now says plainly that your site address is sent, feature counts are asked as a question of their own, only the web server's name is sent (not its version), the PHP memory limit is reported correctly, and a request to erase your data is retried until the server confirms it.
 
 = 0.11.1 =
 * Clearer FAQs, including how long a scan takes.
