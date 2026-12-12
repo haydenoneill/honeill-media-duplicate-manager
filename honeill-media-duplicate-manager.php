@@ -5070,7 +5070,9 @@ final class Honeill_Media_Duplicate_Manager
 
 require_once __DIR__ . '/includes/telemetry.php';
 add_filter('plugin_action_links_' . plugin_basename(__FILE__), array('Honeill_Media_Duplicate_Manager', 'action_links'));
-Honeill_Media_Duplicate_Manager_Telemetry::boot(__FILE__, Honeill_Media_Duplicate_Manager::VERSION, array('media_page_honeill-media-duplicate-manager'), __('how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed, plus the delete mode and the image library', 'honeill-media-duplicate-manager'));
+Honeill_Media_Duplicate_Manager_Telemetry::boot(__FILE__, Honeill_Media_Duplicate_Manager::VERSION, array('media_page_honeill-media-duplicate-manager'), static function () {
+    return __('how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed, plus the delete mode and the image library', 'honeill-media-duplicate-manager');
+});
 add_filter('honeill_media_duplicate_manager_telemetry_metrics', array('Honeill_Media_Duplicate_Manager', 'telemetry_metrics'));
 require_once __DIR__ . '/includes/logger.php';
 Honeill_Media_Duplicate_Manager_Logger::boot();

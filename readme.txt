@@ -41,9 +41,9 @@ Before deleting, the plugin repoints common references, including every generate
 
 * **Service:** Honeill plugin usage statistics (`https://plugin-telemetry.haydenoneill.co.uk/api/v1/report` and `/api/v1/forget`), run by the plugin's author.
 * **Only if you opt in.** Honeill Media Duplicate Manager sends nothing until an administrator clicks "Allow" on the one-time notice (or turns it on in the plugin settings). It is off by default and can be turned off at any time.
-* **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased.
-* **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server software, the active theme's name and the PHP memory limit. No personal data or content is sent.
-* **Feature counts, only with a separate yes:** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree.
+* **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased, and keeps asking for up to a day if the request fails; anything not erased that way is deleted automatically after 12 months without a report.
+* **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server type (for example Apache or nginx, without its version), the active theme's name and the PHP memory limit. Your site address can identify you or your business, so it is treated as personal data; no content, passwords or anything about your visitors is sent.
+* **Feature counts, only with a separate yes (asked as its own question after you allow usage statistics):** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree.
 * **Privacy and terms:** https://plugin-telemetry.haydenoneill.co.uk/privacy
 
 == Installation ==
@@ -114,6 +114,7 @@ The Diagnostics tab. It records problems by default, such as images that couldn'
 * New installs start in Safe mode. Sites already using the plugin keep their current setting.
 * Accessibility: every control on a group card names its file for screen readers, results are announced, keyboard focus is kept after an action, and the settings radios have a legend.
 * Fixed "95%% similar" after changing the master, and the wording on buttons in Safe mode.
+* Usage statistics (opt-in only): the question now says plainly that your site address is sent, feature counts are asked as a question of their own, only the web server's name is sent (not its version), the PHP memory limit is reported correctly, and a request to erase your data is retried until the server confirms it.
 
 = 0.11.1 =
 * Clearer FAQs, including how long a scan takes.
