@@ -30,10 +30,14 @@ You stay in control of every deletion:
 * "Keep all" dismisses a group you have decided are not duplicates, and it stays dismissed through re-scans.
 * Merge one group at a time, tick several, or merge every exact group using the suggested masters.
 * A confirmation dialog shows how many files will be affected before anything is deleted.
+* **Safe mode** (the default on new installs) repoints references without deleting anything.
+* Just before a copy is deleted it is checked again; if anything may still show it, it is kept and the reason is shown.
+* **Undo the last merge** while the copies still exist. If your site keeps a media bin (`MEDIA_TRASH`), deleted copies go there.
+* The master keeps the copy's alt text, caption and description when it has none of its own.
 
-Before deleting, the plugin repoints common references, including every generated image size (`-300x200`, etc.) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, and ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
+Before deleting, the plugin repoints common references, including every generated image size (`-300x200`, etc.) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, image IDs in ACF blocks, captions, the Image and Gallery widgets, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, and ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
 
-**Always test on a staging site with a full database and uploads backup before deleting on production.** Reference replacement is best-effort; some page builders store image IDs inside JSON or cache their own rendered output and may need a manual refresh.
+**Always test on a staging site with a full database and uploads backup before deleting on production.** Reference replacement is best-effort; some page builders (Elementor, for example) store image IDs inside their own JSON, so copies they use are kept rather than deleted, and some cache their own rendered output and may need a manual refresh.
 
 **Disclaimer:** You use this plugin entirely at your own risk. Always keep a current backup of your database and uploads, and double-check your site before and after merging. The author accepts no responsibility or liability for any data loss or site issues.
 
