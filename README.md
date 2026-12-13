@@ -13,7 +13,10 @@ Find exact and visually similar duplicate images in your WordPress media library
 
 - **Exact duplicates** are found by SHA-256 hash, so matches are byte-for-byte identical. Files are hashed again at merge time, and anything that has changed since the scan is skipped.
 - **Similar images** are found with a perceptual visual hash (dHash), which catches compressed, resized or re-exported copies. Always review these by eye.
-- **You choose** one master per group and tick only the copies to delete. You can also keep the whole group, or use **Safe mode** to repoint references without deleting anything.
+- **You choose** one master per group and tick only the copies to delete. You can also keep the whole group, or use **Safe mode** to repoint references without deleting anything. New installs start in Safe mode.
+- **Nothing still in use is deleted.** Just before a copy is deleted it's checked again, and if anything may still show it (an ID in another plugin's field, an ACF field while ACF is off, another block), it's kept and the reason is shown.
+- **Undo the last merge** while the copies still exist (Safe mode, or a site that keeps a media bin). With `MEDIA_TRASH` on, deleted copies go to the bin.
+- **The master keeps the copy's alt text, caption and description** when it has none of its own. A master whose file is missing can't be chosen.
 - **Bulk actions** merge or keep many groups at once, using the suggested master (the copy used on the site, then the highest resolution, then the oldest). Merges run in the background.
 - **Imported thumbnails** (resized copies that an import registered as attachments of their own, such as `photo-300x200.jpg` with no metadata next to `photo.jpg`) are grouped under the original. Their records can be removed, keeping the files or deleting the ones nothing needs, and originals without metadata can have it regenerated.
 - **Unused media** are found with the same checks a merge uses, listed largest first, and checked again just before deletion.
@@ -26,7 +29,8 @@ Find exact and visually similar duplicate images in your WordPress media library
 Every generated size (`-300x200`, etc.) and the original of a "scaled" upload are covered, in absolute, scheme-relative, root-relative and JSON-escaped URL forms:
 
 - Image URLs and `wp-image-{ID}` classes in post content and in post, term and user meta and options. This includes page-builder data that stores URLs.
-- Block editor image, cover, media & text and gallery blocks (their `id`, `mediaId` and `ids` attributes)
+- Block editor image, cover, media & text and gallery blocks (their `id`, `mediaId` and `ids` attributes), and image IDs inside ACF blocks
+- `[caption id="attachment_N"]` captions, and the Image and Gallery widgets
 - `[gallery ids="…"]` shortcodes
 - Featured images, WooCommerce product galleries and category images
 - Site icon, site logo, custom logo and header image
@@ -36,7 +40,9 @@ Every generated size (`-300x200`, etc.) and the original of a "scaled" upload ar
 
 Plain numbers are only changed where they are known to be image references. Prices, counts, settings and other shortcodes' `ids` are never touched.
 
-**Known limits:** IDs stored only as numbers inside page-builder JSON are not rewritten, and some builders cache rendered output that needs regenerating. Test on staging, with a full backup, before merging on production.
+Values that were serialised twice over (some sliders and builders do this) stay readable, and links to the same path on another website are left alone.
+
+**Known limits:** IDs stored only as numbers inside other page builders' JSON (Elementor, for example) are not rewritten, so those copies are kept rather than deleted; some builders also cache rendered output that needs regenerating. Test on staging, with a full backup, before merging on production.
 
 ## Usage
 
@@ -67,7 +73,7 @@ These are stable and covered by `tests/run.php`. Anything not listed is internal
 
 ## Usage statistics (opt-in)
 
-The plugin can send basic, non-personal site information (site address, WordPress/PHP/database versions, language, theme, web server, memory limit, and user/post/page/media counts) to its author once a week, **only if an administrator opts in**. It's off by default, can be turned off at any time in the plugin settings, and opting out or deleting the plugin erases the site's data. Details: <https://plugin-telemetry.haydenoneill.co.uk/privacy>. The code is in `includes/telemetry.php`.
+Off by default, and nothing is sent until an administrator says yes. Then, once a week, the plugin sends its author basic site information: the plugin version, a random ID for the site, the site address, WordPress/PHP/database versions, language, whether it's a multisite, user/post/page/media counts, the web server's name (without its version), the theme name and the PHP memory limit. The site address can identify a person or business, so it's treated as personal data. Counts of what the plugin itself has done are a separate question with their own yes, and never include content. Opting out or deleting the plugin asks for the site's data to be erased, retrying for up to a day; anything left is deleted after 12 months without a report. Full details: the External services section of `readme.txt` and <https://plugin-telemetry.haydenoneill.co.uk/privacy>. The code is in `includes/telemetry.php`.
 
 ## Development
 
