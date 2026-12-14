@@ -127,6 +127,7 @@ The Diagnostics tab. It records problems by default, such as images that couldn'
 * The clean-up history shows Safe-mode merges as "Duplicates repointed (files kept)" and no longer counts them as records removed.
 * "Move selected to the bin" on the Unused Media tab when your site keeps a media bin.
 * Thumbnail records with no original are checked again just before they're removed.
+* The usage statistics question's buttons are spaced properly again, and its privacy links say they open in a new tab.
 
 = 0.12.0 =
 * Safer merges: images used only by ID in ACF blocks, image and gallery widgets, and captions are now moved to the master, and a copy that anything may still show is kept instead of deleted (including other plugins' custom fields, ACF fields while ACF is switched off, and other blocks).
