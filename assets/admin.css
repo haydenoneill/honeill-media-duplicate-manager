@@ -182,6 +182,11 @@
 	gap: 6px 16px;
 }
 
+.honeill-merge-status {
+	flex-basis: 100%;
+	margin: 0;
+}
+
 .honeill-dismiss-form {
 	margin-top: 12px;
 }
@@ -427,4 +432,11 @@
 	height: 60px;
 	object-fit: cover;
 	width: 60px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.honeill-progress span,
+	.honeill-card {
+		transition: none;
+	}
 }

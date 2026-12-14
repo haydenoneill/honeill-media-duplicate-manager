@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.12.0
+Stable tag: 0.13.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -35,9 +35,11 @@ You stay in control of every deletion:
 * **Undo the last merge** while the copies still exist. If your site keeps a media bin (`MEDIA_TRASH`), deleted copies go there.
 * The master keeps the copy's alt text, caption and description when it has none of its own.
 
-Before deleting, the plugin repoints common references, including every generated image size (`-300x200`, etc.) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, image IDs in ACF blocks, captions, the Image and Gallery widgets, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, and ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
+Before deleting, the plugin repoints common references, including every generated image size (`-300x200`, etc., each moved to the master's same size, or its nearest larger one) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, image IDs in ACF blocks, captions, the Image and Gallery widgets, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages), and Elementor image, gallery and background widgets (Elementor's generated CSS is rebuilt afterwards). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
 
-**Always test on a staging site with a full database and uploads backup before deleting on production.** Reference replacement is best-effort; some page builders (Elementor, for example) store image IDs inside their own JSON, so copies they use are kept rather than deleted, and some cache their own rendered output and may need a manual refresh.
+It is built for big libraries: the usage check reads your site once for every thousand images rather than once per image, and long merges and clean-ups run in short steps that carry on by themselves, so they stay inside your server's time limits.
+
+**Always test on a staging site with a full database and uploads backup before deleting on production.** Reference replacement is best-effort; some page builders store image IDs as plain numbers inside their own data, so copies they use are kept rather than deleted, and some cache their own rendered output and may need a manual refresh.
 
 **Disclaimer:** You use this plugin entirely at your own risk. Always keep a current backup of your database and uploads, and double-check your site before and after merging. The author accepts no responsibility or liability for any data loss or site issues.
 
@@ -84,7 +86,15 @@ JPEG, PNG, GIF and WebP, plus AVIF and BMP where your server supports them. SVGs
 
 = How long does a scan take? =
 
-Usually seconds to a few minutes, even for thousands of images. The first scan reads every image; after that, only new images are checked. The page shows progress as it goes, and you can stop it at any time.
+Usually seconds to a few minutes, even for thousands of images. In testing, a library of 10,000 images and 5,000 posts took under a minute for each scan and about 10 seconds for the usage check. The first scan reads every image; after that, only new images are checked. The page shows progress as it goes, and you can stop it at any time.
+
+= Will a big merge time out? =
+
+No. Merges and thumbnail clean-ups work in steps of about 10 seconds and carry on by themselves until they're done, so they stay well inside a 30-second server time limit. Keep the page open while it runs. A merge that took several steps is still undone in one go.
+
+= Does it work with Elementor? =
+
+Yes. Images used in Elementor's image, gallery and background widgets are moved to the image you keep, at the same size, and Elementor's stored CSS is cleared so it's rebuilt with the new image on the next visit. Other page builders that store an image's address are covered too; if one stores only a number the plugin can't safely change, the copy is kept rather than deleted, and the merge tells you.
 
 = I dismissed a group by mistake. How do I get it back? =
 
@@ -105,6 +115,18 @@ The Diagnostics tab. It records problems by default, such as images that couldn'
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.13.0 =
+* Much faster on big libraries: the usage check reads the site once per thousand images instead of searching it once per image (in testing, 10,000 images took about 10 seconds instead of about two hours), the duplicate lists no longer search the site once per image shown, and searches compare text byte for byte.
+* Big merges and thumbnail clean-ups now run in steps of about 10 seconds that carry on by themselves, so they stay inside a 30-second time limit. A merge that took several steps is one entry in the history and one "Undo".
+* Fixed: an image that wasn't the first in a gallery (`[gallery ids="10,12"]`, or a gallery block) could be missed, so a copy could be deleted while a gallery still showed it.
+* New: Elementor image, gallery and background widgets are moved to the master, and Elementor's generated CSS is rebuilt. Images other builders store as an ID with the image's address move too.
+* Resized images keep their size: where the master has no file of the same size, the nearest larger size is used instead of the full image.
+* Settings and scan results now use the plugin's own names (`honeill_mdm_…`), so they can't clash with other Honeill plugins. They move over automatically when you update; nothing is lost and nothing needs scanning again.
+* Accessibility: each duplicate group's heading and checkbox name its image, IDs are unique on every screen, progress during a long merge is announced, and animations follow "reduce motion".
+* The clean-up history shows Safe-mode merges as "Duplicates repointed (files kept)" and no longer counts them as records removed.
+* "Move selected to the bin" on the Unused Media tab when your site keeps a media bin.
+* Thumbnail records with no original are checked again just before they're removed.
 
 = 0.12.0 =
 * Safer merges: images used only by ID in ACF blocks, image and gallery widgets, and captions are now moved to the master, and a copy that anything may still show is kept instead of deleted (including other plugins' custom fields, ACF fields while ACF is switched off, and other blocks).
@@ -237,6 +259,9 @@ The Diagnostics tab. It records problems by default, such as images that couldn'
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.13.0 =
+Much faster on big libraries, Elementor support, and a fix for galleries that list several images. Settings move to their new names automatically.
 
 = 0.11.1 =
 Clearer help text and consistent naming. No changes to how the plugin works.

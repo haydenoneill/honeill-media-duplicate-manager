@@ -2,7 +2,7 @@
 (function () {
 	'use strict';
 
-	var L = window.honeill || {};
+	var L = window.honeillMdm || {};
 
 	function t(str) {
 		return typeof str === 'string' ? str : '';
@@ -190,13 +190,50 @@
 		});
 	}
 
+	// The totals so far go back with the next request, so the final message covers the whole merge.
+	function carryTotals(body, result) {
+		body.so_far_done = result.done || 0;
+		body.so_far_refs = result.refs || 0;
+		body.so_far_freed = result.freed || 0;
+		body.so_far_skipped = result.skipped_code || '';
+		return body;
+	}
+
+	// A big group is merged over several requests: the server stops after a few seconds and sends back
+	// the copies it hasn't reached, which go straight back to it.
 	function mergeForm(form) {
-		return post('honeill_merge', new window.FormData(form)).then(function (result) {
-			if (result.result && result.result.done > 0) {
-				removeGroup(form.closest('.honeill-group'));
-			}
-			return result;
-		});
+		var box = form.querySelector('.honeill-merge-status');
+
+		function send(body) {
+			return post('honeill_mdm_merge', body).then(function (data) {
+				var result = data.result || {};
+				if (data.remaining && data.remaining.length) {
+					var next = new window.FormData(form);
+					var totals = carryTotals({}, result);
+					next.delete('merge_ids[]');
+					data.remaining.forEach(function (id) {
+						next.append('merge_ids[]', id);
+					});
+					next.set('continue', '1');
+					Object.keys(totals).forEach(function (key) {
+						next.set(key, totals[key]);
+					});
+					if (box) {
+						box.textContent = format(L.mergingMore, data.remaining.length);
+					}
+					return send(next);
+				}
+				if (box) {
+					box.textContent = '';
+				}
+				if (result.done > 0) {
+					removeGroup(form.closest('.honeill-group'));
+				}
+				return data;
+			});
+		}
+
+		return send(new window.FormData(form));
 	}
 
 	function initMergeForm(form) {
@@ -285,7 +322,7 @@
 	}
 
 	function dismissForm(form) {
-		return post('honeill_dismiss', new window.FormData(form)).then(function (result) {
+		return post('honeill_mdm_dismiss', new window.FormData(form)).then(function (result) {
 			removeGroup(form.closest('.honeill-group'));
 			return result;
 		});
@@ -415,12 +452,27 @@
 				var handled = [];
 				var merged = 0;
 				var incomplete = 0;
+				var resume = null;
 
 				function next() {
-					return post('honeill_merge_all', { _wpnonce: bar.getAttribute('data-merge-all-nonce'), skip: handled }).then(function (data) {
+					var body = { _wpnonce: bar.getAttribute('data-merge-all-nonce'), skip: handled };
+					if (resume) {
+						body.resume_keep = resume.keep;
+						body.resume_ids = resume.ids;
+						body.resume_signature = resume.signature;
+						carryTotals(body, resume.result);
+					}
+					return post('honeill_mdm_merge_all', body).then(function (data) {
 						if (data.finished) {
 							return null;
 						}
+						if (data.resume) {
+							resume = data.resume;
+							resume.result = data.result || {};
+							status.textContent = format(L.mergeAllProgress, handled.length, data.remaining);
+							return next();
+						}
+						resume = null;
 						handled.push(data.signature);
 						merged += data.result ? data.result.done : 0;
 						if (data.type !== 'success') {
@@ -470,7 +522,13 @@
 			if (button) {
 				disable(button);
 			}
-			post(form.getAttribute('data-ajax-action'), new window.FormData(form))
+			var send = function () {
+				return post(form.getAttribute('data-ajax-action'), new window.FormData(form)).then(function (result) {
+					// A big family is done over several requests.
+					return result.more ? send() : result;
+				});
+			};
+			send()
 				.then(function (result) {
 					notice(result.message, result.type);
 					var section = form.closest('.honeill-group');
@@ -514,11 +572,13 @@
 				var handled = [];
 
 				function next() {
-					return post('honeill_thumbnails_next', { _wpnonce: bar.getAttribute('data-nonce'), task: task, skip: handled }).then(function (data) {
+					return post('honeill_mdm_thumbnails_next', { _wpnonce: bar.getAttribute('data-nonce'), task: task, skip: handled }).then(function (data) {
 						if (data.finished) {
 							return null;
 						}
-						handled.push(data.parent);
+						if (!data.more) {
+							handled.push(data.parent);
+						}
 						if (data.remove) {
 							document.querySelectorAll('.honeill-family').forEach(function (section) {
 								if (section.getAttribute('data-parent') === data.parent) {
@@ -578,7 +638,7 @@
 			e.preventDefault();
 			var button = form.querySelector('[type="submit"]');
 			disable(button);
-			post('honeill_delete_unused', new window.FormData(form))
+			post('honeill_mdm_delete_unused', new window.FormData(form))
 				.then(function (result) {
 					(result.deleted || []).forEach(function (id) {
 						var row = form.querySelector('tr[data-id="' + parseInt(id, 10) + '"]');
@@ -757,7 +817,7 @@
 		}
 
 		function step() {
-			post('honeill_scan_step', { scan: form.getAttribute('data-honeill-scan'), _wpnonce: nonce ? nonce.value : '' })
+			post('honeill_mdm_scan_step', { scan: form.getAttribute('data-honeill-scan'), _wpnonce: nonce ? nonce.value : '' })
 				.then(function (d) {
 					if (bar) {
 						bar.style.width = (d.total ? Math.floor((d.done / d.total) * 100) : 100) + '%';
@@ -773,8 +833,8 @@
 							status.textContent = t(L.scanDone);
 						}
 						var url = new URL(window.location.href);
-						url.searchParams.delete('honeill_auto');
-						url.searchParams.set('honeill_notice', 'scan_complete');
+						url.searchParams.delete('honeill_mdm_auto');
+						url.searchParams.set('honeill_mdm_notice', 'scan_complete');
 						window.location.href = url.toString();
 						return;
 					}
@@ -801,13 +861,13 @@
 					field.select();
 					document.execCommand('copy');
 					if (status) {
-						status.textContent = honeill.copied;
+						status.textContent = L.copied;
 					}
 				};
 				if (navigator.clipboard) {
 					navigator.clipboard.writeText(field.value).then(function () {
 						if (status) {
-							status.textContent = honeill.copied;
+							status.textContent = L.copied;
 						}
 					}, fallback);
 				} else {

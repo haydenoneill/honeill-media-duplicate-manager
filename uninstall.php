@@ -15,8 +15,17 @@ function honeill_media_duplicate_manager_uninstall_site()
 {
     global $wpdb;
 
-    // Options.
+    // Options (0.13 names first, then the generic names used before 0.13).
     $honeill_options = array(
+        'honeill_mdm_visual_distance',
+        'honeill_mdm_batch_size',
+        'honeill_mdm_deep_usage',
+        'honeill_mdm_delete_mode',
+        'honeill_mdm_ignored_signatures',
+        'honeill_mdm_dismissed_sets',
+        'honeill_mdm_space_freed',
+        'honeill_mdm_cleanup_history',
+        'honeill_mdm_usage_pass',
         'honeill_visual_distance',
         'honeill_batch_size',
         'honeill_deep_usage',
@@ -73,17 +82,22 @@ function honeill_media_duplicate_manager_uninstall_site()
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time cleanup on uninstall using fixed, hardcoded meta keys.
     $wpdb->query(
         "DELETE FROM {$wpdb->postmeta}
-        WHERE meta_key IN ('_honeill_sha256', '_honeill_filesize', '_honeill_visual_hash', '_honeill_visual_skipped', '_honeill_visual_info', '_honeill_scanned_at', '_honeill_variant_of', '_honeill_bytes', '_honeill_usage')"
+        WHERE meta_key IN ('_honeill_mdm_sha256', '_honeill_mdm_filesize', '_honeill_mdm_visual_hash', '_honeill_mdm_visual_skipped', '_honeill_mdm_visual_info', '_honeill_mdm_variant_of', '_honeill_mdm_bytes', '_honeill_mdm_usage', '_honeill_sha256', '_honeill_filesize', '_honeill_visual_hash', '_honeill_visual_skipped', '_honeill_visual_info', '_honeill_scanned_at', '_honeill_variant_of', '_honeill_bytes', '_honeill_usage')"
     );
 
+    delete_transient('honeill_mdm_overview');
     delete_transient('honeill_overview');
 
     // Cached usage transients.
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time cleanup on uninstall; deletes this plugin's transient option rows by fixed prefix.
     $wpdb->query(
         "DELETE FROM {$wpdb->options}
-        WHERE option_name LIKE '\_transient\_honeill\_usage\_%'
-            OR option_name LIKE '\_transient\_timeout\_honeill\_usage\_%'"
+        WHERE option_name LIKE '\_transient\_honeill\_mdm\_%'
+            OR option_name LIKE '\_transient\_timeout\_honeill\_mdm\_%'
+            OR option_name LIKE '\_transient\_honeill\_usage\_%'
+            OR option_name LIKE '\_transient\_timeout\_honeill\_usage\_%'
+            OR option_name LIKE '\_transient\_honeill\_message\_%'
+            OR option_name LIKE '\_transient\_timeout\_honeill\_message\_%'"
     );
 }
 

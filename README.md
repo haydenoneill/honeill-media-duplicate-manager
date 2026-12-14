@@ -23,6 +23,7 @@ Find exact and visually similar duplicate images in your WordPress media library
 - **The Overview** shows disk usage, a running total of space freed, and what each category could free.
 - **Low-detail images** (logos, icons, flat illustrations) must match in colour as well as shape, and every skipped image is listed with the reason.
 - Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls.
+- **Built for big libraries.** The usage check reads every table once per 1,000 attachments and checks only the rows that mention one of them, instead of searching the site once per image. On a test library of 10,000 images and 5,000 posts it takes about 8 seconds (about two hours before 0.13), and the duplicate groups page opens in under a second (55 seconds before). Merges and thumbnail clean-ups run in 10-second steps that resume themselves.
 
 ## References it repoints
 
@@ -37,12 +38,15 @@ Every generated size (`-300x200`, etc.) and the original of a "scaled" upload ar
 - ACF image, gallery and file fields, including repeater and flexible content sub-fields and options pages
 - Resized URLs that the image's metadata doesn't list (for example `-1440x945.jpg` from a size the theme no longer registers)
 - Yoast SEO's stored social images (og:image and Twitter image)
+- Elementor image, gallery and background widgets (`_elementor_data`), after which Elementor's generated CSS is cleared so it rebuilds
+- Any stored `{"id": …, "url": …}` image object whose URL is the copy's own file (Elementor page settings and many other builders)
+- Each resized copy goes to the master's same-named size, else its smallest size at least as big (same shape first), else its full image
 
 Plain numbers are only changed where they are known to be image references. Prices, counts, settings and other shortcodes' `ids` are never touched.
 
 Values that were serialised twice over (some sliders and builders do this) stay readable, and links to the same path on another website are left alone.
 
-**Known limits:** IDs stored only as numbers inside other page builders' JSON (Elementor, for example) are not rewritten, so those copies are kept rather than deleted; some builders also cache rendered output that needs regenerating. Test on staging, with a full backup, before merging on production.
+**Known limits:** IDs stored only as bare numbers inside other page builders' data are not rewritten, so those copies are kept rather than deleted; some builders also cache rendered output that needs regenerating. Test on staging, with a full backup, before merging on production.
 
 ## Usage
 
@@ -61,15 +65,19 @@ These are stable and covered by `tests/run.php`. Anything not listed is internal
 
 | Name | Type | Notes |
 | --- | --- | --- |
-| `honeill_media_duplicate_manager_cleaned` | action | `($type, $count, $bytes)` after a clean-up; `$type` is `merge`, `unused` or `thumbnails` |
+| `honeill_media_duplicate_manager_cleaned` | action | `($type, $count, $bytes)` after a clean-up; `$type` is `merge`, `repoint` (Safe mode), `unused` or `thumbnails` |
 | `honeill_media_duplicate_manager_merged` | action | `($keep_id, $merged_ids, $references)` after copies are merged into `$keep_id` |
 | `honeill_media_duplicate_manager_log_days` | filter | Days to keep diagnostics (default 30) |
 | `honeill_media_duplicate_manager_log_max_rows` | filter | Most diagnostic rows to keep (default 1,000) |
 | `Honeill_Media_Duplicate_Manager::cleanup_history()` | method | Latest 100 clean-ups, newest first |
-| `Honeill_Media_Duplicate_Manager::cleanup_totals( $since )` | method | `count`, `bytes`, `runs` since a timestamp |
+| `Honeill_Media_Duplicate_Manager::cleanup_totals( $since )` | method | `count` (records removed), `bytes`, `runs` since a timestamp |
 | `Honeill_Media_Duplicate_Manager::stats()` | method | Library and clean-up figures |
 | `wp honeill-mdm stats` | WP-CLI | `--format=table\|json\|yaml` |
 | `wp honeill-mdm diagnostics [clear]` | WP-CLI | `--limit`, `--format` |
+
+## Naming
+
+Since 0.13 every option, transient, post meta key, `admin-post`/AJAX action, nonce and HTML ID uses the plugin's own prefix (`honeill_mdm_`, `_honeill_mdm_`, `honeill-mdm-`), so nothing clashes with the other Honeill plugins. Sites upgrading from 0.12 or earlier have their settings and scan results moved over once, on the first admin page load; `uninstall.php` removes both the old and the new names. The script's localised object is `honeillMdm`.
 
 ## Usage statistics (opt-in)
 

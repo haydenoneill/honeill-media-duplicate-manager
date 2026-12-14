@@ -35,6 +35,7 @@ function is_serialized($data)
     $data = trim($data);
     return $data === 'N;' || (bool) preg_match('/^([adObis]):/', $data) && @unserialize($data) !== false || $data === 'b:0;';
 }
+function wp_json_encode($data, $options = 0, $depth = 512) { return json_encode($data, $options, $depth); }
 function wp_normalize_path($p) { return str_replace('\\', '/', (string) $p); }
 function wp_check_filetype($file)
 {
@@ -49,7 +50,11 @@ final class Stub_WPDB
     public $termmeta = 'wp_termmeta';
     public $usermeta = 'wp_usermeta';
     public $options = 'wp_options';
+    public $updates = array();
+    public $queries = array();
     public function prepare($sql, ...$args) { return array($sql, $args); }
+    public function update($table, $data, $where) { $this->updates[] = array($table, $data, $where); return 1; }
+    public function query($sql) { $this->queries[] = $sql; return 0; }
     public function get_var($query)
     {
         $relative = $query[1][0];
@@ -68,6 +73,10 @@ $GLOBALS['stub']['actions'] = array();
 $GLOBALS['stub']['logged'] = array();
 function get_option($k, $d = false) { return $GLOBALS['stub']['options'][$k] ?? $d; }
 function update_option($k, $v, $autoload = null) { $GLOBALS['stub']['options'][$k] = $v; return true; }
+function add_option($k, $v, $deprecated = '', $autoload = null) { if (!isset($GLOBALS['stub']['options'][$k])) { $GLOBALS['stub']['options'][$k] = $v; } return true; }
+function delete_option($k) { unset($GLOBALS['stub']['options'][$k]); return true; }
+function delete_transient($k) { return true; }
+function wp_using_ext_object_cache() { return false; }
 function do_action($hook, ...$args) { $GLOBALS['stub']['actions'][] = array_merge(array($hook), $args); }
 function get_current_user_id() { return 7; }
 
@@ -226,6 +235,71 @@ $prop->setValue(null, call('build_resized_context', 5, 0));
 check('counting mode marks resized URLs as references', call('replace_resized_urls', 'x/wp-content/uploads/2020/01/photo-410x270.jpg') !== 'x/wp-content/uploads/2020/01/photo-410x270.jpg', true);
 $prop->setValue(null, null);
 
+// --- Thumbnails keep their size when repointed (issue #21). -----------------------------------------
+$GLOBALS['stub']['urls'] = array(
+    50 => 'https://example.test/wp-content/uploads/2020/01/copy.jpg',
+    51 => 'https://example.test/wp-content/uploads/2021/02/master.jpg',
+);
+$GLOBALS['stub']['files'][51] = $uploads . '/2021/02/master.jpg';
+$GLOBALS['stub']['metadata'][50] = array('width' => 1500, 'height' => 1000, 'sizes' => array(
+    'medium' => array('file' => 'copy-300x200.jpg', 'width' => 300, 'height' => 200),
+    'medium_large' => array('file' => 'copy-768x512.jpg', 'width' => 768, 'height' => 512),
+    'thumbnail' => array('file' => 'copy-150x150.jpg', 'width' => 150, 'height' => 150),
+));
+$GLOBALS['stub']['metadata'][51] = array('width' => 1500, 'height' => 1000, 'sizes' => array(
+    'medium' => array('file' => 'master-300x200.jpg', 'width' => 300, 'height' => 200),
+    'banner' => array('file' => 'master-1200x400.jpg', 'width' => 1200, 'height' => 400),
+    'large' => array('file' => 'master-1024x683.jpg', 'width' => 1024, 'height' => 683),
+    'square' => array('file' => 'master-200x200.jpg', 'width' => 200, 'height' => 200),
+));
+$GLOBALS['stub']['attached_files'] = array();
+$map = call('build_url_map', 50, 51);
+$prop = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'resized');
+$prop->setAccessible(true);
+$prop->setValue(null, call('build_resized_context', 50, 51));
+$post = '<img src="https://example.test/wp-content/uploads/2020/01/copy-300x200.jpg" srcset="https://example.test/wp-content/uploads/2020/01/copy-768x512.jpg 768w, https://example.test/wp-content/uploads/2020/01/copy-150x150.jpg 150w" class="wp-image-50">'
+    . '<img src="https://example.test/wp-content/uploads/2020/01/copy-600x400.jpg">';
+check('thumbnail URLs of a merged copy move to the master\'s same size, else the nearest larger one', call('replace_in_string', $post, $map, 50, 51),
+    '<img src="https://example.test/wp-content/uploads/2021/02/master-300x200.jpg" srcset="https://example.test/wp-content/uploads/2021/02/master-1024x683.jpg 768w, https://example.test/wp-content/uploads/2021/02/master-200x200.jpg 150w" class="wp-image-51">'
+    . '<img src="https://example.test/wp-content/uploads/2021/02/master-1024x683.jpg">');
+check('the nearest larger size prefers the same shape', call('nearest_size_file', $GLOBALS['stub']['metadata'][51], 768, 512), 'master-1024x683.jpg');
+check('a wider size is used when no same-shaped one is big enough', call('nearest_size_file', $GLOBALS['stub']['metadata'][51], 1100, 300), 'master-1200x400.jpg');
+check('nothing big enough means the full image', call('nearest_size_file', $GLOBALS['stub']['metadata'][51], 2000, 1000), '');
+$prop->setValue(null, null);
+
+// --- Elementor and other {id, url} image objects (issue #22). ------------------------------------
+$seed = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'seed');
+$seed->setAccessible(true);
+$seed->setValue(null, '/wp-content/uploads/2020/01/copy');
+$map = call('build_url_map', 50, 51);
+$elementor = json_encode(array(
+    array('id' => '5f3e2a1', 'elType' => 'section', 'settings' => array('background_image' => array('url' => 'https://example.test/wp-content/uploads/2020/01/copy.jpg', 'id' => 50, 'size' => '', 'alt' => '', 'source' => 'library')), 'elements' => array(
+        array('id' => '50', 'elType' => 'widget', 'widgetType' => 'image', 'settings' => array('image' => array('url' => 'https://example.test/wp-content/uploads/2020/01/copy-300x200.jpg', 'id' => 50, 'size' => 'medium', 'alt' => 'A copy', 'source' => 'library'), 'title' => 'Café 50'), 'elements' => array()),
+        array('id' => 'a1b2c3d', 'elType' => 'widget', 'widgetType' => 'image-gallery', 'settings' => array('wp_gallery' => array(array('id' => 50, 'url' => 'https://example.test/wp-content/uploads/2020/01/copy.jpg'), array('id' => 7, 'url' => 'https://example.test/wp-content/uploads/2019/05/other.jpg'))), 'elements' => array()),
+        array('id' => 'e9f8a7b', 'elType' => 'widget', 'widgetType' => 'button', 'settings' => array('link' => array('id' => 50, 'url' => 'https://example.test/about/')), 'elements' => array()),
+        array('id' => 'c0ffee1', 'elType' => 'widget', 'widgetType' => 'text-editor', 'settings' => array('editor' => '<img class="wp-image-50" src="https://example.test/wp-content/uploads/2020/01/copy-300x200.jpg">', 'empty' => new stdClass()), 'elements' => array()),
+    )),
+));
+check('Elementor data is read as JSON', call('id_reference_mode', 'wp_postmeta', '_elementor_data', 1), 'json');
+$out = call('replace_in_value', $elementor, $map, 50, 51, 'json');
+$doc = json_decode($out, true);
+check('Elementor background image moves to the master', $doc[0]['settings']['background_image'], array('url' => 'https://example.test/wp-content/uploads/2021/02/master.jpg', 'id' => 51, 'size' => '', 'alt' => '', 'source' => 'library'));
+check('Elementor image widget keeps its size and moves to the master', array($doc[0]['elements'][0]['settings']['image']['id'], $doc[0]['elements'][0]['settings']['image']['url']), array(51, 'https://example.test/wp-content/uploads/2021/02/master-300x200.jpg'));
+check('Elementor gallery: only the copy moves', $doc[0]['elements'][1]['settings']['wp_gallery'], array(array('id' => 51, 'url' => 'https://example.test/wp-content/uploads/2021/02/master.jpg'), array('id' => 7, 'url' => 'https://example.test/wp-content/uploads/2019/05/other.jpg')));
+check('an element or link that only shares the number is untouched', array($doc[0]['elements'][0]['id'], $doc[0]['elements'][2]['settings']['link']['id']), array('50', 50));
+check('HTML inside Elementor widgets is repointed', $doc[0]['elements'][3]['settings']['editor'], '<img class="wp-image-51" src="https://example.test/wp-content/uploads/2021/02/master-300x200.jpg">');
+check('Elementor data is written back the way Elementor saves it', strpos($out, '"empty":{}') !== false && strpos($out, '\/wp-content\/') !== false && strpos($out, 'Caf' . '\\u00e9') !== false, true);
+check('Elementor data that doesn\'t use the image is left byte for byte', call('replace_in_value', json_encode(array(array('id' => 'x', 'settings' => array('image' => array('id' => 7, 'url' => 'https://example.test/wp-content/uploads/2019/05/other.jpg'))))), $map, 50, 51, 'json'), json_encode(array(array('id' => 'x', 'settings' => array('image' => array('id' => 7, 'url' => 'https://example.test/wp-content/uploads/2019/05/other.jpg'))))));
+$counting = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'counting');
+$counting->setAccessible(true);
+$counting->setValue(null, true);
+$idonly = json_encode(array(array('settings' => array('image' => array('id' => 50, 'url' => 'https://example.test/wp-content/uploads/2020/01/copy.jpg')))));
+check('an Elementor image counts as a use', call('replace_in_value', $idonly, call('build_url_map', 50, 0), 50, 0, 'json') !== $idonly, true);
+$counting->setValue(null, false);
+$settings = array('background_image' => array('url' => 'https://example.test/wp-content/uploads/2020/01/copy.jpg', 'id' => '50'), 'menu' => array('id' => 50, 'url' => 'https://example.test/contact/'));
+check('image objects in serialised settings move too', call('replace_in_value', $settings, $map, 50, 51, 'none'), array('background_image' => array('url' => 'https://example.test/wp-content/uploads/2021/02/master.jpg', 'id' => '51'), 'menu' => array('id' => 50, 'url' => 'https://example.test/contact/')));
+$seed->setValue(null, '');
+
 // --- Yoast's stored image IDs are known attachment references. --------------------------------
 check('Yoast og:image ID is an image reference', call('id_reference_mode', 'wp_postmeta', '_yoast_wpseo_opengraph-image-id', 1), 'id');
 check('Unrelated numbers are not', call('id_reference_mode', 'wp_postmeta', 'price', 1), 'none');
@@ -336,7 +410,7 @@ check('savings keep the largest image of each group', call('potential_savings', 
 
 // --- Clean-up history (Public API: honeill_media_duplicate_manager_cleaned). ----------------------
 call('add_space_freed', 500);
-check('a bare byte count only adds to the total', array((int) get_option('honeill_space_freed'), Honeill_Media_Duplicate_Manager::cleanup_history(), $GLOBALS['stub']['actions']), array(500, array(), array()));
+check('a bare byte count only adds to the total', array((int) get_option('honeill_mdm_space_freed'), Honeill_Media_Duplicate_Manager::cleanup_history(), $GLOBALS['stub']['actions']), array(500, array(), array()));
 call('add_space_freed', 2048, 'merge', 3);
 call('add_space_freed', 0, 'unused', 0);
 $history = Honeill_Media_Duplicate_Manager::cleanup_history();
@@ -344,19 +418,28 @@ check('a clean-up is recorded with its type, count, bytes and user', array(count
 check('nothing removed records nothing', count($GLOBALS['stub']['actions']), 1);
 check('the cleaned action carries type, count and bytes', $GLOBALS['stub']['actions'][0], array('honeill_media_duplicate_manager_cleaned', 'merge', 3, 2048));
 check('the clean-up is logged at info level', array($GLOBALS['stub']['logged'][0][0], $GLOBALS['stub']['logged'][0][1]), array('info', 'cleaned_merge'));
-check('the running total includes it', (int) get_option('honeill_space_freed'), 2548);
+check('the running total includes it', (int) get_option('honeill_mdm_space_freed'), 2548);
 for ($i = 0; $i < 120; $i++) {
     call('add_space_freed', 1, 'thumbnails', 1);
 }
 check('history keeps the newest 100', array(count(Honeill_Media_Duplicate_Manager::cleanup_history()), Honeill_Media_Duplicate_Manager::cleanup_history()[0]['type']), array(100, 'thumbnails'));
-$GLOBALS['stub']['options']['honeill_cleanup_history'] = array(
+$GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(
     array('time' => time(), 'type' => 'merge', 'count' => 2, 'bytes' => 100, 'user' => 1),
     array('time' => time() - 40 * DAY_IN_SECONDS, 'type' => 'unused', 'count' => 5, 'bytes' => 900, 'user' => 1),
     'junk',
 );
 check('totals count only clean-ups since the cut-off', Honeill_Media_Duplicate_Manager::cleanup_totals(time() - 30 * DAY_IN_SECONDS), array('count' => 2, 'bytes' => 100, 'runs' => 1));
+$GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(array('time' => time(), 'type' => 'repoint', 'count' => 9, 'bytes' => 0, 'user' => 1));
+call('add_space_freed', 0, 'repoint', 4, true);
+check('a merge carried on over several requests is one history entry', array(count(Honeill_Media_Duplicate_Manager::cleanup_history()), Honeill_Media_Duplicate_Manager::cleanup_history()[0]['count']), array(1, 13));
+check('safe-mode merges remove no records', Honeill_Media_Duplicate_Manager::cleanup_totals(0), array('count' => 0, 'bytes' => 0, 'runs' => 1));
+$GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(
+    array('time' => time(), 'type' => 'merge', 'count' => 2, 'bytes' => 100, 'user' => 1),
+    array('time' => time() - 40 * DAY_IN_SECONDS, 'type' => 'unused', 'count' => 5, 'bytes' => 900, 'user' => 1),
+    'junk',
+);
 check('totals since 0 cover everything and ignore junk', Honeill_Media_Duplicate_Manager::cleanup_totals(0), array('count' => 7, 'bytes' => 1000, 'runs' => 2));
-$GLOBALS['stub']['options']['honeill_cleanup_history'] = 'corrupted';
+$GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = 'corrupted';
 check('a corrupted history reads as empty', Honeill_Media_Duplicate_Manager::cleanup_history(), array());
 check('the image library is reported', in_array(Honeill_Media_Duplicate_Manager::image_library(), array('Imagick', 'GD', 'none'), true), true);
 
@@ -444,15 +527,28 @@ define('MINUTE_IN_SECONDS', 60);
 $GLOBALS['stub']['options'] = array();
 check('with no choice saved, the mode is safe mode', call('get_delete_mode'), 'repoint');
 Honeill_Media_Duplicate_Manager::maybe_upgrade();
-check('a new install starts in safe mode', get_option('honeill_delete_mode'), 'repoint');
-$GLOBALS['stub']['options'] = array('honeill_cleanup_history' => array());
+check('a new install starts in safe mode', get_option('honeill_mdm_delete_mode'), 'repoint');
+$GLOBALS['stub']['options'] = array('honeill_mdm_cleanup_history' => array());
 Honeill_Media_Duplicate_Manager::maybe_upgrade();
-check('a site that already used the plugin keeps deleting', get_option('honeill_delete_mode'), 'delete');
-$GLOBALS['stub']['options'] = array('honeill_cleanup_history' => array(), 'honeill_delete_mode' => 'repoint');
+check('a site that already used the plugin keeps deleting', get_option('honeill_mdm_delete_mode'), 'delete');
+$GLOBALS['stub']['options'] = array('honeill_mdm_cleanup_history' => array(), 'honeill_mdm_delete_mode' => 'repoint');
 Honeill_Media_Duplicate_Manager::maybe_upgrade();
-check('a saved choice is never changed', get_option('honeill_delete_mode'), 'repoint');
+check('a saved choice is never changed', get_option('honeill_mdm_delete_mode'), 'repoint');
 Honeill_Media_Duplicate_Manager::maybe_upgrade();
 check('the upgrade runs once per version', get_option('honeill_mdm_version'), Honeill_Media_Duplicate_Manager::VERSION);
+
+// --- 0.13 moves the generic honeill_ names to the plugin's own (issue #20). --------------------------
+$GLOBALS['stub']['options'] = array('honeill_mdm_version' => '0.12.0', 'honeill_delete_mode' => 'delete', 'honeill_space_freed' => 4096, 'honeill_dismissed_sets' => array(array(1, 2)), 'honeill_visual_distance' => 8, 'honeill_mdm_visual_distance' => 5);
+$GLOBALS['wpdb']->updates = array();
+Honeill_Media_Duplicate_Manager::maybe_upgrade();
+$o = $GLOBALS['stub']['options'];
+check('old settings move to the new names', array($o['honeill_mdm_delete_mode'] ?? null, $o['honeill_mdm_space_freed'] ?? null, $o['honeill_mdm_dismissed_sets'] ?? null), array('delete', 4096, array(array(1, 2))));
+check('a value already under the new name wins', $o['honeill_mdm_visual_distance'], 5);
+check('old option names are removed', array_values(array_intersect(array_keys($o), array('honeill_delete_mode', 'honeill_space_freed', 'honeill_dismissed_sets', 'honeill_visual_distance'))), array());
+check('every old scan meta key is renamed', array_map(function ($u) { return $u[2]['meta_key'] . '>' . $u[1]['meta_key']; }, $GLOBALS['wpdb']->updates), array('_honeill_sha256>_honeill_mdm_sha256', '_honeill_filesize>_honeill_mdm_filesize', '_honeill_visual_hash>_honeill_mdm_visual_hash', '_honeill_visual_skipped>_honeill_mdm_visual_skipped', '_honeill_visual_info>_honeill_mdm_visual_info', '_honeill_variant_of>_honeill_mdm_variant_of', '_honeill_bytes>_honeill_mdm_bytes', '_honeill_usage>_honeill_mdm_usage'));
+$GLOBALS['wpdb']->updates = array();
+Honeill_Media_Duplicate_Manager::maybe_upgrade();
+check('the move runs once', $GLOBALS['wpdb']->updates, array());
 
 // --- Undo journal. ----------------------------------------------------------------------------------
 $journal = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'journal');
@@ -475,6 +571,21 @@ for ($i = 0; $i < 15; $i++) {
     call('save_undo', 100 + $i, array(200 + $i), 'exact');
 }
 check('only the last 10 merges are kept', array(count(get_option('honeill_mdm_undo')), call('last_undo')['keep']), array(10, 114));
+
+// --- Every action a form or the page's script sends has a handler. -----------------------------------
+$php = file_get_contents(__DIR__ . '/../honeill-media-duplicate-manager.php');
+$js = file_get_contents(__DIR__ . '/../assets/admin.js');
+preg_match_all("/add_action\('admin_post_([a-z0-9_]+)'/", $php, $m);
+$posted = $m[1];
+preg_match_all("/add_action\('wp_ajax_([a-z0-9_]+)'/", $php, $m);
+$ajax = $m[1];
+preg_match_all('/name="action" value="(honeill_[a-z0-9_]+)"/', $php, $m);
+$forms = array_unique($m[1]);
+preg_match_all("/(?:render_scan_form|render_survey_form|data-ajax-action=\"|post\()\(?'?\"?(honeill_[a-z0-9_]+)/", $php . $js, $m);
+$sent = array_unique($m[1]);
+check('every form action has an admin-post handler', array_values(array_diff($forms, $posted)), array());
+check('every background request has an AJAX handler', array_values(array_diff($sent, $ajax, $posted)), array());
+check('every handler uses the plugin\'s own prefix', array_values(array_filter(array_merge($posted, $ajax), function ($a) { return strpos($a, 'honeill_mdm_') !== 0; })), array());
 
 echo $failures ? "\n{$failures} check(s) failed.\n" : "\nAll checks passed.\n";
 exit($failures ? 1 : 0);
