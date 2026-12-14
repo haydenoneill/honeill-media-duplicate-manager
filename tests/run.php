@@ -63,7 +63,7 @@ final class Stub_WPDB
 }
 $GLOBALS['wpdb'] = new Stub_WPDB();
 
-final class Honeill_Media_Duplicate_Manager_Telemetry
+final class Honeill_MDM_Telemetry
 {
     public static function boot(...$a) {}
 }
@@ -80,7 +80,7 @@ function wp_using_ext_object_cache() { return false; }
 function do_action($hook, ...$args) { $GLOBALS['stub']['actions'][] = array_merge(array($hook), $args); }
 function get_current_user_id() { return 7; }
 
-final class Honeill_Media_Duplicate_Manager_Logger
+final class Honeill_MDM_Logger
 {
     public const ERROR = 1;
     public const WARNING = 2;
@@ -90,14 +90,20 @@ final class Honeill_Media_Duplicate_Manager_Logger
     public static function __callStatic($name, $args) { $GLOBALS['stub']['logged'][] = array_merge(array($name), $args); }
 }
 
-// Load the class without its trailing boot calls.
-$source = file_get_contents(__DIR__ . '/../honeill-media-duplicate-manager.php');
-$source = substr($source, 0, strpos($source, "require_once __DIR__ . '/includes/telemetry.php';"));
-eval('?>' . $source);
+// Load the class (its traits first) without booting it.
+$main = dirname(__DIR__) . '/honeill-media-duplicate-manager.php';
+define('HONEILL_MDM_VERSION', preg_match('/^ \* Version: (\S+)$/m', (string) file_get_contents($main), $m) ? $m[1] : '');
+define('HONEILL_MDM_FILE', $main);
+preg_match_all("#^require_once __DIR__ \\. '(/includes/[a-z-]+\\.php)';#m", (string) file_get_contents($main), $m);
+foreach ($m[1] as $honeill_mdm_file) {
+    if (!in_array($honeill_mdm_file, array('/includes/upgrade.php', '/includes/telemetry.php', '/includes/logger.php', '/includes/deprecated.php', '/includes/help.php', '/includes/cli.php'), true)) {
+        require dirname(__DIR__) . $honeill_mdm_file;
+    }
+}
 
 function call(string $method, ...$args)
 {
-    $m = new ReflectionMethod('Honeill_Media_Duplicate_Manager', $method);
+    $m = new ReflectionMethod('Honeill_MDM', $method);
     $m->setAccessible(true);
     return $m->invokeArgs(null, $args);
 }
@@ -105,7 +111,7 @@ function call(string $method, ...$args)
 /** Fingerprint a file; returns [fingerprint, skip reason]. */
 function fingerprint(string $file): array
 {
-    $m = new ReflectionMethod('Honeill_Media_Duplicate_Manager', 'create_visual_fingerprint');
+    $m = new ReflectionMethod('Honeill_MDM', 'create_visual_fingerprint');
     $m->setAccessible(true);
     $reason = '';
     $args = array($file, &$reason);
@@ -215,7 +221,7 @@ $GLOBALS['stub']['urls'] = array(
 $GLOBALS['stub']['files'] = array(9 => $uploads . '/2021/02/master.jpg');
 $GLOBALS['stub']['attached_files'] = array('2020/01/photo-800x800.jpg'); // a real upload that happens to look like a size
 
-$prop = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'resized');
+$prop = new ReflectionProperty('Honeill_MDM', 'resized');
 $prop->setAccessible(true);
 $prop->setValue(null, call('build_resized_context', 5, 9));
 
@@ -254,7 +260,7 @@ $GLOBALS['stub']['metadata'][51] = array('width' => 1500, 'height' => 1000, 'siz
 ));
 $GLOBALS['stub']['attached_files'] = array();
 $map = call('build_url_map', 50, 51);
-$prop = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'resized');
+$prop = new ReflectionProperty('Honeill_MDM', 'resized');
 $prop->setAccessible(true);
 $prop->setValue(null, call('build_resized_context', 50, 51));
 $post = '<img src="https://example.test/wp-content/uploads/2020/01/copy-300x200.jpg" srcset="https://example.test/wp-content/uploads/2020/01/copy-768x512.jpg 768w, https://example.test/wp-content/uploads/2020/01/copy-150x150.jpg 150w" class="wp-image-50">'
@@ -268,7 +274,7 @@ check('nothing big enough means the full image', call('nearest_size_file', $GLOB
 $prop->setValue(null, null);
 
 // --- Elementor and other {id, url} image objects (issue #22). ------------------------------------
-$seed = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'seed');
+$seed = new ReflectionProperty('Honeill_MDM', 'seed');
 $seed->setAccessible(true);
 $seed->setValue(null, '/wp-content/uploads/2020/01/copy');
 $map = call('build_url_map', 50, 51);
@@ -290,7 +296,7 @@ check('an element or link that only shares the number is untouched', array($doc[
 check('HTML inside Elementor widgets is repointed', $doc[0]['elements'][3]['settings']['editor'], '<img class="wp-image-51" src="https://example.test/wp-content/uploads/2021/02/master-300x200.jpg">');
 check('Elementor data is written back the way Elementor saves it', strpos($out, '"empty":{}') !== false && strpos($out, '\/wp-content\/') !== false && strpos($out, 'Caf' . '\\u00e9') !== false, true);
 check('Elementor data that doesn\'t use the image is left byte for byte', call('replace_in_value', json_encode(array(array('id' => 'x', 'settings' => array('image' => array('id' => 7, 'url' => 'https://example.test/wp-content/uploads/2019/05/other.jpg'))))), $map, 50, 51, 'json'), json_encode(array(array('id' => 'x', 'settings' => array('image' => array('id' => 7, 'url' => 'https://example.test/wp-content/uploads/2019/05/other.jpg'))))));
-$counting = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'counting');
+$counting = new ReflectionProperty('Honeill_MDM', 'counting');
 $counting->setAccessible(true);
 $counting->setValue(null, true);
 $idonly = json_encode(array(array('settings' => array('image' => array('id' => 50, 'url' => 'https://example.test/wp-content/uploads/2020/01/copy.jpg')))));
@@ -312,7 +318,7 @@ $items = array(
     array('id' => 4, 'usage' => 1, 'width' => 1600, 'height' => 1200, 'timestamp' => 50),
     array('id' => 5, 'usage' => 9, 'width' => 9000, 'height' => 9000, 'timestamp' => 1, 'missing' => true),
 );
-usort($items, array('Honeill_Media_Duplicate_Manager', 'sort_items_by_keep_priority'));
+usort($items, array('Honeill_MDM', 'sort_items_by_keep_priority'));
 check('master order: used, resolution, oldest; missing files last', array_column($items, 'id'), array(4, 3, 2, 1, 5));
 
 // --- "Keep all" sets: hidden until a new image joins the group. --------------------------------
@@ -408,43 +414,43 @@ check('an attachment\'s bytes include its sizes and original (missing files coun
 $GLOBALS['stub']['files'][31] = $dir . '/big-300x200.jpg';
 check('savings keep the largest image of each group', call('potential_savings', array('g' => array(30, 31))), array('count' => 1, 'bytes' => 100));
 
-// --- Clean-up history (Public API: honeill_media_duplicate_manager_cleaned). ----------------------
+// --- Clean-up history (Public API: honeill_mdm_cleaned). ----------------------
 call('add_space_freed', 500);
-check('a bare byte count only adds to the total', array((int) get_option('honeill_mdm_space_freed'), Honeill_Media_Duplicate_Manager::cleanup_history(), $GLOBALS['stub']['actions']), array(500, array(), array()));
+check('a bare byte count only adds to the total', array((int) get_option('honeill_mdm_space_freed'), Honeill_MDM::cleanup_history(), $GLOBALS['stub']['actions']), array(500, array(), array()));
 call('add_space_freed', 2048, 'merge', 3);
 call('add_space_freed', 0, 'unused', 0);
-$history = Honeill_Media_Duplicate_Manager::cleanup_history();
+$history = Honeill_MDM::cleanup_history();
 check('a clean-up is recorded with its type, count, bytes and user', array(count($history), $history[0]['type'], $history[0]['count'], $history[0]['bytes'], $history[0]['user']), array(1, 'merge', 3, 2048, 7));
 check('nothing removed records nothing', count($GLOBALS['stub']['actions']), 1);
-check('the cleaned action carries type, count and bytes', $GLOBALS['stub']['actions'][0], array('honeill_media_duplicate_manager_cleaned', 'merge', 3, 2048));
+check('the cleaned action carries type, count and bytes', $GLOBALS['stub']['actions'][0], array('honeill_mdm_cleaned', 'merge', 3, 2048));
 check('the clean-up is logged at info level', array($GLOBALS['stub']['logged'][0][0], $GLOBALS['stub']['logged'][0][1]), array('info', 'cleaned_merge'));
 check('the running total includes it', (int) get_option('honeill_mdm_space_freed'), 2548);
 for ($i = 0; $i < 120; $i++) {
     call('add_space_freed', 1, 'thumbnails', 1);
 }
-check('history keeps the newest 100', array(count(Honeill_Media_Duplicate_Manager::cleanup_history()), Honeill_Media_Duplicate_Manager::cleanup_history()[0]['type']), array(100, 'thumbnails'));
+check('history keeps the newest 100', array(count(Honeill_MDM::cleanup_history()), Honeill_MDM::cleanup_history()[0]['type']), array(100, 'thumbnails'));
 $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(
     array('time' => time(), 'type' => 'merge', 'count' => 2, 'bytes' => 100, 'user' => 1),
     array('time' => time() - 40 * DAY_IN_SECONDS, 'type' => 'unused', 'count' => 5, 'bytes' => 900, 'user' => 1),
     'junk',
 );
-check('totals count only clean-ups since the cut-off', Honeill_Media_Duplicate_Manager::cleanup_totals(time() - 30 * DAY_IN_SECONDS), array('count' => 2, 'bytes' => 100, 'runs' => 1));
+check('totals count only clean-ups since the cut-off', Honeill_MDM::cleanup_totals(time() - 30 * DAY_IN_SECONDS), array('count' => 2, 'bytes' => 100, 'runs' => 1));
 $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(array('time' => time(), 'type' => 'repoint', 'count' => 9, 'bytes' => 0, 'user' => 1));
 call('add_space_freed', 0, 'repoint', 4, true);
-check('a merge carried on over several requests is one history entry', array(count(Honeill_Media_Duplicate_Manager::cleanup_history()), Honeill_Media_Duplicate_Manager::cleanup_history()[0]['count']), array(1, 13));
-check('safe-mode merges remove no records', Honeill_Media_Duplicate_Manager::cleanup_totals(0), array('count' => 0, 'bytes' => 0, 'runs' => 1));
+check('a merge carried on over several requests is one history entry', array(count(Honeill_MDM::cleanup_history()), Honeill_MDM::cleanup_history()[0]['count']), array(1, 13));
+check('safe-mode merges remove no records', Honeill_MDM::cleanup_totals(0), array('count' => 0, 'bytes' => 0, 'runs' => 1));
 $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(
     array('time' => time(), 'type' => 'merge', 'count' => 2, 'bytes' => 100, 'user' => 1),
     array('time' => time() - 40 * DAY_IN_SECONDS, 'type' => 'unused', 'count' => 5, 'bytes' => 900, 'user' => 1),
     'junk',
 );
-check('totals since 0 cover everything and ignore junk', Honeill_Media_Duplicate_Manager::cleanup_totals(0), array('count' => 7, 'bytes' => 1000, 'runs' => 2));
+check('totals since 0 cover everything and ignore junk', Honeill_MDM::cleanup_totals(0), array('count' => 7, 'bytes' => 1000, 'runs' => 2));
 $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = 'corrupted';
-check('a corrupted history reads as empty', Honeill_Media_Duplicate_Manager::cleanup_history(), array());
-check('the image library is reported', in_array(Honeill_Media_Duplicate_Manager::image_library(), array('Imagick', 'GD', 'none'), true), true);
+check('a corrupted history reads as empty', Honeill_MDM::cleanup_history(), array());
+check('the image library is reported', in_array(Honeill_MDM::image_library(), array('Imagick', 'GD', 'none'), true), true);
 
 // --- Feature counts: exactly the keys the telemetry server accepts, nothing else. ----------------
-$m = Honeill_Media_Duplicate_Manager::telemetry_metrics(array());
+$m = Honeill_MDM::telemetry_metrics(array());
 check('feature counts send only the agreed keys', array_keys($m), array('images_indexed', 'cleanups_30d', 'records_removed_30d', 'bytes_freed_30d', 'bytes_freed_total', 'delete_mode', 'image_library'));
 check('delete mode is one of the fixed values', in_array($m['delete_mode'], array('delete', 'repoint'), true), true);
 
@@ -454,7 +460,7 @@ unlink($uploads . '/2021/02/master-1440x945.jpg');
 
 // --- Data safety (12 Dec 2026 audit). ------------------------------------------------------------------
 $prop->setValue(null, null);
-$counting = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'counting');
+$counting = new ReflectionProperty('Honeill_MDM', 'counting');
 $counting->setAccessible(true);
 $acf_block = '<!-- wp:acf/hero {"name":"acf/hero","data":{"image":12,"_image":"field_img","count":12,"_count":"field_num","gallery":["12","13"],"_gallery":"field_gal","rows_0_photo":"12","_rows_0_photo":"field_img"},"mode":"edit"} /-->';
 
@@ -526,32 +532,32 @@ check('"still used" survives the redirect', call('decode_skipped', call('encode_
 define('MINUTE_IN_SECONDS', 60);
 $GLOBALS['stub']['options'] = array();
 check('with no choice saved, the mode is safe mode', call('get_delete_mode'), 'repoint');
-Honeill_Media_Duplicate_Manager::maybe_upgrade();
+Honeill_MDM::maybe_upgrade();
 check('a new install starts in safe mode', get_option('honeill_mdm_delete_mode'), 'repoint');
 $GLOBALS['stub']['options'] = array('honeill_mdm_cleanup_history' => array());
-Honeill_Media_Duplicate_Manager::maybe_upgrade();
+Honeill_MDM::maybe_upgrade();
 check('a site that already used the plugin keeps deleting', get_option('honeill_mdm_delete_mode'), 'delete');
 $GLOBALS['stub']['options'] = array('honeill_mdm_cleanup_history' => array(), 'honeill_mdm_delete_mode' => 'repoint');
-Honeill_Media_Duplicate_Manager::maybe_upgrade();
+Honeill_MDM::maybe_upgrade();
 check('a saved choice is never changed', get_option('honeill_mdm_delete_mode'), 'repoint');
-Honeill_Media_Duplicate_Manager::maybe_upgrade();
-check('the upgrade runs once per version', get_option('honeill_mdm_version'), Honeill_Media_Duplicate_Manager::VERSION);
+Honeill_MDM::maybe_upgrade();
+check('the upgrade runs once per version', get_option('honeill_mdm_version'), Honeill_MDM::VERSION);
 
 // --- 0.13 moves the generic honeill_ names to the plugin's own (issue #20). --------------------------
 $GLOBALS['stub']['options'] = array('honeill_mdm_version' => '0.12.0', 'honeill_delete_mode' => 'delete', 'honeill_space_freed' => 4096, 'honeill_dismissed_sets' => array(array(1, 2)), 'honeill_visual_distance' => 8, 'honeill_mdm_visual_distance' => 5);
 $GLOBALS['wpdb']->updates = array();
-Honeill_Media_Duplicate_Manager::maybe_upgrade();
+Honeill_MDM::maybe_upgrade();
 $o = $GLOBALS['stub']['options'];
 check('old settings move to the new names', array($o['honeill_mdm_delete_mode'] ?? null, $o['honeill_mdm_space_freed'] ?? null, $o['honeill_mdm_dismissed_sets'] ?? null), array('delete', 4096, array(array(1, 2))));
 check('a value already under the new name wins', $o['honeill_mdm_visual_distance'], 5);
 check('old option names are removed', array_values(array_intersect(array_keys($o), array('honeill_delete_mode', 'honeill_space_freed', 'honeill_dismissed_sets', 'honeill_visual_distance'))), array());
 check('every old scan meta key is renamed', array_map(function ($u) { return $u[2]['meta_key'] . '>' . $u[1]['meta_key']; }, $GLOBALS['wpdb']->updates), array('_honeill_sha256>_honeill_mdm_sha256', '_honeill_filesize>_honeill_mdm_filesize', '_honeill_visual_hash>_honeill_mdm_visual_hash', '_honeill_visual_skipped>_honeill_mdm_visual_skipped', '_honeill_visual_info>_honeill_mdm_visual_info', '_honeill_variant_of>_honeill_mdm_variant_of', '_honeill_bytes>_honeill_mdm_bytes', '_honeill_usage>_honeill_mdm_usage'));
 $GLOBALS['wpdb']->updates = array();
-Honeill_Media_Duplicate_Manager::maybe_upgrade();
+Honeill_MDM::maybe_upgrade();
 check('the move runs once', $GLOBALS['wpdb']->updates, array());
 
 // --- Undo journal. ----------------------------------------------------------------------------------
-$journal = new ReflectionProperty('Honeill_Media_Duplicate_Manager', 'journal');
+$journal = new ReflectionProperty('Honeill_MDM', 'journal');
 $journal->setAccessible(true);
 $journal->setValue(null, array(array('post', 3, 'old', md5('new')), array('trash', 12)));
 call('save_undo', 9, array(12), 'exact');
@@ -573,7 +579,7 @@ for ($i = 0; $i < 15; $i++) {
 check('only the last 10 merges are kept', array(count(get_option('honeill_mdm_undo')), call('last_undo')['keep']), array(10, 114));
 
 // --- Every action a form or the page's script sends has a handler. -----------------------------------
-$php = file_get_contents(__DIR__ . '/../honeill-media-duplicate-manager.php');
+$php = implode('', array_map('file_get_contents', glob(dirname(__DIR__) . '/includes/*.php')));
 $js = file_get_contents(__DIR__ . '/../assets/admin.js');
 preg_match_all("/add_action\('admin_post_([a-z0-9_]+)'/", $php, $m);
 $posted = $m[1];
@@ -586,6 +592,31 @@ $sent = array_unique($m[1]);
 check('every form action has an admin-post handler', array_values(array_diff($forms, $posted)), array());
 check('every background request has an AJAX handler', array_values(array_diff($sent, $ajax, $posted)), array());
 check('every handler uses the plugin\'s own prefix', array_values(array_filter(array_merge($posted, $ajax), function ($a) { return strpos($a, 'honeill_mdm_') !== 0; })), array());
+
+// --- Privacy tools: the clean-up history names who ran each one. ------------------------------------
+function get_user_by($field, $value) { return $value === 'sam@example.com' ? (object) array('ID' => 7) : false; }
+if (!function_exists('wp_date')) { function wp_date($format, $time = null) { return gmdate('Y-m-d H:i', (int) $time); } }
+$GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(array('time' => 1000, 'type' => 'merge', 'count' => 3, 'bytes' => 10, 'user' => 7), array('time' => 2000, 'type' => 'unused', 'count' => 1, 'bytes' => 5, 'user' => 9));
+$GLOBALS['stub']['options']['honeill_mdm_undo'] = array(array('time' => 1000, 'user' => 7, 'keep' => 1));
+$export = Honeill_MDM::export_personal_data('sam@example.com');
+check('export lists only the clean-ups that person ran', array(count($export['data']), $export['data'][0]['data'][1]['value'], $export['done']), array(1, 'merge', true));
+check('export for someone without an account is empty', Honeill_MDM::export_personal_data('nobody@example.com')['data'], array());
+$erased = Honeill_MDM::erase_personal_data('sam@example.com');
+check('erasing takes their ID off the history and undo records, and keeps the records', array($erased['items_removed'], array_column(get_option('honeill_mdm_cleanup_history'), 'user'), get_option('honeill_mdm_undo')[0]['user'], count(get_option('honeill_mdm_cleanup_history'))), array(2, array(0, 9), 0, 2));
+
+// --- Names from before 0.14.0 (includes/deprecated.php) keep working. ---------------------------------
+function apply_filters_deprecated($hook, $args, $version, $replacement = '') { return $args[0]; }
+function do_action_deprecated($hook, $args, $version, $replacement = '') { $GLOBALS['stub']['old_actions'][] = array_merge(array($hook), $args); }
+$GLOBALS['stub']['bridges'] = array();
+function add_filter($hook, $callback, $priority = 10, $args = 1) { $GLOBALS['stub']['bridges'][$hook] = $callback; }
+require dirname(__DIR__) . '/includes/deprecated.php';
+check('the class\'s earlier name still reaches its public methods', array(method_exists('Honeill_Media_Duplicate_Manager', 'stats'), method_exists('Honeill_Media_Duplicate_Manager', 'cleanup_history'), method_exists('Honeill_Media_Duplicate_Manager', 'cleanup_totals'), Honeill_Media_Duplicate_Manager::VERSION), array(true, true, true, Honeill_MDM::VERSION));
+check('filters asked under new names still hear callbacks on the old ones', array_keys($GLOBALS['stub']['bridges']), array('honeill_mdm_log_days', 'honeill_mdm_log_max_rows', 'honeill_mdm_telemetry_metrics'));
+check('the readme\'s Stable tag and the plugin header agree', preg_match('/^Stable tag: (\S+)$/m', (string) file_get_contents(dirname(__DIR__) . '/readme.txt'), $m) === 1 ? $m[1] : '', HONEILL_MDM_VERSION);
+
+// The one-time upgrade has its own stand-ins, so it runs in its own process
+passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/upgrade.php'), $upgrade_failed);
+$failures += $upgrade_failed ? 1 : 0;
 
 echo $failures ? "\n{$failures} check(s) failed.\n" : "\nAll checks passed.\n";
 exit($failures ? 1 : 0);

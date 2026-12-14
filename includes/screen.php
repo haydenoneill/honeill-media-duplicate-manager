@@ -1,0 +1,532 @@
+<?php
+/**
+ * Media → Honeill Media Duplicate Manager: the page, its notices and tabs, the Exact, Similar and Settings
+ * tabs, the scan forms, and the list of images a scan had to skip.
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+trait Honeill_MDM_Screen
+{
+    public static function render_page(): void
+    {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('You do not have permission to access this page.', 'honeill-media-duplicate-manager'));
+        }
+
+        $tab = self::get_key('tab', 'overview');
+
+        if (!in_array($tab, self::TABS, true)) {
+            $tab = 'overview';
+        }
+
+        echo '<div class="wrap honeill-mdm-wrap">';
+        echo '<h1>' . esc_html__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
+        echo '<p class="honeill-mdm-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. Use entirely at your own risk — no liability is accepted for any data loss.', 'honeill-media-duplicate-manager') . '</p>';
+        self::render_notices();
+        if (in_array($tab, array('overview', 'exact', 'similar'), true)) {
+            self::render_undo_panel();
+        }
+        self::render_tabs($tab);
+
+        if ($tab === 'overview') {
+            self::render_overview_tab();
+        } elseif ($tab === 'similar') {
+            self::render_similar_tab();
+        } elseif ($tab === 'unused') {
+            self::render_unused_tab();
+        } elseif ($tab === 'thumbnails') {
+            self::render_thumbnails_tab();
+        } elseif ($tab === 'settings') {
+            self::render_settings_tab();
+        } elseif ($tab === 'diagnostics') {
+            self::render_diagnostics_tab();
+        } elseif ($tab === 'help') {
+            honeill_mdm_help_tab();
+        } else {
+            self::render_exact_tab();
+        }
+
+        echo '</div>';
+    }
+
+    private static function render_notices(): void
+    {
+        $notice = self::get_key('honeill_mdm_notice');
+
+        if ($notice === '') {
+            return;
+        }
+
+        if ($notice === 'message') {
+            $message = get_transient('honeill_mdm_message_' . get_current_user_id());
+            delete_transient('honeill_mdm_message_' . get_current_user_id());
+            if (is_array($message) && isset($message['type'], $message['text'])) {
+                $type = in_array($message['type'], array('success', 'warning', 'error'), true) ? $message['type'] : 'info';
+                echo '<div class="notice notice-' . esc_attr($type) . ' is-dismissible"><p>' . esc_html((string) $message['text']) . '</p></div>';
+            }
+            return;
+        }
+
+        if ($notice === 'merged' || $notice === 'repointed') {
+            $message = self::merge_result_message(
+                $notice === 'merged' ? 'delete' : 'repoint',
+                self::get_int('honeill_mdm_count'),
+                self::get_int('honeill_mdm_refs'),
+                self::decode_skipped(self::get_key('honeill_mdm_skipped')),
+                self::get_int('honeill_mdm_freed')
+            );
+            echo '<div class="notice notice-' . esc_attr($message['type']) . ' is-dismissible"><p>' . esc_html($message['text']) . '</p></div>';
+            return;
+        }
+
+        $messages = array(
+            'exact_batch' => __('Exact duplicate scan batch complete.', 'honeill-media-duplicate-manager'),
+            'visual_batch' => __('Similar image scan batch complete.', 'honeill-media-duplicate-manager'),
+            'thumbs_batch' => __('Imported thumbnail check: batch complete.', 'honeill-media-duplicate-manager'),
+            'survey_batch' => __('Batch complete.', 'honeill-media-duplicate-manager'),
+            'usage_reset' => __('Stored usage counts cleared. Run the usage check to count them again.', 'honeill-media-duplicate-manager'),
+            'scan_complete' => __('Finished. Everything has been checked.', 'honeill-media-duplicate-manager'),
+            'settings_saved' => __('Settings saved.', 'honeill-media-duplicate-manager'),
+            'nothing_selected' => __('Nothing was selected to delete.', 'honeill-media-duplicate-manager'),
+            'group_dismissed' => __('Group marked as "not duplicates".', 'honeill-media-duplicate-manager'),
+            'ignored_reset' => __('Dismissed groups have been cleared.', 'honeill-media-duplicate-manager'),
+            'skips_cleared' => __('Skipped images will be tried again on the next scan.', 'honeill-media-duplicate-manager'),
+            'visual_reset' => __('Visual fingerprints cleared. Run the similar image scan to fingerprint every image again.', 'honeill-media-duplicate-manager'),
+        );
+
+        if (!isset($messages[$notice])) {
+            return;
+        }
+
+        $type = in_array($notice, array('nothing_selected'), true) ? 'warning' : 'success';
+        echo '<div class="notice notice-' . esc_attr($type) . ' is-dismissible"><p>' . esc_html($messages[$notice]) . '</p></div>';
+    }
+
+    /**
+     * The outcome of a merge in plain words, including why any copies were skipped.
+     *
+     * @param array<string,int> $skipped
+     * @return array{type:string,text:string}
+     */
+    private static function merge_result_message(string $delete_mode, int $done, int $refs, array $skipped, int $freed = 0): array
+    {
+        $parts = array();
+
+        if ($done > 0) {
+            if ($delete_mode === 'delete' && self::uses_trash()) {
+                /* translators: %d: number of duplicates merged and moved to the bin. */
+                $parts[] = sprintf(_n('%d duplicate was merged and moved to the bin.', '%d duplicates were merged and moved to the bin.', $done, 'honeill-media-duplicate-manager'), $done);
+            } elseif ($delete_mode === 'delete') {
+                /* translators: %d: number of duplicates merged and deleted. */
+                $parts[] = sprintf(_n('%d duplicate was merged and deleted.', '%d duplicates were merged and deleted.', $done, 'honeill-media-duplicate-manager'), $done);
+            } else {
+                /* translators: %d: number of files whose references were repointed. */
+                $parts[] = sprintf(_n('References for %d file were repointed to the master. Files were kept.', 'References for %d files were repointed to the master. Files were kept.', $done, 'honeill-media-duplicate-manager'), $done);
+            }
+            /* translators: %d: number of places (posts, meta or options rows) that were updated. */
+            $parts[] = sprintf(_n('%d reference was updated.', '%d references were updated.', $refs, 'honeill-media-duplicate-manager'), $refs);
+            if ($freed > 0) {
+                /* translators: 1: disk space freed by this merge, 2: total freed so far. */
+                $parts[] = sprintf(__('%1$s freed (%2$s in total).', 'honeill-media-duplicate-manager'), size_format($freed, 1), size_format((int) get_option(self::OPT_FREED, 0), 1));
+            }
+        } elseif (!empty($skipped['stillused']) && $refs > 0) {
+            $parts[] = __('Nothing was deleted.', 'honeill-media-duplicate-manager');
+        } else {
+            $parts[] = __('Nothing was merged.', 'honeill-media-duplicate-manager');
+        }
+
+        foreach ($skipped as $reason => $n) {
+            $text = self::skip_reason_text($reason, $n);
+            if ($n > 0 && $text !== '') {
+                $parts[] = $text;
+            }
+        }
+
+        $type = $done > 0 || (!empty($skipped['stillused']) && $refs > 0) ? (empty($skipped) ? 'success' : 'warning') : 'error';
+
+        return array('type' => $type, 'text' => implode(' ', $parts));
+    }
+
+    private static function skip_reason_text(string $reason, int $n): string
+    {
+        switch ($reason) {
+            case 'changed':
+                /* translators: %d: number of copies skipped. */
+                return sprintf(_n('%d copy was skipped because its file is no longer identical to the master (it changed after the scan). Re-run the exact scan to refresh the groups.', '%d copies were skipped because their files are no longer identical to the master (they changed after the scan). Re-run the exact scan to refresh the groups.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'notingroup':
+                /* translators: %d: number of copies skipped. */
+                return sprintf(_n('%d copy was skipped because it no longer matches the master. Re-run the scan to refresh the groups.', '%d copies were skipped because they no longer match the master. Re-run the scan to refresh the groups.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'notattachment':
+                /* translators: %d: number of copies skipped. */
+                return sprintf(_n('%d copy was skipped because it has already been deleted.', '%d copies were skipped because they have already been deleted.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'nomaster':
+                /* translators: %d: number of copies skipped. */
+                return sprintf(_n('%d copy was skipped because the master image or its file no longer exists. Pick another master.', '%d copies were skipped because the master image or its file no longer exists. Pick another master.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'later':
+                /* translators: %d: number of copies not merged yet. */
+                return sprintf(_n('%d copy wasn\'t reached before the server\'s time limit. Press the button again to carry on.', '%d copies weren\'t reached before the server\'s time limit. Press the button again to carry on.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'stillused':
+                /* translators: %d: number of copies kept. */
+                return sprintf(_n('%d copy was kept because something may still show it that couldn\'t be moved to the master automatically (for example a custom field, or an ACF field while ACF is switched off). Its other references were moved.', '%d copies were kept because something may still show them that couldn\'t be moved to the master automatically (for example a custom field, or an ACF field while ACF is switched off). Their other references were moved.', $n, 'honeill-media-duplicate-manager'), $n);
+        }
+        return '';
+    }
+
+    private static function render_tabs(string $active): void
+    {
+        $tabs = array(
+            'overview' => __('Overview', 'honeill-media-duplicate-manager'),
+            'exact' => __('Exact Duplicates', 'honeill-media-duplicate-manager'),
+            'similar' => __('Similar Images', 'honeill-media-duplicate-manager'),
+            'thumbnails' => __('Imported Thumbnails', 'honeill-media-duplicate-manager'),
+            'unused' => __('Unused Media', 'honeill-media-duplicate-manager'),
+            'settings' => __('Settings', 'honeill-media-duplicate-manager'),
+            'diagnostics' => __('Diagnostics', 'honeill-media-duplicate-manager'),
+            'help' => __('Help', 'honeill-media-duplicate-manager'),
+        );
+
+        echo '<nav class="nav-tab-wrapper honeill-mdm-tabs" aria-label="' . esc_attr__('Honeill Media Duplicate Manager sections', 'honeill-media-duplicate-manager') . '">';
+
+        foreach ($tabs as $slug => $label) {
+            printf(
+                '<a href="%s" class="nav-tab %s"%s>%s</a>',
+                esc_url(self::admin_url($slug)),
+                $active === $slug ? 'nav-tab-active' : '',
+                $active === $slug ? ' aria-current="page"' : '',
+                esc_html($label)
+            );
+        }
+
+        echo '</nav>';
+    }
+
+    private static function render_exact_tab(): void
+    {
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('Exact Duplicate Scan', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p>' . esc_html__('Exact duplicates are files with the same SHA-256 hash — byte-for-byte identical files. Their WordPress attachment IDs may still be used in different places, so references are repointed before deleting.', 'honeill-media-duplicate-manager') . '</p>';
+        self::render_scan_form('honeill_mdm_scan_exact', self::SHA_META);
+        echo '</section>';
+
+        self::render_groups(self::get_exact_duplicate_groups(), 'exact');
+    }
+
+    private static function render_similar_tab(): void
+    {
+        $distance = self::get_visual_distance();
+
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('Similar Image Scan', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p>' . esc_html__('Similar images are matched by visual hash distance. Always review these manually before deleting — different crops or edits can look alike.', 'honeill-media-duplicate-manager') . '</p>';
+        self::render_scan_form('honeill_mdm_scan_visual', self::VISUAL_META, self::VISUAL_SKIP_META);
+
+        echo '<form class="honeill-mdm-reset-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Clear every visual fingerprint and scan all images again? Duplicate groups will be empty until the scan has run.', 'honeill-media-duplicate-manager') . '">';
+        self::nonce_field('honeill_mdm_reset_visual');
+        echo '<input type="hidden" name="action" value="honeill_mdm_reset_visual">';
+        echo '<p class="honeill-mdm-muted">' . esc_html__('Images scanned by version 0.5 or earlier have no detail or colour information, which helps keep logos and icons apart. Start again to fingerprint everything with the current method.', 'honeill-media-duplicate-manager') . ' ';
+        submit_button(__('Start the similar scan again', 'honeill-media-duplicate-manager'), 'link', 'submit', false, array('id' => ''));
+        echo '</p></form>';
+        echo '</section>';
+
+        $skipped_reason = self::get_key('skipped');
+        if ($skipped_reason !== '') {
+            self::render_skipped_list($skipped_reason);
+            return;
+        }
+
+        $capped = false;
+        $groups = self::get_similar_groups($distance, $capped);
+        $kind = self::get_key('kind', 'all');
+        self::render_kind_filter($groups, $kind);
+        if ($kind !== 'all') {
+            $groups = array_filter($groups, static function (array $ids) use ($kind): bool {
+                return self::group_kind($ids) === $kind;
+            });
+        }
+        self::render_groups($groups, 'similar');
+
+        if ($capped) {
+            /* translators: %d: maximum number of distinct image signatures compared per pass. */
+            echo '<section class="honeill-mdm-empty"><p>' . esc_html(sprintf(__('Note: only the first %d distinct image signatures were compared this pass. Tighten "Visual match strictness" to narrow results on very large libraries.', 'honeill-media-duplicate-manager'), self::MAX_DISTINCT_HASHES)) . '</p></section>';
+        }
+    }
+
+    private static function render_settings_tab(): void
+    {
+        $distance = self::get_visual_distance();
+        $batch = self::get_batch_size();
+        $deep = self::is_deep_usage();
+        $delete_mode = self::get_delete_mode();
+        $ignored = array_merge(array_keys(self::get_ignored_signatures()), self::get_dismissed_sets());
+
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('Settings', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        self::nonce_field('honeill_mdm_save_settings');
+        echo '<input type="hidden" name="action" value="honeill_mdm_save_settings">';
+        echo '<table class="form-table" role="presentation">';
+
+        echo '<tr><th scope="row"><label for="honeill-mdm-visual-distance">' . esc_html__('Visual match strictness', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<input id="honeill-mdm-visual-distance" type="number" min="1" max="20" name="visual_distance" value="' . esc_attr((string) $distance) . '">';
+        echo '<p class="description">' . esc_html__('Lower is stricter. Start at 6. Increase only if too few similar images are found.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '</td></tr>';
+
+        echo '<tr><th scope="row"><label for="honeill-mdm-batch-size">' . esc_html__('Scan batch size', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<input id="honeill-mdm-batch-size" type="number" min="10" max="300" name="batch_size" value="' . esc_attr((string) $batch) . '">';
+        echo '<p class="description">' . esc_html__('Images processed per request. Lower this if scans time out on large images or slow hosting.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '</td></tr>';
+
+        echo '<tr><th scope="row">' . esc_html__('When deleting duplicates', 'honeill-media-duplicate-manager') . '</th><td>';
+        echo '<fieldset><legend class="screen-reader-text">' . esc_html__('When deleting duplicates', 'honeill-media-duplicate-manager') . '</legend>';
+        echo '<label><input type="radio" name="delete_mode" value="delete"' . checked($delete_mode, 'delete', false) . '> ' . esc_html(self::uses_trash() ? __('Repoint references, then move the duplicates to the bin (this site keeps a media bin).', 'honeill-media-duplicate-manager') : __('Repoint references, then permanently delete the duplicate files.', 'honeill-media-duplicate-manager')) . '</label><br>';
+        echo '<label><input type="radio" name="delete_mode" value="repoint"' . checked($delete_mode, 'repoint', false) . '> ' . esc_html__('Safe mode: repoint references only and keep the files (delete them yourself later). The default for new installs.', 'honeill-media-duplicate-manager') . '</label>';
+        echo '</fieldset>';
+        echo '</td></tr>';
+
+        echo '<tr><th scope="row">' . esc_html__('Deep usage scan', 'honeill-media-duplicate-manager') . '</th><td>';
+        echo '<label><input type="checkbox" name="deep_usage" value="1"' . checked($deep, true, false) . '> ' . esc_html__('Also scan term meta and user meta when counting usage (for example category images and author fields). Post content, post meta and options, including ACF fields inside repeaters, flexible content and options pages, are always counted. Slower on big sites.', 'honeill-media-duplicate-manager') . '</label>';
+        echo '</td></tr>';
+
+        echo '</table>';
+        submit_button(__('Save Settings', 'honeill-media-duplicate-manager'), 'primary', 'submit', true, array('id' => ''));
+        echo '</form>';
+        echo '</section>';
+
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('Usage statistics', 'honeill-media-duplicate-manager') . '</h2>';
+        Honeill_MDM_Telemetry::render_setting();
+        echo '</section>';
+
+        if (!empty($ignored)) {
+            echo '<section class="honeill-mdm-panel">';
+            echo '<h2>' . esc_html__('Dismissed groups', 'honeill-media-duplicate-manager') . '</h2>';
+            /* translators: %d: number of duplicate groups currently hidden. */
+            echo '<p>' . esc_html(sprintf(_n('%d group is hidden as "not duplicates".', '%d groups are hidden as "not duplicates".', count($ignored), 'honeill-media-duplicate-manager'), count($ignored))) . '</p>';
+            echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+            self::nonce_field('honeill_mdm_reset_ignored');
+            echo '<input type="hidden" name="action" value="honeill_mdm_reset_ignored">';
+            submit_button(__('Show dismissed groups again', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false, array('id' => ''));
+            echo '</form>';
+            echo '</section>';
+        }
+    }
+
+    private static function render_scan_form(string $action, string $done_meta, string $skip_meta = ''): void
+    {
+        $total = self::count_image_attachments();
+        $done = self::count_meta_rows($done_meta);
+        $skipped = $skip_meta ? self::count_meta_rows($skip_meta) : 0;
+        $remaining = max(0, $total - $done - $skipped);
+        $auto = self::get_flag('honeill_mdm_auto') && $remaining > 0;
+
+        $pct = $total > 0 ? (int) floor((($done + $skipped) / $total) * 100) : 100;
+
+        echo '<form class="honeill-mdm-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-honeill-mdm-scan="' . esc_attr($action) . '"' . ($auto ? ' data-honeill-mdm-autosubmit="1"' : '') . '>';
+        self::nonce_field($action);
+        echo '<input type="hidden" name="action" value="' . esc_attr($action) . '">';
+        if ($auto) {
+            echo '<input type="hidden" name="scan_all" value="1">';
+        }
+
+        echo '<div class="honeill-mdm-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
+        /* translators: 1: number of images indexed so far, 2: total number of images. */
+        $label = __('Indexed %1$s of %2$s images', 'honeill-media-duplicate-manager');
+        echo '<p><strong class="honeill-mdm-scan-count" data-label="' . esc_attr($label) . '">' . esc_html(sprintf($label, number_format_i18n(min($done + $skipped, $total)), number_format_i18n($total))) . '</strong>';
+        echo '</p>';
+        /* translators: %s: number of images still to be scanned. */
+        $remaining_label = __('Remaining: %s', 'honeill-media-duplicate-manager');
+        echo '<p class="honeill-mdm-scan-remaining" data-label="' . esc_attr($remaining_label) . '">' . esc_html(sprintf($remaining_label, number_format_i18n($remaining))) . '</p>';
+
+        if ($remaining > 0) {
+            submit_button(__('Scan next batch', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false, array('id' => ''));
+            echo ' ';
+            submit_button(__('Scan all remaining', 'honeill-media-duplicate-manager'), 'primary', 'scan_all', false, array('id' => ''));
+        } else {
+            echo '<p class="honeill-mdm-muted">' . esc_html__('Nothing left to scan. Re-run after uploading new images.', 'honeill-media-duplicate-manager') . '</p>';
+        }
+        echo '<p class="honeill-mdm-scan-status" role="status"></p>';
+        echo '</form>';
+
+        if ($skipped > 0) {
+            self::render_skip_breakdown($skipped);
+        }
+    }
+
+    /** @return array<string,string> */
+    private static function skip_reason_labels(): array
+    {
+        return array(
+            'missing' => __('File missing on disk', 'honeill-media-duplicate-manager'),
+            'unsupported' => __('File type not supported (for example SVG)', 'honeill-media-duplicate-manager'),
+            'toolarge' => __('Too large to open on this server', 'honeill-media-duplicate-manager'),
+            'memory' => __('Ran out of memory or time while opening', 'honeill-media-duplicate-manager'),
+            'corrupt' => __('Could not be read (damaged, or a format this server can\'t open)', 'honeill-media-duplicate-manager'),
+            'unknown' => __('Skipped by an earlier version (reason not recorded)', 'honeill-media-duplicate-manager'),
+        );
+    }
+
+    /** @return array<string,int> reason => count */
+    private static function count_skip_reasons(): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live tally for the scan panel.
+        $rows = $wpdb->get_results($wpdb->prepare("SELECT meta_value AS reason, COUNT(DISTINCT post_id) AS total FROM {$wpdb->postmeta} WHERE meta_key = %s GROUP BY meta_value", self::VISUAL_SKIP_META));
+
+        $counts = array();
+        $labels = self::skip_reason_labels();
+        foreach ($rows as $row) {
+            $reason = isset($labels[(string) $row->reason]) ? (string) $row->reason : 'unknown';
+            $counts[$reason] = ($counts[$reason] ?? 0) + (int) $row->total;
+        }
+        arsort($counts);
+
+        return $counts;
+    }
+
+    private static function render_skip_breakdown(int $skipped): void
+    {
+        $labels = self::skip_reason_labels();
+
+        echo '<div class="honeill-mdm-skips">';
+        /* translators: %d: number of images that could not be fingerprinted. */
+        echo '<p><strong>' . esc_html(sprintf(_n('%d image could not be fingerprinted:', '%d images could not be fingerprinted:', $skipped, 'honeill-media-duplicate-manager'), $skipped)) . '</strong></p><ul>';
+        foreach (self::count_skip_reasons() as $reason => $count) {
+            $url = self::admin_url('similar', array('skipped' => $reason));
+            echo '<li><a href="' . esc_url($url) . '">' . esc_html($labels[$reason]) . '</a>: ' . esc_html(number_format_i18n($count)) . '</li>';
+        }
+        echo '</ul>';
+
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        self::nonce_field('honeill_mdm_retry_skipped');
+        echo '<input type="hidden" name="action" value="honeill_mdm_retry_skipped">';
+        submit_button(__('Retry all skipped images', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false, array('id' => ''));
+        echo '</form></div>';
+    }
+
+    /** The images skipped for one reason, so they can be checked by hand. */
+    private static function render_skipped_list(string $reason): void
+    {
+        global $wpdb;
+
+        $labels = self::skip_reason_labels();
+        if (!isset($labels[$reason])) {
+            return;
+        }
+
+        $per_page = 50;
+        $page = max(1, self::get_int('paged') ?: 1);
+        $known = array_diff(array_keys($labels), array('unknown'));
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Admin listing; the IN() placeholders are generated from a fixed list.
+        if ($reason === 'unknown') {
+            $in = implode(',', array_fill(0, count($known), '%s'));
+            $where = $wpdb->prepare("meta_key = %s AND meta_value NOT IN ($in)", array_merge(array(self::VISUAL_SKIP_META), $known));
+        } else {
+            $where = $wpdb->prepare('meta_key = %s AND meta_value = %s', self::VISUAL_SKIP_META, $reason);
+        }
+        $total = (int) $wpdb->get_var("SELECT COUNT(DISTINCT post_id) FROM {$wpdb->postmeta} WHERE {$where}");
+        $ids = array_map('absint', $wpdb->get_col($wpdb->prepare("SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE {$where} ORDER BY post_id ASC LIMIT %d OFFSET %d", $per_page, ($page - 1) * $per_page)));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+
+        echo '<section class="honeill-mdm-panel">';
+        echo '<p><a href="' . esc_url(self::admin_url('similar')) . '">&larr; ' . esc_html__('Back to similar images', 'honeill-media-duplicate-manager') . '</a></p>';
+        /* translators: 1: reason images were skipped, 2: number of images. */
+        echo '<h2>' . esc_html(sprintf(__('Skipped: %1$s (%2$s)', 'honeill-media-duplicate-manager'), $labels[$reason], number_format_i18n($total))) . '</h2>';
+
+        echo '<div class="honeill-mdm-scroll" role="region" tabindex="0" aria-label="' . esc_attr__('Skipped images', 'honeill-media-duplicate-manager') . '"><table class="widefat striped"><thead><tr>';
+        foreach (array(__('ID', 'honeill-media-duplicate-manager'), __('File', 'honeill-media-duplicate-manager'), __('Type', 'honeill-media-duplicate-manager'), __('Dimensions', 'honeill-media-duplicate-manager'), __('File size', 'honeill-media-duplicate-manager')) as $heading) {
+            echo '<th scope="col">' . esc_html($heading) . '</th>';
+        }
+        echo '</tr></thead><tbody>';
+        foreach ($ids as $id) {
+            $file = (string) get_attached_file($id);
+            $details = self::image_details($id);
+            $edit = get_edit_post_link($id);
+            echo '<tr><td>' . ($edit ? '<a href="' . esc_url($edit) . '">' . esc_html((string) $id) . '</a>' : esc_html((string) $id)) . '</td>';
+            echo '<td><code>' . esc_html($file !== '' ? wp_basename($file) : '—') . '</code></td>';
+            echo '<td>' . esc_html($details['type']) . '</td>';
+            echo '<td>' . esc_html($details['dimensions']) . '</td>';
+            echo '<td>' . esc_html($file !== '' && is_readable($file) ? size_format((int) filesize($file)) : '—') . '</td></tr>';
+        }
+        echo '</tbody></table></div>';
+
+        $pages = (int) ceil($total / $per_page);
+        if ($pages > 1) {
+            $links = paginate_links(array(
+                'base' => add_query_arg('paged', '%#%', self::admin_url('similar', array('skipped' => $reason))),
+                'format' => '',
+                'current' => $page,
+                'total' => $pages,
+            ));
+            echo '<nav class="honeill-mdm-pagination">' . wp_kses_post((string) $links) . '</nav>';
+        }
+
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        self::nonce_field('honeill_mdm_retry_skipped');
+        echo '<input type="hidden" name="action" value="honeill_mdm_retry_skipped">';
+        echo '<input type="hidden" name="reason" value="' . esc_attr($reason) . '">';
+        submit_button(__('Retry these images', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false, array('id' => ''));
+        echo '</form></section>';
+    }
+
+    /** Type and pixel dimensions, from the attachment's metadata or, failing that, the file itself. */
+    private static function image_details(int $id): array
+    {
+        $meta = wp_get_attachment_metadata($id);
+        $width = isset($meta['width']) ? (int) $meta['width'] : 0;
+        $height = isset($meta['height']) ? (int) $meta['height'] : 0;
+
+        if (!$width || !$height) {
+            $file = (string) get_attached_file($id);
+            $dims = $file !== '' && is_readable($file) ? @getimagesize($file) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- unreadable files just show no dimensions
+            if (is_array($dims)) {
+                $width = (int) $dims[0];
+                $height = (int) $dims[1];
+            }
+        }
+
+        $mime = (string) get_post_mime_type($id);
+
+        return array(
+            'width' => $width,
+            'height' => $height,
+            'dimensions' => $width && $height ? $width . ' × ' . $height : '—',
+            'type' => $mime !== '' ? strtoupper((string) preg_replace('#^image/#', '', $mime)) : '—',
+        );
+    }
+
+    public static function retry_skipped(): void
+    {
+        self::verify_action('honeill_mdm_retry_skipped');
+        global $wpdb;
+
+        $reason = self::post_key('reason');
+        if ($reason !== '' && isset(self::skip_reason_labels()[$reason])) {
+            // Versions before 0.6 stored "1" instead of a reason.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Clearing this plugin's own bookkeeping meta.
+            $wpdb->delete($wpdb->postmeta, array('meta_key' => self::VISUAL_SKIP_META, 'meta_value' => $reason === 'unknown' ? '1' : $reason));
+        } else {
+            delete_post_meta_by_key(self::VISUAL_SKIP_META);
+        }
+
+        wp_safe_redirect(self::admin_url('similar', array('honeill_mdm_notice' => 'skips_cleared')));
+        exit;
+    }
+
+    /** Forget every visual fingerprint, so the similar scan starts again with the current method. */
+    public static function reset_visual(): void
+    {
+        self::verify_action('honeill_mdm_reset_visual');
+
+        delete_post_meta_by_key(self::VISUAL_META);
+        delete_post_meta_by_key(self::VISUAL_INFO_META);
+        delete_post_meta_by_key(self::VISUAL_SKIP_META);
+
+        wp_safe_redirect(self::admin_url('similar', array('honeill_mdm_notice' => 'visual_reset')));
+        exit;
+    }
+}

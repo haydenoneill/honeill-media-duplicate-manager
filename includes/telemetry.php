@@ -14,19 +14,19 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-final class Honeill_Media_Duplicate_Manager_Telemetry
+final class Honeill_MDM_Telemetry
 {
     const ENDPOINT = 'https://plugin-telemetry.haydenoneill.co.uk/api/v1/';
     const PRIVACY_URL = 'https://plugin-telemetry.haydenoneill.co.uk/privacy';
     const SLUG = 'honeill-media-duplicate-manager';
-    const OPTION = 'honeill_media_duplicate_manager_telemetry';        // '' = not asked yet, 'yes', 'no'
-    const OPTION_ID = 'honeill_media_duplicate_manager_install_id';    // random UUID, created on opt-in
-    const COUNTS = 'honeill_media_duplicate_manager_telemetry_counts'; // '' = not asked, 'yes', 'no': feature counts too
-    const CRON = 'honeill_media_duplicate_manager_telemetry_send';
-    const ACTION = 'honeill_media_duplicate_manager_telemetry';
-    const FORGET_PENDING = 'honeill_media_duplicate_manager_telemetry_forget'; // an erase request still to confirm: array(id, tries)
-    const FORGET_CRON = 'honeill_media_duplicate_manager_telemetry_forget';
-    const USER_LATER = 'honeill_media_duplicate_manager_telemetry_later'; // user meta: when "dismiss" was clicked
+    const OPTION = 'honeill_mdm_telemetry';        // '' = not asked yet, 'yes', 'no'
+    const OPTION_ID = 'honeill_mdm_install_id';    // random UUID, created on opt-in
+    const COUNTS = 'honeill_mdm_telemetry_counts'; // '' = not asked, 'yes', 'no': feature counts too
+    const CRON = 'honeill_mdm_telemetry_send';
+    const ACTION = 'honeill_mdm_telemetry';
+    const FORGET_PENDING = 'honeill_mdm_telemetry_forget'; // an erase request still to confirm: array(id, tries)
+    const FORGET_CRON = 'honeill_mdm_telemetry_forget';
+    const USER_LATER = 'honeill_mdm_telemetry_later'; // user meta: when "dismiss" was clicked
     const LATER_PERIOD = 90 * DAY_IN_SECONDS;
     // Shared by every Honeill plugin: "No thanks" in one stops them all asking; dismissing hides them all for a while.
     const SUITE_DECLINED = 'honeill_plugins_telemetry_declined';
@@ -169,7 +169,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         if (!in_array($hook, self::$screens, true) || self::open_question() === '') {
             return;
         }
-        $handle = self::SLUG . '-telemetry';
+        $handle = 'honeill-mdm-telemetry';
         wp_register_script($handle, '', array(), self::$version, true);
         wp_enqueue_script($handle);
         wp_add_inline_script($handle, "document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('.notice-dismiss'),n=b&&b.closest('[data-honeill-telemetry]');if(!n||!window.fetch){return;}var d=new FormData();d.append('action',n.getAttribute('data-action'));d.append('_wpnonce',n.getAttribute('data-nonce'));d.append('choice','later');fetch(n.getAttribute('data-url'),{method:'POST',body:d,credentials:'same-origin',headers:{Accept:'application/json'}});});");
@@ -275,25 +275,25 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         $server = preg_match('/^[A-Za-z][A-Za-z0-9._-]*/', $server, $m) ? $m[0] : '';
 
         return array(
-            'install_id'      => (string) get_option(self::OPTION_ID, ''),
-            'plugin'          => self::SLUG,
-            'plugin_version'  => self::$version,
-            'site_url'        => home_url('/'),
-            'wp_version'      => get_bloginfo('version'),
-            'php_version'     => PHP_VERSION,
-            'mysql_version'   => method_exists($wpdb, 'db_server_info') ? (string) $wpdb->db_server_info() : '',
-            'locale'          => get_locale(),
-            'multisite'       => is_multisite(),
-            'users'           => (int) $users,
-            'posts'           => isset($posts->publish) ? (int) $posts->publish : 0,
-            'pages'           => isset($pages->publish) ? (int) $pages->publish : 0,
-            'media'           => isset($media->inherit) ? (int) $media->inherit : 0,
+            'install_id' => (string) get_option(self::OPTION_ID, ''),
+            'plugin' => self::SLUG,
+            'plugin_version' => self::$version,
+            'site_url' => home_url('/'),
+            'wp_version' => get_bloginfo('version'),
+            'php_version' => PHP_VERSION,
+            'mysql_version' => method_exists($wpdb, 'db_server_info') ? (string) $wpdb->db_server_info() : '',
+            'locale' => get_locale(),
+            'multisite' => is_multisite(),
+            'users' => (int) $users,
+            'posts' => isset($posts->publish) ? (int) $posts->publish : 0,
+            'pages' => isset($pages->publish) ? (int) $pages->publish : 0,
+            'media' => isset($media->inherit) ? (int) $media->inherit : 0,
             'server_software' => substr($server, 0, 64),
-            'theme'           => (string) wp_get_theme()->get('Name'),
-            'memory_limit'    => (string) ini_get('memory_limit'), // PHP's own limit (WP_MEMORY_LIMIT is always defined, so it said nothing)
+            'theme' => (string) wp_get_theme()->get('Name'),
+            'memory_limit' => (string) ini_get('memory_limit'), // PHP's own limit (WP_MEMORY_LIMIT is always defined, so it said nothing)
             // Only with the separate yes. The plugin adds its counts through this filter; the server keeps
             // only the counts it lists for this plugin and drops anything else.
-            'metrics'         => self::shares_counts() ? (array) apply_filters('honeill_media_duplicate_manager_telemetry_metrics', array()) : null,
+            'metrics' => self::shares_counts() ? (array) apply_filters('honeill_mdm_telemetry_metrics', array()) : null,
         );
     }
 
@@ -306,7 +306,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         wp_safe_remote_post(self::ENDPOINT . 'report', array(
             'timeout' => 10,
             'headers' => array('Content-Type' => 'application/json'),
-            'body'    => wp_json_encode(self::payload()),
+            'body' => wp_json_encode(self::payload()),
         ));
     }
 
@@ -349,7 +349,7 @@ final class Honeill_Media_Duplicate_Manager_Telemetry
         $response = wp_safe_remote_post(self::ENDPOINT . 'forget', array(
             'timeout' => 5,
             'headers' => array('Content-Type' => 'application/json'),
-            'body'    => wp_json_encode(array('install_id' => $id, 'plugin' => self::SLUG)),
+            'body' => wp_json_encode(array('install_id' => $id, 'plugin' => self::SLUG)),
         ));
         $code = (int) wp_remote_retrieve_response_code($response);
         return !is_wp_error($response) && $code >= 200 && $code < 300;
