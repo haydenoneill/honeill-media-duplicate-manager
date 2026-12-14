@@ -19,8 +19,8 @@
 		if (!hadFocus) {
 			return;
 		}
-		var area = button.closest('.honeill-group, .honeill-bulk, form, .honeill-panel') || document;
-		var target = area.querySelector('[role="status"]') || document.querySelector('.honeill-wrap h1');
+		var area = button.closest('.honeill-mdm-group, .honeill-mdm-bulk, form, .honeill-mdm-panel') || document;
+		var target = area.querySelector('[role="status"]') || document.querySelector('.honeill-mdm-wrap h1');
 		if (target) {
 			if (!target.hasAttribute('tabindex')) {
 				target.setAttribute('tabindex', '-1');
@@ -34,7 +34,7 @@
 	 * ---------------------------------------------------------------- */
 
 	function notice(message, type) {
-		var wrap = document.querySelector('.honeill-wrap');
+		var wrap = document.querySelector('.honeill-mdm-wrap');
 		if (!wrap) {
 			return;
 		}
@@ -60,7 +60,7 @@
 			box.remove();
 		});
 		box.appendChild(close);
-		wrap.insertBefore(box, wrap.querySelector('.honeill-tabs'));
+		wrap.insertBefore(box, wrap.querySelector('.honeill-mdm-tabs'));
 	}
 
 	function post(action, data) {
@@ -101,7 +101,7 @@
 		}
 		var next = section.nextElementSibling;
 		section.remove();
-		var target = next && next.classList.contains('honeill-group') ? next.querySelector('h2') : document.querySelector('.honeill-bulk');
+		var target = next && next.classList.contains('honeill-mdm-group') ? next.querySelector('h2') : document.querySelector('.honeill-mdm-bulk');
 		if (target) {
 			target.setAttribute('tabindex', '-1');
 			target.focus();
@@ -132,7 +132,7 @@
 
 	function masterCard(form) {
 		var radio = form ? form.querySelector('input[name="keep_id"]:checked') : null;
-		return radio ? radio.closest('.honeill-card') : null;
+		return radio ? radio.closest('.honeill-mdm-card') : null;
 	}
 
 	function syncGroup(form) {
@@ -141,11 +141,11 @@
 		var masterHash = master ? master.getAttribute('data-hash') : '';
 		var mode = modeOf(form);
 
-		form.querySelectorAll('.honeill-card').forEach(function (card) {
+		form.querySelectorAll('.honeill-mdm-card').forEach(function (card) {
 			var isMaster = card.getAttribute('data-id') === masterId;
 			var del = card.querySelector('input[name="merge_ids[]"]');
-			var match = card.querySelector('.honeill-card__match');
-			var compare = card.querySelector('.honeill-compare-open');
+			var match = card.querySelector('.honeill-mdm-card__match');
+			var compare = card.querySelector('.honeill-mdm-compare-open');
 
 			card.classList.toggle('is-master', isMaster);
 			if (compare) {
@@ -178,7 +178,7 @@
 	}
 
 	function useSuggested(form) {
-		var section = form.closest('.honeill-group');
+		var section = form.closest('.honeill-mdm-group');
 		var suggested = section ? section.getAttribute('data-suggested') : null;
 		var radio = suggested ? form.querySelector('input[name="keep_id"][value="' + suggested + '"]') : null;
 		if (radio) {
@@ -202,7 +202,7 @@
 	// A big group is merged over several requests: the server stops after a few seconds and sends back
 	// the copies it hasn't reached, which go straight back to it.
 	function mergeForm(form) {
-		var box = form.querySelector('.honeill-merge-status');
+		var box = form.querySelector('.honeill-mdm-merge-status');
 
 		function send(body) {
 			return post('honeill_mdm_merge', body).then(function (data) {
@@ -227,7 +227,7 @@
 					box.textContent = '';
 				}
 				if (result.done > 0) {
-					removeGroup(form.closest('.honeill-group'));
+					removeGroup(form.closest('.honeill-mdm-group'));
 				}
 				return data;
 			});
@@ -249,7 +249,7 @@
 				if (!box.checked) {
 					return;
 				}
-				var card = box.closest('.honeill-card');
+				var card = box.closest('.honeill-mdm-card');
 				var radio = card ? card.querySelector('input[name="keep_id"]') : null;
 				if (radio && radio.checked) {
 					var others = form.querySelectorAll('input[name="keep_id"]');
@@ -264,7 +264,7 @@
 			});
 		});
 
-		var selectOthers = form.querySelector('.honeill-select-others');
+		var selectOthers = form.querySelector('.honeill-mdm-select-others');
 		if (selectOthers) {
 			selectOthers.addEventListener('click', function () {
 				form.querySelectorAll('input[name="merge_ids[]"]').forEach(function (box) {
@@ -275,7 +275,7 @@
 			});
 		}
 
-		var clear = form.querySelector('.honeill-clear');
+		var clear = form.querySelector('.honeill-mdm-clear');
 		if (clear) {
 			clear.addEventListener('click', function () {
 				form.querySelectorAll('input[name="merge_ids[]"]').forEach(function (box) {
@@ -323,7 +323,7 @@
 
 	function dismissForm(form) {
 		return post('honeill_mdm_dismiss', new window.FormData(form)).then(function (result) {
-			removeGroup(form.closest('.honeill-group'));
+			removeGroup(form.closest('.honeill-mdm-group'));
 			return result;
 		});
 	}
@@ -353,8 +353,8 @@
 	 * ---------------------------------------------------------------- */
 
 	function selectedGroups() {
-		return Array.prototype.slice.call(document.querySelectorAll('.honeill-group')).filter(function (section) {
-			var box = section.querySelector('.honeill-bulk-select');
+		return Array.prototype.slice.call(document.querySelectorAll('.honeill-mdm-group')).filter(function (section) {
+			var box = section.querySelector('.honeill-mdm-bulk-select');
 			return box && box.checked;
 		});
 	}
@@ -389,11 +389,11 @@
 			bar.hidden = true;
 			return;
 		}
-		var status = bar.querySelector('.honeill-bulk__status');
-		var all = bar.querySelector('.honeill-bulk-all');
+		var status = bar.querySelector('.honeill-mdm-bulk__status');
+		var all = bar.querySelector('.honeill-mdm-bulk-all');
 
 		all.addEventListener('change', function () {
-			document.querySelectorAll('.honeill-bulk-select').forEach(function (box) {
+			document.querySelectorAll('.honeill-mdm-bulk-select').forEach(function (box) {
 				box.checked = all.checked;
 			});
 		});
@@ -406,7 +406,7 @@
 			return true;
 		}
 
-		var merge = bar.querySelector('.honeill-bulk-merge');
+		var merge = bar.querySelector('.honeill-mdm-bulk-merge');
 		if (merge) {
 			merge.addEventListener('click', function () {
 				var groups = selectedGroups();
@@ -415,7 +415,7 @@
 				}
 				disable(merge);
 				runInSequence(groups, function (section) {
-					var form = section.querySelector('.honeill-merge-form');
+					var form = section.querySelector('.honeill-mdm-merge-form');
 					useSuggested(form);
 					return mergeForm(form);
 				}, status, L.mergingGroup).then(function (totals) {
@@ -426,7 +426,7 @@
 			});
 		}
 
-		var dismiss = bar.querySelector('.honeill-bulk-dismiss');
+		var dismiss = bar.querySelector('.honeill-mdm-bulk-dismiss');
 		dismiss.addEventListener('click', function () {
 			var groups = selectedGroups();
 			if (noSelection(groups) || !window.confirm(format(L.confirmBulkDismiss, groups.length))) {
@@ -434,7 +434,7 @@
 			}
 			disable(dismiss);
 			runInSequence(groups, function (section) {
-				return dismissForm(section.querySelector('.honeill-dismiss-form'));
+				return dismissForm(section.querySelector('.honeill-mdm-dismiss-form'));
 			}, status, L.keepingGroup).then(function (totals) {
 				dismiss.disabled = false;
 				status.textContent = '';
@@ -442,7 +442,7 @@
 			});
 		});
 
-		var mergeAll = bar.querySelector('.honeill-merge-all');
+		var mergeAll = bar.querySelector('.honeill-mdm-merge-all');
 		if (mergeAll) {
 			mergeAll.addEventListener('click', function () {
 				if (!window.confirm(t(L.deleteMode === 'repoint' ? L.confirmMergeAllRepoint : L.confirmMergeAll))) {
@@ -478,7 +478,7 @@
 						if (data.type !== 'success') {
 							incomplete++;
 						}
-						document.querySelectorAll('.honeill-group').forEach(function (section) {
+						document.querySelectorAll('.honeill-mdm-group').forEach(function (section) {
 							if (section.getAttribute('data-signature') === data.signature && data.result && data.result.done > 0) {
 								section.remove();
 							}
@@ -531,11 +531,11 @@
 			send()
 				.then(function (result) {
 					notice(result.message, result.type);
-					var section = form.closest('.honeill-group');
+					var section = form.closest('.honeill-mdm-group');
 					if (result.remove) {
 						removeGroup(section);
 					} else if (form.querySelector('input[name="task"][value="regenerate"]')) {
-						var warning = section ? section.querySelector('.honeill-card__warning') : null;
+						var warning = section ? section.querySelector('.honeill-mdm-card__warning') : null;
 						if (warning) {
 							warning.remove();
 						}
@@ -558,8 +558,8 @@
 			bar.hidden = true;
 			return;
 		}
-		var status = bar.querySelector('.honeill-bulk__status');
-		bar.querySelectorAll('.honeill-thumbs-all').forEach(function (button) {
+		var status = bar.querySelector('.honeill-mdm-bulk__status');
+		bar.querySelectorAll('.honeill-mdm-thumbs-all').forEach(function (button) {
 			button.addEventListener('click', function () {
 				var task = button.getAttribute('data-task');
 				var confirmText = { regenerate: L.confirmThumbsRegenerate, keep: L.confirmThumbsKeep, del: L.confirmThumbsDelete };
@@ -580,7 +580,7 @@
 							handled.push(data.parent);
 						}
 						if (data.remove) {
-							document.querySelectorAll('.honeill-family').forEach(function (section) {
+							document.querySelectorAll('.honeill-mdm-family').forEach(function (section) {
 								if (section.getAttribute('data-parent') === data.parent) {
 									section.remove();
 								}
@@ -613,7 +613,7 @@
 	 * ---------------------------------------------------------------- */
 
 	function initUnused(form) {
-		var all = form.querySelector('.honeill-unused-all');
+		var all = form.querySelector('.honeill-mdm-unused-all');
 		if (all) {
 			all.addEventListener('change', function () {
 				form.querySelectorAll('input[name="ids[]"]').forEach(function (box) {
@@ -665,22 +665,22 @@
 	 * ---------------------------------------------------------------- */
 
 	function initCompare() {
-		var dialog = document.querySelector('.honeill-compare');
+		var dialog = document.querySelector('.honeill-mdm-compare');
 		if (!dialog) {
 			return;
 		}
 		if (typeof dialog.showModal !== 'function') {
-			document.querySelectorAll('.honeill-compare-open').forEach(function (button) {
+			document.querySelectorAll('.honeill-mdm-compare-open').forEach(function (button) {
 				button.remove();
 			});
 			return;
 		}
 
-		var stage = dialog.querySelector('.honeill-compare__stage');
-		var fade = dialog.querySelector('.honeill-compare__fade');
+		var stage = dialog.querySelector('.honeill-mdm-compare__stage');
+		var fade = dialog.querySelector('.honeill-mdm-compare__fade');
 		var range = fade.querySelector('input');
-		var masterImg = dialog.querySelector('.honeill-compare__master');
-		var copyImg = dialog.querySelector('.honeill-compare__copy');
+		var masterImg = dialog.querySelector('.honeill-mdm-compare__master');
+		var copyImg = dialog.querySelector('.honeill-mdm-compare__copy');
 		var opener = null;
 
 		function setView(view) {
@@ -693,11 +693,11 @@
 		}
 
 		document.addEventListener('click', function (e) {
-			var button = e.target.closest ? e.target.closest('.honeill-compare-open') : null;
+			var button = e.target.closest ? e.target.closest('.honeill-mdm-compare-open') : null;
 			if (!button) {
 				return;
 			}
-			var card = button.closest('.honeill-card');
+			var card = button.closest('.honeill-mdm-card');
 			var master = masterCard(button.closest('form'));
 			if (!card || !master) {
 				return;
@@ -705,10 +705,10 @@
 			opener = button;
 			masterImg.src = master.getAttribute('data-large');
 			masterImg.alt = t(L.masterText);
-			dialog.querySelector('.honeill-compare__master-info').textContent = master.getAttribute('data-info');
+			dialog.querySelector('.honeill-mdm-compare__master-info').textContent = master.getAttribute('data-info');
 			copyImg.src = card.getAttribute('data-large');
 			copyImg.alt = t(L.copyText);
-			dialog.querySelector('.honeill-compare__copy-info').textContent = card.getAttribute('data-info');
+			dialog.querySelector('.honeill-mdm-compare__copy-info').textContent = card.getAttribute('data-info');
 			setView('side');
 			dialog.showModal();
 		});
@@ -721,7 +721,7 @@
 		range.addEventListener('input', function () {
 			copyImg.style.opacity = String(range.value / 100);
 		});
-		dialog.querySelector('.honeill-compare__close').addEventListener('click', function () {
+		dialog.querySelector('.honeill-mdm-compare__close').addEventListener('click', function () {
 			dialog.close();
 		});
 		dialog.addEventListener('close', function () {
@@ -736,7 +736,7 @@
 	 * ---------------------------------------------------------------- */
 
 	function initAutoScan() {
-		var form = document.querySelector('form[data-honeill-autosubmit="1"]');
+		var form = document.querySelector('form[data-honeill-mdm-autosubmit="1"]');
 		if (!form) {
 			return;
 		}
@@ -751,7 +751,7 @@
 	}
 
 	function initConfirmForms() {
-		document.querySelectorAll('form[data-confirm]:not(.honeill-ajax-form)').forEach(function (form) {
+		document.querySelectorAll('form[data-confirm]:not(.honeill-mdm-ajax-form)').forEach(function (form) {
 			form.addEventListener('submit', function (e) {
 				if (!window.confirm(form.getAttribute('data-confirm'))) {
 					e.preventDefault();
@@ -767,7 +767,7 @@
 		if (!window.fetch) {
 			return;
 		}
-		document.querySelectorAll('form[data-honeill-scan]').forEach(function (form) {
+		document.querySelectorAll('form[data-honeill-mdm-scan]').forEach(function (form) {
 			var all = form.querySelector('[type="submit"][name="scan_all"]');
 			if (!all) {
 				return;
@@ -780,10 +780,10 @@
 	}
 
 	function runBackgroundScan(form, all) {
-		var status = form.querySelector('.honeill-scan-status');
-		var count = form.querySelector('.honeill-scan-count');
-		var bar = form.querySelector('.honeill-progress span');
-		var left = form.querySelector('.honeill-scan-remaining');
+		var status = form.querySelector('.honeill-mdm-scan-status');
+		var count = form.querySelector('.honeill-mdm-scan-count');
+		var bar = form.querySelector('.honeill-mdm-progress span');
+		var left = form.querySelector('.honeill-mdm-scan-remaining');
 		var nonce = form.querySelector('[name="_wpnonce"]');
 		var buttons = form.querySelectorAll('[type="submit"]');
 		var stopped = false;
@@ -817,7 +817,7 @@
 		}
 
 		function step() {
-			post('honeill_mdm_scan_step', { scan: form.getAttribute('data-honeill-scan'), _wpnonce: nonce ? nonce.value : '' })
+			post('honeill_mdm_scan_step', { scan: form.getAttribute('data-honeill-mdm-scan'), _wpnonce: nonce ? nonce.value : '' })
 				.then(function (d) {
 					if (bar) {
 						bar.style.width = (d.total ? Math.floor((d.done / d.total) * 100) : 100) + '%';
@@ -853,10 +853,10 @@
 	}
 
 	function initCopyButtons() {
-		document.querySelectorAll('[data-honeill-copy]').forEach(function (button) {
+		document.querySelectorAll('[data-honeill-mdm-copy]').forEach(function (button) {
 			button.addEventListener('click', function () {
-				var field = document.getElementById(button.getAttribute('data-honeill-copy'));
-				var status = button.parentNode.querySelector('.honeill-copied');
+				var field = document.getElementById(button.getAttribute('data-honeill-mdm-copy'));
+				var status = button.parentNode.querySelector('.honeill-mdm-copied');
 				var fallback = function () {
 					field.select();
 					document.execCommand('copy');
@@ -878,12 +878,12 @@
 	}
 
 	document.addEventListener('DOMContentLoaded', function () {
-		document.querySelectorAll('.honeill-merge-form').forEach(initMergeForm);
-		document.querySelectorAll('.honeill-dismiss-form').forEach(initDismissForm);
-		document.querySelectorAll('.honeill-bulk:not(.honeill-thumbs-bulk)').forEach(initBulk);
-		document.querySelectorAll('.honeill-thumbs-bulk').forEach(initThumbsBulk);
-		document.querySelectorAll('.honeill-ajax-form').forEach(initAjaxForm);
-		document.querySelectorAll('.honeill-unused-form').forEach(initUnused);
+		document.querySelectorAll('.honeill-mdm-merge-form').forEach(initMergeForm);
+		document.querySelectorAll('.honeill-mdm-dismiss-form').forEach(initDismissForm);
+		document.querySelectorAll('.honeill-mdm-bulk:not(.honeill-mdm-thumbs-bulk)').forEach(initBulk);
+		document.querySelectorAll('.honeill-mdm-thumbs-bulk').forEach(initThumbsBulk);
+		document.querySelectorAll('.honeill-mdm-ajax-form').forEach(initAjaxForm);
+		document.querySelectorAll('.honeill-mdm-unused-form').forEach(initUnused);
 		initCompare();
 		initConfirmForms();
 		initCopyButtons();

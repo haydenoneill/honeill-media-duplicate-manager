@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.13.0
+Stable tag: 0.14.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -43,6 +43,26 @@ It is built for big libraries: the usage check reads your site once for every th
 
 **Disclaimer:** You use this plugin entirely at your own risk. Always keep a current backup of your database and uploads, and double-check your site before and after merging. The author accepts no responsibility or liability for any data loss or site issues.
 
+**An example**
+
+A photographer's site has 9,000 images after three redesigns and two imports, and backups have become slow. The Overview tab shows 2.1 GB of exact copies. One scan and one "merge every group" later, in Safe mode, every page shows the same pictures from one copy each; after checking the site, the copies are deleted and the space comes back.
+
+== How to use it ==
+
+1. Take a full backup of your database and uploads.
+2. Go to **Media → Honeill Media Duplicate Manager**. On the **Overview** tab, click **Check all remaining** to see how much space your images use and what could be freed.
+3. On **Exact Duplicates**, click **Scan all remaining**. In each group, check the suggested master (the copy to keep), tick the copies to merge and click the button.
+4. New installs are in **Safe mode**: pages are moved to the master and no file is deleted, so **Undo the last merge** always works. When you're happy, choose deletion in **Settings** and merge again to free the space.
+5. Then try **Similar Images** (always check these by eye), **Imported Thumbnails** and **Unused Media**.
+
+Every setting is explained on the plugin's **Help** tab, along with fixes for the common problems.
+
+== For developers ==
+
+Two actions run after a merge and after any clean-up (`honeill_mdm_merged`, `honeill_mdm_cleaned`), the clean-up history and totals can be read from PHP, and `wp honeill-mdm` shows the figures and diagnostics from WP-CLI. Examples are on the plugin's Help tab, and the full reference, including everything a merge repoints, is in the [developer documentation on GitHub](https://github.com/haydenoneill/honeill-media-duplicate-manager#readme).
+
+Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the `Honeill_Media_Duplicate_Manager` class) still work and are deprecated.
+
 == External services ==
 
 * **Service:** Honeill plugin usage statistics (`https://plugin-telemetry.haydenoneill.co.uk/api/v1/report` and `/api/v1/forget`), run by the plugin's author.
@@ -54,13 +74,8 @@ It is built for big libraries: the usage check reads your site once for every th
 
 == Installation ==
 
-1. Upload the `honeill-media-duplicate-manager` folder to `/wp-content/plugins/`, or install the ZIP via Plugins > Add New > Upload Plugin.
-2. Activate the plugin through the Plugins menu in WordPress.
-3. Go to **Media > Honeill Media Duplicate Manager**.
-4. Measure disk usage on the Overview page.
-5. Run the Exact Duplicate scan to completion, review a group, choose a master, tick the copies to merge, and merge (or merge every group using the suggested masters). New installs start in Safe mode, which keeps the copies' files; choose deletion in Settings when you're happy.
-6. Run the Similar Image scan and review matches manually.
-7. Check the Imported Thumbnails and Unused Media tabs.
+1. In your WordPress dashboard, go to **Plugins → Add New**, search for "Honeill Media Duplicate Manager", then click **Install Now** and **Activate**.
+2. Go to **Media → Honeill Media Duplicate Manager** and follow "How to use it" above, or the Getting started steps on the plugin's Help tab.
 
 == Frequently Asked Questions ==
 
@@ -108,6 +123,10 @@ Yes. The Overview tab shows every clean-up: when it happened, who ran it, what w
 
 The Diagnostics tab. It records problems by default, such as images that couldn't be read or copies WordPress refused to delete, and you can switch on more detail for 24 hours while you look into it. "Copy for support" gives you everything as plain text. Site Health also flags problems from the last 24 hours.
 
+= Where do I find help? =
+
+On the Help tab under Media → Honeill Media Duplicate Manager: getting started, every setting explained, and fixes for common problems. If you're still stuck, ask on the plugin's support forum on WordPress.org.
+
 == Screenshots ==
 
 1. Exact duplicate groups with a suggested master, per-copy delete controls and bulk actions.
@@ -115,6 +134,18 @@ The Diagnostics tab. It records problems by default, such as images that couldn'
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.14.0 =
+* New: a Help tab with getting started, every setting and term explained, troubleshooting, privacy and everything for developers in one place.
+* For developers: the last of the long names now start `honeill_mdm_` (the `honeill_mdm_merged` and `honeill_mdm_cleaned` actions, the log filters) and the main class is `Honeill_MDM`. The earlier `honeill_media_duplicate_manager_…` names and the `Honeill_Media_Duplicate_Manager` class keep working and are deprecated.
+* Your diagnostics, usage statistics choice and scheduled clean-up move to the new names by themselves the first time the site loads after updating. Settings and scan results are untouched.
+* Faster: the diagnostics level setting loads with the site's other settings, saving a database query whenever the plugin writes to its log.
+* Privacy: WordPress's Export Personal Data and Erase Personal Data tools now cover the clean-up history, which records which administrator ran each clean-up.
+* Accessibility: the two forms on the Diagnostics tab no longer share an element ID.
+* The Diagnostics tab now confirms when the logging level is saved or the log is cleared.
+* Accessibility: on a phone, wide tables (what could be freed, latest clean-ups, unused media, skipped images) now scroll inside their own box, which keyboard users can reach, instead of making the whole page scroll sideways.
+* The message shown when a scan or a disk usage measurement finishes no longer says that images were indexed when it measured or checked something else.
+* The plugin's code is split into smaller files by area. Nothing about how scans and merges work has changed.
 
 = 0.13.0 =
 * Much faster on big libraries: the usage check reads the site once per thousand images instead of searching it once per image (in testing, 10,000 images took about 10 seconds instead of about two hours), the duplicate lists no longer search the site once per image shown, and searches compare text byte for byte.
@@ -260,6 +291,9 @@ The Diagnostics tab. It records problems by default, such as images that couldn'
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.14.0 =
+Adds a Help tab. For developers, the remaining long names now start honeill_mdm_; the old names keep working, and nothing needs doing.
 
 = 0.13.0 =
 Much faster on big libraries, Elementor support, and a fix for galleries that list several images. Settings move to their new names automatically.

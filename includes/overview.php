@@ -1,0 +1,436 @@
+<?php
+/**
+ * Disk space and the Overview tab: file sizes, the survey scans, what could be saved, the clean-up history,
+ * and the figures shared by the dashboard, WP-CLI and usage statistics.
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+trait Honeill_MDM_Overview
+{
+    /**
+     * Every file on disk that belongs to an attachment: the main file, its generated sizes, the original
+     * of a "scaled" upload and any backups from image edits.
+     *
+     * @return string[]
+     */
+    private static function attachment_files(int $id): array
+    {
+        $file = (string) get_attached_file($id);
+        if ($file === '') {
+            return array();
+        }
+
+        $dir = dirname($file);
+        $files = array($file);
+        $meta = wp_get_attachment_metadata($id);
+        if (is_array($meta)) {
+            foreach ((array) ($meta['sizes'] ?? array()) as $size) {
+                if (!empty($size['file'])) {
+                    $files[] = $dir . '/' . wp_basename($size['file']);
+                }
+            }
+            if (!empty($meta['original_image'])) {
+                $files[] = $dir . '/' . wp_basename((string) $meta['original_image']);
+            }
+        }
+        $backups = get_post_meta($id, '_wp_attachment_backup_sizes', true);
+        if (is_array($backups)) {
+            foreach ($backups as $backup) {
+                if (!empty($backup['file'])) {
+                    $files[] = $dir . '/' . wp_basename($backup['file']);
+                }
+            }
+        }
+
+        return array_values(array_unique(array_map('wp_normalize_path', $files)));
+    }
+
+    /** @param string[] $files */
+    private static function bytes_of(array $files): int
+    {
+        $bytes = 0;
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                $bytes += (int) filesize($file);
+            }
+        }
+        return $bytes;
+    }
+
+    private static function attachment_bytes(int $id): int
+    {
+        return self::bytes_of(self::attachment_files($id));
+    }
+
+    /** Disk usage of an attachment, from the last measurement if there is one. */
+    private static function stored_bytes(int $id): int
+    {
+        $stored = get_post_meta($id, self::BYTES_META, true);
+        return $stored !== '' ? (int) $stored : self::attachment_bytes($id);
+    }
+
+    /** Attachments of every type (not just images) that haven't got $meta_key yet. */
+    private static function get_attachments_without(string $meta_key, int $limit): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Batched scan query; progress must reflect live data.
+        return array_map('absint', $wpdb->get_col($wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p
+            WHERE p.post_type = 'attachment'
+                AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key = %s)
+            ORDER BY p.ID ASC LIMIT %d",
+            $meta_key,
+            $limit
+        )));
+    }
+
+    private static function count_attachments(): int
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live count for the overview.
+        return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'attachment'");
+    }
+
+    /** Measure the disk space of every attachment (fast: file sizes only). */
+    public static function scan_bytes(): void
+    {
+        self::verify_action('honeill_mdm_scan_bytes');
+        self::survey_step(self::BYTES_META, self::SCAN_TIME_BUDGET);
+        self::redirect_after_survey('overview', self::BYTES_META);
+    }
+
+    /**
+     * Count where every attachment is used, with the same checks a merge uses to repoint references
+     * (post content, all post meta including ACF fields, options, term and user meta). Slow on big sites,
+     * so it runs in batches and the results are kept.
+     */
+    public static function scan_usage(): void
+    {
+        self::verify_action('honeill_mdm_scan_usage');
+        self::survey_step(self::USAGE_META, self::SCAN_TIME_BUDGET);
+        self::redirect_after_survey('unused', self::USAGE_META);
+    }
+
+    /** One time-boxed slice of a survey: disk usage (BYTES_META) or where attachments are used (USAGE_META). */
+    private static function survey_step(string $meta_key, float $budget): int
+    {
+        $deadline = microtime(true) + $budget;
+        if ($meta_key === self::USAGE_META) {
+            return self::usage_survey_step($deadline);
+        }
+        $finished = 0;
+        $chunk = $meta_key === self::BYTES_META ? 500 : self::get_batch_size();
+        while (microtime(true) < $deadline) {
+            $ids = self::get_attachments_without($meta_key, $chunk);
+            if (!$ids) {
+                break;
+            }
+            update_meta_cache('post', $ids);
+            foreach ($ids as $id) {
+                update_post_meta($id, $meta_key, self::attachment_bytes($id));
+                $finished++;
+                if (microtime(true) >= $deadline) {
+                    break 2;
+                }
+            }
+        }
+        return $finished;
+    }
+
+    /**
+     * One time-boxed slice of the usage check: a usage pass over the next batch of unchecked attachments,
+     * carried on from where the last request stopped. Counts are saved when the pass has read everything.
+     *
+     * @return int Attachments finished.
+     */
+    private static function usage_survey_step(float $deadline): int
+    {
+        $state = get_option(self::OPT_USAGE_PASS, null);
+        if (!is_array($state) || empty($state['ids']) || !isset($state['table'], $state['cursor'], $state['counts'])) {
+            $ids = self::get_attachments_without(self::USAGE_META, self::USAGE_PASS_SIZE);
+            if (!$ids) {
+                delete_option(self::OPT_USAGE_PASS);
+                return 0;
+            }
+            $state = self::new_usage_pass($ids, true);
+        }
+
+        if (!self::run_usage_pass($state, $deadline)) {
+            update_option(self::OPT_USAGE_PASS, $state, false);
+            return 0;
+        }
+        delete_option(self::OPT_USAGE_PASS);
+
+        $finished = 0;
+        foreach ($state['ids'] as $id) {
+            if (get_post_type((int) $id) === 'attachment') {
+                update_post_meta((int) $id, self::USAGE_META, (int) ($state['counts'][$id] ?? 0));
+                $finished++;
+            }
+        }
+        return $finished;
+    }
+
+    /**
+     * Background "Scan all": one time-boxed slice of the named scan, then the progress the page
+     * shows. Same capability and nonce as the scan's own form.
+     */
+    public static function ajax_scan_step(): void
+    {
+        $scan = self::post_key('scan');
+        if (!in_array($scan, self::STEP_SCANS, true)) {
+            wp_send_json_error(array('message' => __('Unknown scan.', 'honeill-media-duplicate-manager')), 400);
+        }
+        self::verify_ajax($scan);
+
+        $budget = (float) self::STEP_TIME_BUDGET;
+        switch ($scan) {
+            case 'honeill_mdm_scan_exact':
+                self::exact_step($budget);
+                $total = self::count_image_attachments();
+                $done = min($total, self::count_meta_rows(self::SHA_META));
+                break;
+            case 'honeill_mdm_scan_visual':
+                self::visual_step($budget);
+                $total = self::count_image_attachments();
+                $done = min($total, self::count_meta_rows(self::VISUAL_META) + self::count_meta_rows(self::VISUAL_SKIP_META));
+                break;
+            case 'honeill_mdm_scan_thumbnails':
+                self::thumbnails_step($budget);
+                $total = self::count_variant_candidates();
+                $done = min($total, self::count_meta_rows(self::VARIANT_META));
+                break;
+            default:
+                $meta = $scan === 'honeill_mdm_scan_bytes' ? self::BYTES_META : self::USAGE_META;
+                self::survey_step($meta, $budget);
+                $total = self::count_attachments();
+                $done = min($total, self::count_meta_rows($meta));
+        }
+
+        wp_send_json_success(array('done' => $done, 'total' => $total, 'remaining' => max(0, $total - $done)));
+    }
+
+    private static function redirect_after_survey(string $tab, string $meta_key): void
+    {
+        $remaining = self::count_attachments() - self::count_meta_rows($meta_key);
+        $args = array('honeill_mdm_notice' => $remaining > 0 ? 'survey_batch' : 'scan_complete');
+        if ($remaining > 0 && self::post_flag('scan_all')) {
+            $args['honeill_mdm_auto'] = 1;
+        }
+        wp_safe_redirect(self::admin_url($tab, $args));
+        exit;
+    }
+
+    /** Forget stored usage counts, so the usage check starts again. */
+    public static function reset_usage(): void
+    {
+        self::verify_action('honeill_mdm_reset_usage');
+        delete_post_meta_by_key(self::USAGE_META);
+        delete_option(self::OPT_USAGE_PASS);
+        wp_safe_redirect(self::admin_url('unused', array('honeill_mdm_notice' => 'usage_reset')));
+        exit;
+    }
+
+    /** A survey's progress bar and buttons (shared by disk usage and usage checks). */
+    private static function render_survey_form(string $action, string $meta_key, string $label_done, string $button_next, string $button_all): bool
+    {
+        $total = self::count_attachments();
+        $done = min($total, self::count_meta_rows($meta_key));
+        $remaining = max(0, $total - $done);
+        $auto = self::get_flag('honeill_mdm_auto') && $remaining > 0;
+        $pct = $total > 0 ? (int) floor($done / $total * 100) : 100;
+
+        echo '<form class="honeill-mdm-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-honeill-mdm-scan="' . esc_attr($action) . '"' . ($auto ? ' data-honeill-mdm-autosubmit="1"' : '') . '>';
+        self::nonce_field($action);
+        echo '<input type="hidden" name="action" value="' . esc_attr($action) . '">';
+        if ($auto) {
+            echo '<input type="hidden" name="scan_all" value="1">';
+        }
+        echo '<div class="honeill-mdm-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
+        echo '<p><strong class="honeill-mdm-scan-count" data-label="' . esc_attr($label_done) . '">' . esc_html(sprintf($label_done, number_format_i18n($done), number_format_i18n($total))) . '</strong></p>';
+        if ($remaining > 0) {
+            submit_button($button_next, 'secondary', 'submit', false, array('id' => ''));
+            echo ' ';
+            submit_button($button_all, 'primary', 'scan_all', false, array('id' => ''));
+        }
+        echo '<p class="honeill-mdm-scan-status" role="status"></p>';
+        echo '</form>';
+
+        return $remaining === 0;
+    }
+
+    private static function render_overview_tab(): void
+    {
+        global $wpdb;
+
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('Overview', 'honeill-media-duplicate-manager') . '</h2>';
+        /* translators: 1: attachments measured, 2: total attachments. */
+        $measured = self::render_survey_form('honeill_mdm_scan_bytes', self::BYTES_META, __('Disk usage measured for %1$s of %2$s attachments', 'honeill-media-duplicate-manager'), __('Measure next batch', 'honeill-media-duplicate-manager'), __('Measure all', 'honeill-media-duplicate-manager'));
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Summary figures for the overview.
+        $total_bytes = (int) $wpdb->get_var($wpdb->prepare("SELECT COALESCE(SUM(CAST(meta_value AS UNSIGNED)), 0) FROM {$wpdb->postmeta} WHERE meta_key = %s", self::BYTES_META));
+        $unused = $wpdb->get_row($wpdb->prepare(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(CAST(b.meta_value AS UNSIGNED)), 0) AS bytes
+            FROM {$wpdb->postmeta} u LEFT JOIN {$wpdb->postmeta} b ON b.post_id = u.post_id AND b.meta_key = %s
+            WHERE u.meta_key = %s AND u.meta_value = '0'",
+            self::BYTES_META,
+            self::USAGE_META
+        ));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        echo '<div class="honeill-mdm-stats">';
+        self::render_stat(__('Attachments', 'honeill-media-duplicate-manager'), number_format_i18n(self::count_attachments()), '');
+        self::render_stat(__('Disk used by attachments', 'honeill-media-duplicate-manager'), size_format($total_bytes, 1) ?: '0 B', $measured ? '' : __('so far — measuring isn\'t finished', 'honeill-media-duplicate-manager'));
+        self::render_stat(__('Freed by this plugin', 'honeill-media-duplicate-manager'), size_format((int) get_option(self::OPT_FREED, 0), 1) ?: '0 B', __('running total', 'honeill-media-duplicate-manager'));
+        echo '</div></section>';
+
+        // Grouping a big library takes a few seconds, so the estimates are kept until something changes.
+        $state = md5(implode('|', array(self::count_meta_rows(self::SHA_META), self::count_meta_rows(self::VISUAL_META), count(self::get_dismissed_sets()), (int) get_option(self::OPT_FREED, 0), self::count_attachments(), self::get_visual_distance())));
+        $savings = get_transient('honeill_mdm_overview');
+        if (!is_array($savings) || ($savings['state'] ?? '') !== $state) {
+            $capped = false;
+            $savings = array(
+                'state' => $state,
+                'exact' => self::potential_savings(self::get_exact_duplicate_groups()),
+                'similar' => self::potential_savings(self::get_similar_groups(self::get_visual_distance(), $capped)),
+            );
+            set_transient('honeill_mdm_overview', $savings, DAY_IN_SECONDS);
+        }
+
+        $categories = array(
+            'exact' => array(__('Exact duplicates', 'honeill-media-duplicate-manager'), $savings['exact'], __('Byte-for-byte copies. Safe to merge.', 'honeill-media-duplicate-manager')),
+            'similar' => array(__('Similar images', 'honeill-media-duplicate-manager'), $savings['similar'], __('Review each group by eye before merging.', 'honeill-media-duplicate-manager')),
+        );
+        $thumbs = self::variant_totals();
+        $categories['thumbnails'] = array(__('Imported thumbnails', 'honeill-media-duplicate-manager'), array('count' => $thumbs['count'], 'bytes' => $thumbs['bytes']), __('Up to this much, if the files are deleted too.', 'honeill-media-duplicate-manager'));
+        $categories['unused'] = array(__('Unused media', 'honeill-media-duplicate-manager'), array('count' => $unused ? (int) $unused->total : 0, 'bytes' => $unused ? (int) $unused->bytes : 0), __('Attachments with no references found. Check before deleting.', 'honeill-media-duplicate-manager'));
+
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('What could be freed', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p class="honeill-mdm-muted">' . esc_html__('Estimates from the latest scans. An image can be in more than one category, so the figures can overlap. Run a scan on its tab to fill in a category.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<div class="honeill-mdm-scroll" role="region" tabindex="0" aria-label="' . esc_attr__('What could be freed', 'honeill-media-duplicate-manager') . '"><table class="widefat striped honeill-mdm-overview"><thead><tr>';
+        echo '<th scope="col">' . esc_html__('Category', 'honeill-media-duplicate-manager') . '</th>';
+        echo '<th scope="col">' . esc_html__('Attachments that could go', 'honeill-media-duplicate-manager') . '</th>';
+        echo '<th scope="col">' . esc_html__('Space', 'honeill-media-duplicate-manager') . '</th>';
+        echo '<th scope="col">' . esc_html__('Notes', 'honeill-media-duplicate-manager') . '</th></tr></thead><tbody>';
+        foreach ($categories as $tab => $row) {
+            echo '<tr><th scope="row"><a href="' . esc_url(self::admin_url($tab)) . '">' . esc_html($row[0]) . '</a></th>';
+            echo '<td>' . esc_html(number_format_i18n($row[1]['count'])) . '</td>';
+            echo '<td>' . esc_html(size_format($row[1]['bytes'], 1) ?: '0 B') . '</td>';
+            echo '<td>' . esc_html($row[2]) . '</td></tr>';
+        }
+        echo '</tbody></table></div></section>';
+
+        self::render_history_panel();
+    }
+
+    /** What has been cleaned up and when: totals for 30 days and all time, and the latest runs. */
+    private static function render_history_panel(): void
+    {
+        $history = self::cleanup_history();
+        $month = self::cleanup_totals(time() - 30 * DAY_IN_SECONDS);
+        $labels = array(
+            'merge' => __('Duplicates merged', 'honeill-media-duplicate-manager'),
+            'repoint' => __('Duplicates repointed (files kept)', 'honeill-media-duplicate-manager'),
+            'unused' => __('Unused media deleted', 'honeill-media-duplicate-manager'),
+            'thumbnails' => __('Imported thumbnails cleaned up', 'honeill-media-duplicate-manager'),
+        );
+
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('Clean-up history', 'honeill-media-duplicate-manager') . '</h2>';
+        if (!$history) {
+            echo '<p class="honeill-mdm-muted">' . esc_html__('Nothing cleaned up yet. Each merge, unused-media deletion and thumbnail clean-up will be listed here with the space it freed.', 'honeill-media-duplicate-manager') . '</p></section>';
+            return;
+        }
+        echo '<div class="honeill-mdm-stats">';
+        /* translators: %s: number of clean-ups. */
+        self::render_stat(__('Freed in the last 30 days', 'honeill-media-duplicate-manager'), size_format($month['bytes'], 1) ?: '0 B', sprintf(_n('%s clean-up', '%s clean-ups', $month['runs'], 'honeill-media-duplicate-manager'), number_format_i18n($month['runs'])));
+        self::render_stat(__('Records removed in the last 30 days', 'honeill-media-duplicate-manager'), number_format_i18n($month['count']), '');
+        echo '</div>';
+        echo '<div class="honeill-mdm-scroll" role="region" tabindex="0" aria-label="' . esc_attr__('Latest clean-ups', 'honeill-media-duplicate-manager') . '"><table class="widefat striped"><caption class="screen-reader-text">' . esc_html__('Latest clean-ups, newest first', 'honeill-media-duplicate-manager') . '</caption><thead><tr>';
+        echo '<th scope="col">' . esc_html__('When', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('What', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Records', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Space freed', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('By', 'honeill-media-duplicate-manager') . '</th></tr></thead><tbody>';
+        foreach (array_slice($history, 0, 10) as $entry) {
+            $user = !empty($entry['user']) ? get_userdata((int) $entry['user']) : false;
+            echo '<tr><td>' . esc_html(wp_date(get_option('date_format') . ' ' . get_option('time_format'), (int) $entry['time'])) . '</td>';
+            echo '<td>' . esc_html($labels[$entry['type']] ?? $entry['type']) . '</td>';
+            echo '<td>' . esc_html(number_format_i18n((int) $entry['count'])) . '</td>';
+            echo '<td>' . esc_html(size_format((int) $entry['bytes'], 1) ?: '0 B') . '</td>';
+            echo '<td>' . esc_html($user ? $user->display_name : '—') . '</td></tr>';
+        }
+        echo '</tbody></table></div></section>';
+    }
+
+    /**
+     * The feature counts sent with usage statistics, only when the site agreed to share them. Totals
+     * only: never file names, image addresses or who ran a clean-up.
+     *
+     * @param array<string,mixed> $metrics
+     * @return array<string,mixed>
+     */
+    public static function telemetry_metrics($metrics): array
+    {
+        $month = self::cleanup_totals(time() - 30 * DAY_IN_SECONDS);
+        $library = self::image_library();
+
+        return array_merge((array) $metrics, array(
+            'images_indexed' => self::count_meta_rows(self::SHA_META),
+            'cleanups_30d' => $month['runs'],
+            'records_removed_30d' => $month['count'],
+            'bytes_freed_30d' => $month['bytes'],
+            'bytes_freed_total' => (int) get_option(self::OPT_FREED, 0),
+            'delete_mode' => self::get_delete_mode(),
+            'image_library' => $library,
+        ));
+    }
+
+    /** @return array<string,mixed> figures for WP-CLI and integrations */
+    public static function stats(): array
+    {
+        $all = self::cleanup_totals(0);
+        $month = self::cleanup_totals(time() - 30 * DAY_IN_SECONDS);
+        return array(
+            'attachments' => self::count_attachments(),
+            'freed_total_bytes' => (int) get_option(self::OPT_FREED, 0),
+            'freed_30_days_bytes' => $month['bytes'],
+            'cleanups_30_days' => $month['runs'],
+            'records_removed_recorded' => $all['count'],
+            'image_library' => self::image_library(),
+        );
+    }
+
+    private static function render_stat(string $label, string $value, string $note): void
+    {
+        echo '<div class="honeill-mdm-stat"><span class="honeill-mdm-stat__label">' . esc_html($label) . '</span><span class="honeill-mdm-stat__value">' . esc_html($value) . '</span>';
+        if ($note !== '') {
+            echo '<span class="honeill-mdm-stat__note">' . esc_html($note) . '</span>';
+        }
+        echo '</div>';
+    }
+
+    /**
+     * What merging every group would free: every image except the one kept (the largest is assumed
+     * kept, so the estimate errs low).
+     *
+     * @param array<string,int[]> $groups
+     * @return array{count:int,bytes:int}
+     */
+    private static function potential_savings(array $groups): array
+    {
+        $count = 0;
+        $bytes = 0;
+        foreach ($groups as $ids) {
+            $sizes = array_map(array(__CLASS__, 'stored_bytes'), $ids);
+            rsort($sizes);
+            array_shift($sizes);
+            $count += count($sizes);
+            $bytes += array_sum($sizes);
+        }
+        return array('count' => $count, 'bytes' => $bytes);
+    }
+}

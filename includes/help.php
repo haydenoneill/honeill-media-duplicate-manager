@@ -1,0 +1,175 @@
+<?php
+/**
+ * The Help tab: getting started, each setting in plain English, troubleshooting, privacy, everything for
+ * developers, and where to get help. The other screens stay for site owners; code samples live here.
+ *
+ * Shared across the Honeill plugins: everything above honeill_mdm_help_sections() is the same in each copy
+ * apart from the prefix and text domain; honeill_mdm_help_sections() is this plugin's own content.
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+/** The Help tab's address, optionally at one section: start, settings, troubleshooting, privacy, developers or support. */
+function honeill_mdm_help_url($section = '') {
+    return Honeill_MDM::admin_url('help') . ($section === '' ? '' : '#honeill-mdm-help-' . $section);
+}
+
+function honeill_mdm_help_tab() {
+    $sections = honeill_mdm_help_sections();
+    echo '<div class="honeill-mdm-help"><nav class="honeill-mdm-help__nav" aria-label="' . esc_attr__('Help topics', 'honeill-media-duplicate-manager') . '"><ul>';
+    foreach ($sections as $id => $section) {
+        echo '<li><a href="#honeill-mdm-help-' . esc_attr($id) . '">' . esc_html($section['title']) . '</a></li>';
+    }
+    echo '</ul></nav>';
+    foreach ($sections as $id => $section) {
+        echo '<section id="honeill-mdm-help-' . esc_attr($id) . '" aria-labelledby="honeill-mdm-help-' . esc_attr($id) . '-title">';
+        echo '<h2 id="honeill-mdm-help-' . esc_attr($id) . '-title">' . esc_html($section['title']) . '</h2>';
+        echo wp_kses_post($section['html']);
+        if (isset($section['after']) && is_callable($section['after'])) {
+            call_user_func($section['after']); // a form, which wp_kses_post() would strip
+        }
+        echo '</section>';
+    }
+    echo '</div>';
+}
+
+/** @param string[] $steps Plain text, in order. */
+function honeill_mdm_help_steps(array $steps) {
+    return '<ol><li>' . implode('</li><li>', array_map('esc_html', $steps)) . '</li></ol>';
+}
+
+/**
+ * @param array<string,string> $terms Name => explanation, both plain text.
+ * @param bool                 $code  Whether the names are code (hooks, functions, commands).
+ */
+function honeill_mdm_help_terms(array $terms, $code = false) {
+    $html = '<dl>';
+    foreach ($terms as $term => $text) {
+        $html .= '<dt>' . ($code ? '<code>' . esc_html($term) . '</code>' : esc_html($term)) . '</dt><dd>' . esc_html($text) . '</dd>';
+    }
+    return $html . '</dl>';
+}
+
+function honeill_mdm_help_code($code) {
+    return '<pre><code>' . esc_html($code) . '</code></pre>';
+}
+
+/** The usage statistics paragraph of "Privacy and your data": the same promise in every Honeill plugin. */
+function honeill_mdm_help_statistics() {
+    return '<p>' . esc_html__('Usage statistics are off unless an administrator turns them on. When they are on, the plugin sends its author your site address and basic technical details (plugin, WordPress, PHP and database versions, language, theme, web server type, memory limit, and how many users, posts, pages and media items the site has) once a week. Nothing about your visitors or your content is sent. Turning them off, or deleting the plugin, asks for your site\'s data to be erased.', 'honeill-media-duplicate-manager')
+        . ' <a href="' . esc_url(Honeill_MDM_Telemetry::PRIVACY_URL) . '">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></p>';
+}
+
+/** The "Get help" section, the same in every Honeill plugin. */
+function honeill_mdm_help_support($diagnostics_url) {
+    return '<p>' . esc_html__('If something isn\'t working and Troubleshooting above doesn\'t cover it:', 'honeill-media-duplicate-manager') . '</p><ol>'
+        . '<li>' . sprintf(
+            /* translators: %s: link to the Diagnostics tab. */
+            esc_html__('Open %s and copy the text under "Copy for support". Passwords, keys and IP addresses are already removed from it.', 'honeill-media-duplicate-manager'),
+            '<a href="' . esc_url($diagnostics_url) . '">' . esc_html__('Diagnostics', 'honeill-media-duplicate-manager') . '</a>'
+        ) . '</li>'
+        . '<li>' . sprintf(
+            /* translators: %s: link to the support forum. */
+            esc_html__('Post it, with what you expected to happen, on the %s. It\'s free, and the plugin\'s author answers there.', 'honeill-media-duplicate-manager'),
+            '<a href="https://wordpress.org/support/plugin/honeill-media-duplicate-manager/">' . esc_html__('plugin\'s support forum on WordPress.org', 'honeill-media-duplicate-manager') . '</a>'
+        ) . '</li></ol>'
+        . '<p>' . sprintf(
+            /* translators: %s: link to GitHub. */
+            esc_html__('Found a bug, or want to see how something works? The code and its issue list are on %s. Please report security problems privately, through the Security tab there, not on the forum.', 'honeill-media-duplicate-manager'),
+            '<a href="https://github.com/haydenoneill/honeill-media-duplicate-manager">GitHub</a>'
+        ) . '</p>';
+}
+
+/** @return array<string,array{title:string,html:string}> */
+function honeill_mdm_help_sections() {
+    $sections = array();
+
+    $sections['start'] = array(
+        'title' => __('Getting started', 'honeill-media-duplicate-manager'),
+        'html' => '<p>' . esc_html__('This plugin finds images in your media library that are copies of each other, lets you choose which one to keep, points every page that used a copy at the one you kept, and then, if you want, deletes the copies. Take a full backup of your database and uploads before your first clean-up.', 'honeill-media-duplicate-manager') . '</p>'
+            . honeill_mdm_help_steps(array(
+                __('Open the Overview tab and click "Check all remaining". This measures how much space your images take and how much each kind of clean-up could free.', 'honeill-media-duplicate-manager'),
+                __('Open Exact Duplicates and click "Scan all remaining". Keep the page open: it works through the library in steps and shows its progress.', 'honeill-media-duplicate-manager'),
+                __('Look at the first group. The copy suggested as "Master" is the one to keep; choose a different one if you prefer. Tick the copies to merge into it.', 'honeill-media-duplicate-manager'),
+                __('Click the button on the group. New installs are in Safe mode, so pages are moved to the master and the copies are kept: nothing is deleted, and "Undo the last merge" at the top of the page puts everything back.', 'honeill-media-duplicate-manager'),
+                __('Check your site. When you are happy, choose deletion under Settings → "When deleting duplicates" and merge again to remove the copies and free the space.', 'honeill-media-duplicate-manager'),
+                __('Then try Similar Images (resized or re-saved versions of the same picture; always check these by eye), Imported Thumbnails and Unused Media.', 'honeill-media-duplicate-manager'),
+            ))
+            . '<p>' . esc_html__('If a group isn\'t really duplicates, click "Keep all": it won\'t be shown again.', 'honeill-media-duplicate-manager') . '</p>',
+    );
+
+    $sections['settings'] = array(
+        'title' => __('Settings explained', 'honeill-media-duplicate-manager'),
+        'html' => honeill_mdm_help_terms(array(
+            __('Visual match strictness', 'honeill-media-duplicate-manager') => __('How alike two pictures must be to count as "similar". Lower is stricter. Leave it at 6 to begin with; raise it only if obvious look-alikes are being missed, and expect more false matches if you do. After changing it, use "Start the similar scan again".', 'honeill-media-duplicate-manager'),
+            __('Scan batch size', 'honeill-media-duplicate-manager') => __('How many images are checked in one step. Leave it at 75 unless scans stop with a time-out, which can happen with very large images or slow hosting; then lower it.', 'honeill-media-duplicate-manager'),
+            __('When deleting duplicates', 'honeill-media-duplicate-manager') => __('What a merge does with the copies once pages have been moved to the master. Safe mode keeps the files, so a merge can always be undone; it is the default on new installs. The other choice deletes the copies (or moves them to the bin, if your site keeps a media bin) and frees the space.', 'honeill-media-duplicate-manager'),
+            __('Deep usage scan', 'honeill-media-duplicate-manager') => __('When working out where an image is used, also look in category and tag fields and user profile fields. Posts, custom fields (including ACF) and site options are always checked. Turn it on if your theme shows images chosen on categories or user profiles; it is slower on big sites.', 'honeill-media-duplicate-manager'),
+            __('Show dismissed groups again', 'honeill-media-duplicate-manager') => __('Brings back every group you marked "Keep all", so you can look at them afresh.', 'honeill-media-duplicate-manager'),
+            __('Usage statistics', 'honeill-media-duplicate-manager') => __('Whether this site sends the plugin\'s author basic technical details once a week. Off unless you turn it on. See Privacy and your data below.', 'honeill-media-duplicate-manager'),
+            __('What to record (Diagnostics tab)', 'honeill-media-duplicate-manager') => __('How much the plugin writes to its log. "Errors and warnings" is right for everyday use. Choose "Everything" while you look into a problem; it switches itself off after 24 hours.', 'honeill-media-duplicate-manager'),
+        ))
+            . '<h3>' . esc_html__('Words used on the tabs', 'honeill-media-duplicate-manager') . '</h3>'
+            . honeill_mdm_help_terms(array(
+                __('Master', 'honeill-media-duplicate-manager') => __('The copy that is kept. Everything that used the other copies is pointed at it. The suggestion is the copy already used on the site, then the highest resolution, then the oldest.', 'honeill-media-duplicate-manager'),
+                __('Merge', 'honeill-media-duplicate-manager') => __('Move every page, post and setting that uses the ticked copies over to the master, then keep or delete those copies, as chosen in Settings.', 'honeill-media-duplicate-manager'),
+                __('Repoint', 'honeill-media-duplicate-manager') => __('The first half of a merge on its own: pages are moved to the master and no file is deleted.', 'honeill-media-duplicate-manager'),
+                __('Imported thumbnails', 'honeill-media-duplicate-manager') => __('Smaller sizes of a picture that an import or migration added to the media library as items of their own, such as "photo-300x200.jpg" next to "photo.jpg". They can be folded back into the original.', 'honeill-media-duplicate-manager'),
+                __('Unused media', 'honeill-media-duplicate-manager') => __('Items the plugin could find no use of anywhere on the site. Always look before deleting: something used only in a theme file or by another plugin can\'t be seen.', 'honeill-media-duplicate-manager'),
+            )),
+    );
+
+    $sections['troubleshooting'] = array(
+        'title' => __('Troubleshooting', 'honeill-media-duplicate-manager'),
+        'html' => honeill_mdm_help_terms(array(
+            __('A scan stops, or the page shows a time-out', 'honeill-media-duplicate-manager') => __('Click the scan button again: it carries on from where it stopped and never starts over. If it keeps stopping, lower "Scan batch size" in Settings.', 'honeill-media-duplicate-manager'),
+            __('A copy was kept instead of deleted', 'honeill-media-duplicate-manager') => __('Just before deleting a copy the plugin checks once more whether anything might still show it. If something does that it can\'t safely change, such as another plugin\'s custom field or a page builder that stores only the image\'s number, the copy is kept and the message says why. Replace the image by hand where it is used, then merge again.', 'honeill-media-duplicate-manager'),
+            __('An old image still shows after a merge', 'honeill-media-duplicate-manager') => __('Clear your page cache and your page builder\'s own cache (for example Elementor → Tools → Regenerate Files). Some builders keep a rendered copy of each page that only they can refresh.', 'honeill-media-duplicate-manager'),
+            __('"Undo the last merge" isn\'t offered', 'honeill-media-duplicate-manager') => __('Undo needs the copies to still exist: it works in Safe mode, and when your site keeps a media bin. A merge that deleted files for good can only be reversed from a backup. Only the most recent merges are remembered.', 'honeill-media-duplicate-manager'),
+            __('Images are listed as skipped on the Similar Images tab', 'honeill-media-duplicate-manager') => __('The reason is shown next to each: the file is missing from the server, is too large to open in the server\'s memory, or is a type that can\'t be compared by eye (such as SVG). Skipped images are still checked for exact copies. Fix the cause and click "Retry these images".', 'honeill-media-duplicate-manager'),
+            __('Two different pictures were matched as similar', 'honeill-media-duplicate-manager') => __('Similar matches are a suggestion, never a certainty: click "Keep all" on the group. If it happens a lot, lower "Visual match strictness" and start the similar scan again.', 'honeill-media-duplicate-manager'),
+            __('An image I use is listed under Unused Media', 'honeill-media-duplicate-manager') => __('It is used somewhere the plugin can\'t read: hard-coded in a theme file, in another plugin\'s own tables, or in category or profile fields with "Deep usage scan" off. Turn that on and click "Check usage again from the start"; leave anything you aren\'t sure about.', 'honeill-media-duplicate-manager'),
+            __('The numbers on the Overview tab look out of date', 'honeill-media-duplicate-manager') => __('They are measured when you ask, not continuously. Click "Check all remaining" to include images added since the last check.', 'honeill-media-duplicate-manager'),
+            __('Site Health says the plugin can\'t find similar images on this server', 'honeill-media-duplicate-manager') => __('Comparing pictures by eye needs PHP\'s GD or Imagick extension. Ask your host to enable one. Exact duplicates don\'t need either.', 'honeill-media-duplicate-manager'),
+        )),
+    );
+
+    $sections['privacy'] = array(
+        'title' => __('Privacy and your data', 'honeill-media-duplicate-manager'),
+        'html' => '<p>' . esc_html__('Everything happens on your own server. Your images are never uploaded or sent anywhere to be compared, and nothing about your visitors is involved at all.', 'honeill-media-duplicate-manager') . '</p>'
+            . '<p>' . esc_html__('The plugin stores a fingerprint and a file size for each image it has scanned, your settings, a history of clean-ups (when, who ran it, how many items and how much space) and what it needs to undo recent merges. The history names the administrator who ran each clean-up, and WordPress\'s Export Personal Data and Erase Personal Data tools include it.', 'honeill-media-duplicate-manager') . '</p>'
+            . honeill_mdm_help_statistics()
+            . '<p>' . esc_html__('Deleting the plugin removes all of that from this site. It never puts back files that a clean-up deleted.', 'honeill-media-duplicate-manager') . '</p>',
+    );
+
+    $sections['developers'] = array(
+        'title' => __('For developers', 'honeill-media-duplicate-manager'),
+        'html' => '<h3>' . esc_html__('Hooks', 'honeill-media-duplicate-manager') . '</h3>'
+            . honeill_mdm_help_terms(array(
+                'honeill_mdm_merged' => __('Action: after copies are merged into an image. Arguments: the kept attachment ID, the merged IDs, the references that were changed.', 'honeill-media-duplicate-manager'),
+                'honeill_mdm_cleaned' => __('Action: after any clean-up. Arguments: its type (merge, repoint, unused or thumbnails), how many items, how many bytes freed.', 'honeill-media-duplicate-manager'),
+                'honeill_mdm_log_days, honeill_mdm_log_max_rows' => __('Filters: how long diagnostics are kept (30 days) and how many (1,000).', 'honeill-media-duplicate-manager'),
+            ), true)
+            . honeill_mdm_help_code("add_action( 'honeill_mdm_merged', function ( \$keep_id, \$merged_ids, \$references ) {\n    // purge your CDN, or clear a cache keyed on attachment IDs\n}, 10, 3 );")
+            . '<h3>' . esc_html__('Reading the figures', 'honeill-media-duplicate-manager') . '</h3>'
+            . honeill_mdm_help_code("\$stats = Honeill_MDM::stats();\n\$history = Honeill_MDM::cleanup_history(); // latest 100 clean-ups, newest first\n\$totals = Honeill_MDM::cleanup_totals( strtotime( '-30 days' ) ); // count, bytes, runs")
+            . '<p>' . esc_html__('The names used before version 0.14.0 (the Honeill_Media_Duplicate_Manager class and the honeill_media_duplicate_manager_merged and _cleaned actions) still work, but are deprecated: move to the new names when you next touch the code.', 'honeill-media-duplicate-manager') . '</p>'
+            . '<h3>WP-CLI</h3>'
+            . honeill_mdm_help_code("wp honeill-mdm stats\nwp honeill-mdm stats --format=json\nwp honeill-mdm diagnostics\nwp honeill-mdm diagnostics clear")
+            . '<p>' . esc_html__('Scans and merges are started from the screen, not the command line, because every deletion is confirmed by a person.', 'honeill-media-duplicate-manager') . '</p>'
+            . '<p>' . sprintf(
+                /* translators: %s: link to the developer documentation. */
+                esc_html__('What gets repointed, and how the plugin is put together, is in the %s.', 'honeill-media-duplicate-manager'),
+                '<a href="https://github.com/haydenoneill/honeill-media-duplicate-manager#readme">' . esc_html__('developer documentation on GitHub', 'honeill-media-duplicate-manager') . '</a>'
+            ) . '</p>',
+    );
+
+    $sections['support'] = array(
+        'title' => __('Get help', 'honeill-media-duplicate-manager'),
+        'html' => honeill_mdm_help_support(Honeill_MDM::admin_url('diagnostics')),
+    );
+
+    return $sections;
+}

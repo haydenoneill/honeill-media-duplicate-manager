@@ -1,0 +1,309 @@
+<?php
+/**
+ * The plugin's main class: its constants and the state shared within a request, the boot that attaches
+ * every hook, the menu and the screen's assets. The methods for each area are in the trait files next
+ * to this one.
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+final class Honeill_MDM
+{
+    use Honeill_MDM_Screen;
+    use Honeill_MDM_Cards;
+    use Honeill_MDM_Scan;
+    use Honeill_MDM_Settings;
+    use Honeill_MDM_Ajax;
+    use Honeill_MDM_Merge;
+    use Honeill_MDM_Usage;
+    use Honeill_MDM_Replace;
+    use Honeill_MDM_Replace_Values;
+    use Honeill_MDM_Groups;
+    use Honeill_MDM_Thumbnails;
+    use Honeill_MDM_Overview;
+    use Honeill_MDM_Diagnostics;
+    use Honeill_MDM_Health;
+    use Honeill_MDM_Unused;
+    use Honeill_MDM_Visual;
+    use Honeill_MDM_Library;
+    use Honeill_MDM_Helpers;
+    use Honeill_MDM_Privacy;
+
+    public const VERSION = HONEILL_MDM_VERSION;
+
+    private const SHA_META = '_honeill_mdm_sha256';
+    /** The main file's size in bytes (0 = unreadable). Only files that share a size are hashed. */
+    private const FSIZE_META = '_honeill_mdm_filesize';
+    private const VISUAL_META = '_honeill_mdm_visual_hash';
+    private const VISUAL_SKIP_META = '_honeill_mdm_visual_skipped';
+    /** "{detail}|{colour}|{ratio}": greyscale entropy x100, colour signature (30 hex digits), width/height x1000. */
+    private const VISUAL_INFO_META = '_honeill_mdm_visual_info';
+    /** Imported thumbnails: the original's attachment ID, "file:{path}" if only its file exists, or "none". */
+    private const VARIANT_META = '_honeill_mdm_variant_of';
+    /** Bytes on disk used by an attachment's files. */
+    private const BYTES_META = '_honeill_mdm_bytes';
+    /** How many places the usage check found an attachment in. */
+    private const USAGE_META = '_honeill_mdm_usage';
+
+    private const OPT_DISTANCE = 'honeill_mdm_visual_distance';
+    private const OPT_BATCH = 'honeill_mdm_batch_size';
+    private const OPT_DEEP_USAGE = 'honeill_mdm_deep_usage';
+    private const OPT_DELETE_MODE = 'honeill_mdm_delete_mode';
+    private const OPT_IGNORED = 'honeill_mdm_ignored_signatures';
+    /** Sets of attachment IDs marked "not duplicates of each other" (kept across re-scans). */
+    private const OPT_DISMISSED = 'honeill_mdm_dismissed_sets';
+    /** Running total of disk space freed, in bytes. */
+    private const OPT_FREED = 'honeill_mdm_space_freed';
+    /** The most recent clean-ups (merges, unused deletions, thumbnail clean-ups), newest first. */
+    private const OPT_HISTORY = 'honeill_mdm_cleanup_history';
+    private const HISTORY_SIZE = 100;
+    /** The last merges, oldest first, with everything each one changed, so the newest can be undone. */
+    private const OPT_UNDO = 'honeill_mdm_undo';
+    private const UNDO_SIZE = 10;
+    /** Largest undo journal kept, in bytes (serialised). */
+    private const UNDO_MAX_BYTES = 4194304;
+    private const OPT_VERSION = 'honeill_mdm_version';
+    /** The usage check in progress: the attachments being counted, where the read has got to and the counts so far. */
+    private const OPT_USAGE_PASS = 'honeill_mdm_usage_pass';
+    /** Attachments counted by one usage pass (one read of every table). */
+    private const USAGE_PASS_SIZE = 1000;
+    /** Rows read per query by a usage pass. */
+    private const PASS_ROWS = 2000;
+    /** Seconds per merge request: well inside a 30-second PHP limit. A bigger group carries on in the next request. */
+    private const MERGE_TIME_BUDGET = 10;
+    /** Names used before 0.13, moved to the ones above on upgrade. */
+    private const LEGACY_OPTIONS = array(
+        'honeill_visual_distance' => self::OPT_DISTANCE,
+        'honeill_batch_size' => self::OPT_BATCH,
+        'honeill_deep_usage' => self::OPT_DEEP_USAGE,
+        'honeill_delete_mode' => self::OPT_DELETE_MODE,
+        'honeill_ignored_signatures' => self::OPT_IGNORED,
+        'honeill_dismissed_sets' => self::OPT_DISMISSED,
+        'honeill_space_freed' => self::OPT_FREED,
+        'honeill_cleanup_history' => self::OPT_HISTORY,
+    );
+    private const LEGACY_META = array(
+        '_honeill_sha256' => self::SHA_META,
+        '_honeill_filesize' => self::FSIZE_META,
+        '_honeill_visual_hash' => self::VISUAL_META,
+        '_honeill_visual_skipped' => self::VISUAL_SKIP_META,
+        '_honeill_visual_info' => self::VISUAL_INFO_META,
+        '_honeill_variant_of' => self::VARIANT_META,
+        '_honeill_bytes' => self::BYTES_META,
+        '_honeill_usage' => self::USAGE_META,
+    );
+
+    private const DEFAULT_BATCH_SIZE = 75;
+    private const DEFAULT_VISUAL_DISTANCE = 6;
+
+    /** Hard cap on distinct visual hashes compared per render (keeps the O(n^2) pass bounded). */
+    /** Safety limit on distinct fingerprints grouped in one pass (bucketing keeps this fast well beyond it). */
+    private const MAX_DISTINCT_HASHES = 100000;
+    private const TABS = array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'settings', 'diagnostics', 'help');
+
+    /** Groups shown per page. */
+    private const GROUPS_PER_PAGE = 20;
+    /** Most images a similar group can hold, so one bad match can't sweep up hundreds. */
+    private const MAX_GROUP_SIZE = 12;
+    /** Fingerprint distance at or below which two images of the same shape count as the same picture. */
+    private const SAME_PICTURE_DISTANCE = 4;
+    /** Detail score (greyscale entropy x100) below which an image counts as low-detail. */
+    private const LOW_DETAIL = 200;
+    /** Largest colour signature difference (summed over 15 channels of 0–255) accepted between two low-detail images. */
+    private const MAX_COLOUR_DISTANCE = 90;
+    /** Soft time budget (seconds) for a single scan request. */
+    private const SCAN_TIME_BUDGET = 20;
+    /** Seconds per background scan request: short enough for any host's timeout and a lively progress bar. */
+    private const STEP_TIME_BUDGET = 5;
+    /** Scans the background loop can drive, by their form action. */
+    private const STEP_SCANS = array('honeill_mdm_scan_exact', 'honeill_mdm_scan_visual', 'honeill_mdm_scan_thumbnails', 'honeill_mdm_scan_bytes', 'honeill_mdm_scan_usage');
+
+    /** @var array<int,int> Per-request usage memo. */
+    private static $usage_memo = array();
+
+    /** @var array<string,string>|null Resized-URL context for the merge in progress. */
+    private static $resized = null;
+
+    /**
+     * True while counting usage (a dry run with no master). Counting is deliberately cautious: anything
+     * that might be a reference to the image counts, so a copy is never deleted while something may still
+     * show it. Rewriting only changes what is certainly a reference.
+     */
+    private static $counting = false;
+
+    /** @var array<int,array>|null What the merge in progress changed (null when not recording). */
+    private static $journal = null;
+
+    /** Upload path (without extension) of the image being repointed or counted, for stored {id, url} image objects. */
+    private static $seed = '';
+
+    /** @var array<int,true> Posts whose Elementor data changed, so their generated CSS is rebuilt. */
+    private static $elementor_posts = array();
+
+    /** Meta keys whose bare-number values may be an image ID (custom fields from plugins other than ACF). */
+    private const MAYBE_IMAGE_KEY = '/(image|img|photo|picture|logo|icon|thumb|banner|background|avatar|media|gallery|attachment|poster|cover|hero|slide)/i';
+
+    /** Filename ending "-{W}x{H}.{ext}" (MySQL REGEXP form, for the candidate query). */
+    private const SIZE_SUFFIX_REGEXP = '-[0-9]+x[0-9]+[.][A-Za-z0-9]+$';
+
+    /** Pixel ceiling for decoding an image in memory (a 50 MP truecolor image needs ~200 MB in GD). */
+    private const MAX_VISUAL_PIXELS = 50000000;
+
+    public static function boot(): void
+    {
+        add_action('admin_menu', array(__CLASS__, 'register_menu'));
+        add_action('admin_enqueue_scripts', array(__CLASS__, 'enqueue_assets'));
+        add_action('admin_post_honeill_mdm_scan_exact', array(__CLASS__, 'scan_exact'));
+        add_action('admin_post_honeill_mdm_scan_visual', array(__CLASS__, 'scan_visual'));
+        add_action('admin_post_honeill_mdm_merge_duplicates', array(__CLASS__, 'merge_duplicates'));
+        add_action('admin_post_honeill_mdm_dismiss_group', array(__CLASS__, 'dismiss_group'));
+        add_action('admin_post_honeill_mdm_reset_ignored', array(__CLASS__, 'reset_ignored'));
+        add_action('admin_post_honeill_mdm_save_settings', array(__CLASS__, 'save_settings'));
+        add_action('admin_init', array(__CLASS__, 'privacy_policy_content'));
+        add_filter('wp_privacy_personal_data_exporters', array(__CLASS__, 'register_exporter'));
+        add_filter('wp_privacy_personal_data_erasers', array(__CLASS__, 'register_eraser'));
+        add_action('admin_post_honeill_mdm_retry_skipped', array(__CLASS__, 'retry_skipped'));
+        add_action('wp_ajax_honeill_mdm_merge', array(__CLASS__, 'ajax_merge'));
+        add_action('wp_ajax_honeill_mdm_dismiss', array(__CLASS__, 'ajax_dismiss'));
+        add_action('wp_ajax_honeill_mdm_merge_all', array(__CLASS__, 'ajax_merge_all'));
+        add_action('admin_post_honeill_mdm_reset_visual', array(__CLASS__, 'reset_visual'));
+        add_action('admin_post_honeill_mdm_scan_thumbnails', array(__CLASS__, 'scan_thumbnails'));
+        add_action('admin_post_honeill_mdm_thumbnails', array(__CLASS__, 'thumbnails_action'));
+        add_action('wp_ajax_honeill_mdm_thumbnails', array(__CLASS__, 'ajax_thumbnails'));
+        add_action('wp_ajax_honeill_mdm_thumbnails_next', array(__CLASS__, 'ajax_thumbnails_next'));
+        add_action('admin_post_honeill_mdm_scan_bytes', array(__CLASS__, 'scan_bytes'));
+        add_action('admin_post_honeill_mdm_scan_usage', array(__CLASS__, 'scan_usage'));
+        add_action('admin_post_honeill_mdm_reset_usage', array(__CLASS__, 'reset_usage'));
+        add_action('admin_post_honeill_mdm_delete_unused', array(__CLASS__, 'delete_unused_action'));
+        add_action('wp_ajax_honeill_mdm_delete_unused', array(__CLASS__, 'ajax_delete_unused'));
+        add_action('admin_post_honeill_mdm_diagnostics', array(__CLASS__, 'save_diagnostics'));
+        add_action('admin_post_honeill_mdm_undo_merge', array(__CLASS__, 'undo_merge'));
+        add_action('admin_init', array(__CLASS__, 'maybe_upgrade'));
+        add_action('trashed_post', array(__CLASS__, 'forget_trashed'));
+        add_action('wp_ajax_honeill_mdm_scan_step', array(__CLASS__, 'ajax_scan_step'));
+        add_filter('site_status_tests', array(__CLASS__, 'site_health_tests'));
+        add_action('honeill_mdm_prune', array('Honeill_MDM_Logger', 'prune'));
+        add_action('admin_init', array(__CLASS__, 'schedule_prune'));
+        if (defined('WP_CLI') && WP_CLI) {
+            WP_CLI::add_command('honeill-mdm', 'Honeill_MDM_CLI');
+        }
+    }
+
+    /** "Settings" on the Plugins screen. */
+    public static function action_links(array $links): array
+    {
+        array_unshift($links, '<a href="' . esc_url(self::admin_url('settings')) . '">' . esc_html__('Settings', 'honeill-media-duplicate-manager') . '</a>');
+        return $links;
+    }
+
+    public static function register_menu(): void
+    {
+        add_media_page(
+            __('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
+            __('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
+            'manage_options',
+            'honeill-media-duplicate-manager',
+            array(__CLASS__, 'render_page')
+        );
+    }
+
+    public static function enqueue_assets(string $hook): void
+    {
+        if ($hook !== 'media_page_honeill-media-duplicate-manager') {
+            return;
+        }
+
+        wp_enqueue_style(
+            'honeill-mdm-admin',
+            plugins_url('assets/admin.css', HONEILL_MDM_FILE),
+            array(),
+            self::VERSION
+        );
+
+        wp_enqueue_script(
+            'honeill-mdm-admin',
+            plugins_url('assets/admin.js', HONEILL_MDM_FILE),
+            array('wp-a11y'),
+            self::VERSION,
+            true
+        );
+
+        $trash = self::uses_trash();
+        wp_localize_script(
+            'honeill-mdm-admin',
+            'honeillMdm',
+            array(
+                /* translators: %d: number of files selected for deletion. */
+                'confirmDelete' => $trash
+                    /* translators: %d: number of files selected. */
+                    ? __('You are about to move %d file(s) to the bin. Their references will be repointed to the master first. You can undo this from the top of the page. Continue?', 'honeill-media-duplicate-manager')
+                    /* translators: %d: number of files selected for deletion. */
+                    : __('You are about to permanently delete %d file(s). Their references will be repointed to the master first. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of files whose references will be repointed. */
+                'confirmRepoint' => __('You are about to repoint references for %d file(s) to the master. Files will NOT be deleted, and you can undo this from the top of the page. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmDismiss' => __('Mark this group as "not duplicates" so it stops appearing?', 'honeill-media-duplicate-manager'),
+                'nothingPicked' => __('Tick at least one copy to delete, or use "Keep all".', 'honeill-media-duplicate-manager'),
+                'deleteMode' => self::get_delete_mode(),
+                'ajaxUrl' => admin_url('admin-ajax.php'),
+                'masterText' => __('Master', 'honeill-media-duplicate-manager'),
+                'copyText' => __('This copy', 'honeill-media-duplicate-manager'),
+                'identicalText' => __('Identical file', 'honeill-media-duplicate-manager'),
+                /* translators: %d: visual similarity to the master, as a percentage. */
+                'similarText' => __('%d%% similar', 'honeill-media-duplicate-manager'),
+                'dismissNotice' => __('Dismiss this notice.', 'honeill-media-duplicate-manager'),
+                'copied' => __('Copied.', 'honeill-media-duplicate-manager'),
+                'scanRunning' => __('Scanning in the background. You can leave this tab open; it reloads with the results when it finishes.', 'honeill-media-duplicate-manager'),
+                'scanStop' => __('Stop', 'honeill-media-duplicate-manager'),
+                'scanStopped' => __('Stopped. Progress so far is saved; carry on any time.', 'honeill-media-duplicate-manager'),
+                'scanDone' => __('Finished. Loading the results…', 'honeill-media-duplicate-manager'),
+                'requestFailed' => __('The request failed. Reload the page and try again.', 'honeill-media-duplicate-manager'),
+                'selectGroups' => __('Select at least one group first.', 'honeill-media-duplicate-manager'),
+                'selectUnused' => __('Tick at least one attachment first.', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of selected groups. */
+                'confirmBulkMerge' => $trash
+                    /* translators: %d: number of selected groups. */
+                    ? __('Merge %d selected group(s)? In each one the suggested master is kept and every other copy is repointed to it and moved to the bin. Continue?', 'honeill-media-duplicate-manager')
+                    /* translators: %d: number of selected groups. */
+                    : __('Merge %d selected group(s)? In each one the suggested master is kept and every other copy is repointed to it and permanently deleted. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of selected groups. */
+                'confirmBulkRepoint' => __('Repoint every copy in %d selected group(s) to its suggested master? Files will NOT be deleted. Continue?', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of selected groups. */
+                'confirmBulkDismiss' => __('Mark %d selected group(s) as "not duplicates" so they stop appearing?', 'honeill-media-duplicate-manager'),
+                'confirmMergeAll' => $trash
+                    ? __('Merge every exact duplicate group, on every page? In each one the suggested master is kept and every other copy is repointed to it and moved to the bin. Continue?', 'honeill-media-duplicate-manager')
+                    : __('Merge every exact duplicate group, on every page? In each one the suggested master is kept and every other copy is repointed to it and permanently deleted. This cannot be undone, so make sure you have a backup. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmMergeAllRepoint' => __('Repoint every copy in every exact duplicate group to its suggested master? Files will NOT be deleted. Continue?', 'honeill-media-duplicate-manager'),
+                /* translators: 1: group being processed, 2: number of groups. */
+                'mergingGroup' => __('Merging group %1$d of %2$d…', 'honeill-media-duplicate-manager'),
+                /* translators: 1: group being processed, 2: number of groups. */
+                'keepingGroup' => __('Updating group %1$d of %2$d…', 'honeill-media-duplicate-manager'),
+                /* translators: 1: groups merged, 2: groups that could not be merged. */
+                'bulkMerged' => __('%1$d group(s) merged. %2$d could not be merged: their cards are still shown.', 'honeill-media-duplicate-manager'),
+                /* translators: 1: groups updated, 2: groups that failed. */
+                'bulkKept' => __('%1$d group(s) marked as "not duplicates". %2$d failed.', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of copies still to merge. */
+                'mergingMore' => __('Merging… %d more to go. Keep this page open.', 'honeill-media-duplicate-manager'),
+                /* translators: 1: groups handled so far, 2: groups still to go. */
+                'mergeAllProgress' => __('%1$d group(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
+                /* translators: 1: copies merged, 2: groups with problems. */
+                'confirmThumbsRegenerate' => __('Regenerate the image details and resized copies of every original that has none? This can take a while on a big library. Keep this page open.', 'honeill-media-duplicate-manager'),
+                'confirmThumbsKeep' => __('Remove every imported thumbnail record? References are moved to the original first, and the files stay on disk.', 'honeill-media-duplicate-manager'),
+                'confirmThumbsDelete' => __('Remove every imported thumbnail record and delete the files the originals don\'t need? References are moved to the originals first. This cannot be undone, so make sure you have a backup.', 'honeill-media-duplicate-manager'),
+                /* translators: 1: originals handled so far, 2: originals still to go. */
+                'thumbsProgress' => __('%1$d original(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
+                /* translators: %d: originals handled. */
+                'thumbsDone' => __('Finished: %d original(s) handled. Reloading…', 'honeill-media-duplicate-manager'),
+                /* translators: %d: number of attachments selected. */
+                'confirmUnused' => $trash
+                    /* translators: %d: number of attachments selected. */
+                    ? __('Move %d selected attachment(s) to the bin? Each is checked for references again first. Continue?', 'honeill-media-duplicate-manager')
+                    /* translators: %d: number of attachments selected. */
+                    : __('Permanently delete %d selected attachment(s) and their files? Each is checked for references again first. This cannot be undone. Continue?', 'honeill-media-duplicate-manager'),
+                /* translators: 1: copies merged, 2: groups with problems. */
+                'mergeAllDone' => __('Finished: %1$d copies merged. %2$d group(s) need a look. Reloading…', 'honeill-media-duplicate-manager'),
+            )
+        );
+    }
+}

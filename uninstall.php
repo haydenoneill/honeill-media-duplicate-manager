@@ -11,7 +11,7 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
 /**
  * Clean up one site.
  */
-function honeill_media_duplicate_manager_uninstall_site()
+function honeill_mdm_uninstall_site()
 {
     global $wpdb;
 
@@ -36,42 +36,45 @@ function honeill_media_duplicate_manager_uninstall_site()
         'honeill_cleanup_history',
         'honeill_mdm_undo',
         'honeill_mdm_version',
-        'honeill_media_duplicate_manager_log_level',
-        'honeill_media_duplicate_manager_log_db',
+        'honeill_mdm_upgraded',
     );
-
-    // If this site opted in to usage statistics, ask for its data to be erased.
-    $honeill_install_id = (string) get_option('honeill_media_duplicate_manager_install_id', '');
-    if ($honeill_install_id !== '' && get_option('honeill_media_duplicate_manager_telemetry') === 'yes') {
-        wp_safe_remote_post('https://plugin-telemetry.haydenoneill.co.uk/api/v1/forget', array(
-            'timeout' => 5,
-            'headers' => array('Content-Type' => 'application/json'),
-            'body'    => wp_json_encode(array('install_id' => $honeill_install_id, 'plugin' => 'honeill-media-duplicate-manager')),
-        ));
-    }
-    // An erase request that hadn't been confirmed yet is sent once more.
-    $honeill_pending = get_option('honeill_media_duplicate_manager_telemetry_forget', array());
-    if (is_array($honeill_pending) && !empty($honeill_pending['id']) && $honeill_pending['id'] !== $honeill_install_id) {
-        wp_safe_remote_post('https://plugin-telemetry.haydenoneill.co.uk/api/v1/forget', array(
-            'timeout' => 5,
-            'headers' => array('Content-Type' => 'application/json'),
-            'body'    => wp_json_encode(array('install_id' => (string) $honeill_pending['id'], 'plugin' => 'honeill-media-duplicate-manager')),
-        ));
-    }
-    delete_option('honeill_media_duplicate_manager_telemetry_forget');
-    wp_clear_scheduled_hook('honeill_media_duplicate_manager_telemetry_forget');
 
     foreach ($honeill_options as $honeill_option) {
         delete_option($honeill_option);
     }
-    delete_option('honeill_media_duplicate_manager_telemetry');
-    delete_option('honeill_media_duplicate_manager_install_id');
-    wp_clear_scheduled_hook('honeill_media_duplicate_manager_telemetry_send');
-    wp_clear_scheduled_hook('honeill_media_duplicate_manager_prune');
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- dropping this plugin's own diagnostics table on uninstall
-    $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}honeill_media_duplicate_manager_log");
-    delete_metadata('user', 0, 'honeill_media_duplicate_manager_telemetry_later', '', true);
-    delete_option('honeill_media_duplicate_manager_telemetry_counts');
+
+    // The diagnostics and usage statistics, under the names used since 0.14.0 and the longer ones before it.
+    foreach (array('honeill_mdm', 'honeill_media_duplicate_manager') as $honeill_prefix) {
+        // If this site opted in to usage statistics, ask for its data to be erased.
+        $honeill_install_id = (string) get_option($honeill_prefix . '_install_id', '');
+        $honeill_pending = get_option($honeill_prefix . '_telemetry_forget', array());
+        $honeill_erase = array();
+        if ($honeill_install_id !== '' && get_option($honeill_prefix . '_telemetry') === 'yes') {
+            $honeill_erase[] = $honeill_install_id;
+        }
+        // An erase request that hadn't been confirmed yet is sent once more.
+        if (is_array($honeill_pending) && !empty($honeill_pending['id']) && $honeill_pending['id'] !== $honeill_install_id) {
+            $honeill_erase[] = (string) $honeill_pending['id'];
+        }
+        foreach ($honeill_erase as $honeill_id) {
+            wp_safe_remote_post('https://plugin-telemetry.haydenoneill.co.uk/api/v1/forget', array(
+                'timeout' => 5,
+                'headers' => array('Content-Type' => 'application/json'),
+                'body' => wp_json_encode(array('install_id' => $honeill_id, 'plugin' => 'honeill-media-duplicate-manager')),
+            ));
+        }
+
+        foreach (array('log_db', 'log_level', 'telemetry', 'telemetry_counts', 'telemetry_forget', 'install_id') as $honeill_option) {
+            delete_option($honeill_prefix . '_' . $honeill_option);
+        }
+        foreach (array('prune', 'telemetry_send', 'telemetry_forget') as $honeill_hook) {
+            wp_unschedule_hook($honeill_prefix . '_' . $honeill_hook);
+        }
+        delete_metadata('user', 0, $honeill_prefix . '_telemetry_later', '', true);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- dropping this plugin's own diagnostics table on uninstall.
+        $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . $honeill_prefix . '_log');
+    }
+
     // The shared "don't ask" choice belongs to every Honeill plugin: only the last one removes it.
     if (count((array) glob(WP_PLUGIN_DIR . '/honeill-*', GLOB_ONLYDIR)) <= 1) {
         delete_option('honeill_plugins_telemetry_declined');
@@ -104,9 +107,9 @@ function honeill_media_duplicate_manager_uninstall_site()
 if (is_multisite()) {
     foreach (get_sites(array('fields' => 'ids', 'number' => 0)) as $honeill_site_id) {
         switch_to_blog((int) $honeill_site_id);
-        honeill_media_duplicate_manager_uninstall_site();
+        honeill_mdm_uninstall_site();
         restore_current_blog();
     }
 } else {
-    honeill_media_duplicate_manager_uninstall_site();
+    honeill_mdm_uninstall_site();
 }

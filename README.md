@@ -9,6 +9,8 @@ Find exact and visually similar duplicate images in your WordPress media library
 
 **Install it from WordPress.org:** <https://wordpress.org/plugins/honeill-media-duplicate-manager/>
 
+This file is for developers. Site owners: the WordPress.org description and FAQs are in [`readme.txt`](readme.txt), and the plugin has a **Help** tab under **Media → Honeill Media Duplicate Manager**. How the plugin is put together is in [`docs/architecture.md`](docs/architecture.md).
+
 ## What it does
 
 - **Exact duplicates** are found by SHA-256 hash, so matches are byte-for-byte identical. Files are hashed again at merge time, and anything that has changed since the scan is skipped.
@@ -24,6 +26,23 @@ Find exact and visually similar duplicate images in your WordPress media library
 - **Low-detail images** (logos, icons, flat illustrations) must match in colour as well as shape, and every skipped image is listed with the reason.
 - Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls.
 - **Built for big libraries.** The usage check reads every table once per 1,000 attachments and checks only the rows that mention one of them, instead of searching the site once per image. On a test library of 10,000 images and 5,000 posts it takes about 8 seconds (about two hours before 0.13), and the duplicate groups page opens in under a second (55 seconds before). Merges and thumbnail clean-ups run in 10-second steps that resume themselves.
+
+## Using it
+
+1. Go to **Media → Honeill Media Duplicate Manager** and measure disk usage on the Overview.
+2. Run the Exact Duplicate scan to completion, then merge groups one at a time or in bulk.
+3. Run the Similar Image scan and review matches manually.
+4. Check Imported Thumbnails and Unused Media.
+
+From code, listen for a finished merge or read the figures (the full list is under Public API):
+
+```php
+add_action( 'honeill_mdm_merged', function ( $keep_id, $merged_ids, $references ) {
+    // purge your CDN, or clear a cache keyed on attachment IDs
+}, 10, 3 );
+
+$stats = Honeill_MDM::stats();
+```
 
 ## References it repoints
 
@@ -48,36 +67,52 @@ Values that were serialised twice over (some sliders and builders do this) stay 
 
 **Known limits:** IDs stored only as bare numbers inside other page builders' data are not rewritten, so those copies are kept rather than deleted; some builders also cache rendered output that needs regenerating. Test on staging, with a full backup, before merging on production.
 
-## Usage
-
-1. Go to **Media → Honeill Media Duplicate Manager** and measure disk usage on the Overview.
-2. Run the Exact Duplicate scan to completion, then merge groups one at a time or in bulk.
-3. Run the Similar Image scan and review matches manually.
-4. Check Imported Thumbnails and Unused Media.
-
-## Diagnostics
-
-The Diagnostics tab keeps the plugin's own log in `{prefix}honeill_media_duplicate_manager_log`: Errors and Warnings by default, Info adds every scan batch and clean-up, Debug adds per-image detail and switches itself off after 24 hours. Entries are kept for 30 days (at most 1,000). Site Health reports missing image libraries and errors from the last 24 hours.
-
 ## Public API
 
 These are stable and covered by `tests/run.php`. Anything not listed is internal.
 
 | Name | Type | Notes |
 | --- | --- | --- |
-| `honeill_media_duplicate_manager_cleaned` | action | `($type, $count, $bytes)` after a clean-up; `$type` is `merge`, `repoint` (Safe mode), `unused` or `thumbnails` |
-| `honeill_media_duplicate_manager_merged` | action | `($keep_id, $merged_ids, $references)` after copies are merged into `$keep_id` |
-| `honeill_media_duplicate_manager_log_days` | filter | Days to keep diagnostics (default 30) |
-| `honeill_media_duplicate_manager_log_max_rows` | filter | Most diagnostic rows to keep (default 1,000) |
-| `Honeill_Media_Duplicate_Manager::cleanup_history()` | method | Latest 100 clean-ups, newest first |
-| `Honeill_Media_Duplicate_Manager::cleanup_totals( $since )` | method | `count` (records removed), `bytes`, `runs` since a timestamp |
-| `Honeill_Media_Duplicate_Manager::stats()` | method | Library and clean-up figures |
+| `honeill_mdm_cleaned` | action | `($type, $count, $bytes)` after a clean-up; `$type` is `merge`, `repoint` (Safe mode), `unused` or `thumbnails` |
+| `honeill_mdm_merged` | action | `($keep_id, $merged_ids, $references)` after copies are merged into `$keep_id` |
+| `honeill_mdm_log_days` | filter | Days to keep diagnostics (default 30) |
+| `honeill_mdm_log_max_rows` | filter | Most diagnostic rows to keep (default 1,000) |
+| `honeill_mdm_telemetry_metrics` | filter | The feature counts sent with usage statistics, when shared |
+| `Honeill_MDM::cleanup_history()` | method | Latest 100 clean-ups, newest first |
+| `Honeill_MDM::cleanup_totals( $since )` | method | `count` (records removed), `bytes`, `runs` since a timestamp |
+| `Honeill_MDM::stats()` | method | Library and clean-up figures |
+| `Honeill_MDM::admin_url( $tab )` | method | The plugin screen's address at one of its tabs |
+| `HONEILL_MDM_VERSION` | constant | The running version (also `Honeill_MDM::VERSION`) |
 | `wp honeill-mdm stats` | WP-CLI | `--format=table\|json\|yaml` |
 | `wp honeill-mdm diagnostics [clear]` | WP-CLI | `--limit`, `--format` |
 
-## Naming
+### Names from before 0.14.0
 
-Since 0.13 every option, transient, post meta key, `admin-post`/AJAX action, nonce and HTML ID uses the plugin's own prefix (`honeill_mdm_`, `_honeill_mdm_`, `honeill-mdm-`), so nothing clashes with the other Honeill plugins. Sites upgrading from 0.12 or earlier have their settings and scan results moved over once, on the first admin page load; `uninstall.php` removes both the old and the new names. The script's localised object is `honeillMdm`.
+| Was | Now | While the old name is in use |
+| --- | --- | --- |
+| `Honeill_Media_Duplicate_Manager::stats()`, `::cleanup_history()`, `::cleanup_totals()` | `Honeill_MDM::…` | The old class name is an alias of the new one |
+| `add_action( 'honeill_media_duplicate_manager_merged', … )`, `…_cleaned` | `honeill_mdm_merged`, `honeill_mdm_cleaned` | Still run; WordPress logs a deprecation notice when `WP_DEBUG` is on |
+| `add_filter( 'honeill_media_duplicate_manager_log_days', … )`, `…_log_max_rows`, `…_telemetry_metrics` | the same name with `honeill_mdm_` | Still run, with the same notice |
+
+These are **deprecated**: use the new names in new code. They will only be removed in a major release. Unchanged, because they are addresses or stored content: the screen (`upload.php?page=honeill-media-duplicate-manager`), the text domain and `wp honeill-mdm`.
+
+## Naming and layout
+
+Every Honeill plugin follows the same standard (workspace `docs/wordpress-plugin-standard.md` §8):
+
+- **One prefix:** `honeill_mdm_` for options, transients, hooks, cron, `admin-post`/AJAX actions and nonces (`_honeill_mdm_` for post meta); `Honeill_MDM…` / `HONEILL_MDM_` for classes and constants; `honeill-mdm-` for CSS classes, HTML ids, data attributes and handles; `honeillMdm` for the script's localised object.
+- **Two upgrades got it there.** 0.13 moved settings and scan results away from generic `honeill_` names, once, on the first admin page load (`Honeill_MDM::maybe_upgrade()`). 0.14 moved the diagnostics table, usage statistics choice and scheduled clean-up from `honeill_media_duplicate_manager_` names, once per site, on the first request (`includes/upgrade.php`, the routine shared by all five plugins). `uninstall.php` removes every generation of names.
+- **Layout:** a short main file; `includes/core.php` is the `Honeill_MDM` class, and its methods live in one trait per area. Admin CSS and JS are in `assets/`.
+
+The file-by-file map is in [`docs/architecture.md`](docs/architecture.md).
+
+## Diagnostics
+
+The Diagnostics tab keeps the plugin's own log in `{prefix}honeill_mdm_log`: Errors and Warnings by default, Info adds every scan batch and clean-up, Debug adds per-image detail and switches itself off after 24 hours. Entries are kept for 30 days (at most 1,000). Site Health reports missing image libraries and errors from the last 24 hours.
+
+## Privacy
+
+Nothing about visitors is stored, and nothing leaves the site apart from the opt-in usage statistics below. The clean-up history and undo records hold the user ID of the administrator who ran each one, so the plugin works with WordPress's privacy tools: suggested policy text, personal data export and erasure (`includes/privacy.php`; the entry is kept and the ID removed).
 
 ## Usage statistics (opt-in)
 
@@ -85,17 +120,13 @@ Off by default, and nothing is sent until an administrator says yes. Then, once 
 
 ## Development
 
-Logic checks that don't need WordPress run with `php tests/run.php` (CI runs them too). Git is the source of truth. Releasing: bump `Version:` in the plugin header, `Stable tag:` and the changelog in `readme.txt`, push to `main`, then run `wp-release`. It pushes a signed tag, and the release workflow verifies it, runs Plugin Check and deploys to [WordPress.org](https://plugins.svn.wordpress.org/honeill-media-duplicate-manager/). There is no build step: the plugin is plain PHP, CSS and JS.
+Logic, Public API and upgrade checks that don't need WordPress run with `php tests/run.php` (CI runs them too). Git is the source of truth. Releasing: bump `Version:` in the plugin header, `Stable tag:` and the changelog in `readme.txt`, push to `main`, then run `wp-release`. It pushes a signed tag, and the release workflow verifies it, runs Plugin Check and deploys to [WordPress.org](https://plugins.svn.wordpress.org/honeill-media-duplicate-manager/). There is no build step: the plugin is plain PHP, CSS and JS.
 
-```
-honeill-media-duplicate-manager.php   main plugin file
-includes/telemetry.php                opt-in usage statistics
-includes/logger.php                   diagnostics log (shared design across the suite)
-uninstall.php                         cleanup when the plugin is deleted
-assets/admin.css, assets/admin.js     admin screen
-readme.txt                            WordPress.org readme (changelog lives here)
-tests/run.php                         logic checks (not shipped)
-```
+`Honeill_MDM` is one class because a merge shares state across everything it touches (the undo journal, the URL map, which Elementor pages changed). The 0.14 split moved its methods into traits without changing them.
+
+## Security
+
+Please report a vulnerability privately: see [SECURITY.md](SECURITY.md).
 
 ## Licence
 
