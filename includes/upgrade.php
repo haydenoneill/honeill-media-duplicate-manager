@@ -50,6 +50,11 @@ function honeill_mdm_upgrade() {
         honeill_mdm_move_names(honeill_mdm_renamed());
     }
 
+    // Which list of feature counts the site agreed to (includes/telemetry.php). A plugin asks before noting a
+    // count on a visitor request, so it has to exist and load with the other options. A yes from before the
+    // lists were numbered covers the first.
+    add_option('honeill_mdm_telemetry_counts_list', get_option('honeill_mdm_telemetry_counts') === 'yes' ? 1 : 0, '', true);
+
     // The log level is read on every log call, so it has to exist and load with the other options.
     $level = get_option('honeill_mdm_log_level', array('level' => 2));
     delete_option('honeill_mdm_log_level');

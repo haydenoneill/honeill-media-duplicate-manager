@@ -64,7 +64,7 @@ function honeill_mdm_uninstall_site()
             ));
         }
 
-        foreach (array('log_db', 'log_level', 'telemetry', 'telemetry_counts', 'telemetry_forget', 'install_id') as $honeill_option) {
+        foreach (array('log_db', 'log_level', 'telemetry', 'telemetry_counts', 'telemetry_counts_list', 'telemetry_counts_asked', 'telemetry_forget', 'install_id') as $honeill_option) {
             delete_option($honeill_prefix . '_' . $honeill_option);
         }
         foreach (array('prune', 'telemetry_send', 'telemetry_forget') as $honeill_hook) {
