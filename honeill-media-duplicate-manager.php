@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before moving the rest to a quarantine you can undo from.
- * Version: 0.17.0
+ * Version: 0.18.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -23,7 +23,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-const HONEILL_MDM_VERSION = '0.17.0';
+const HONEILL_MDM_VERSION = '0.18.0';
 const HONEILL_MDM_FILE = __FILE__;
 
 require_once __DIR__ . '/includes/upgrade.php';
@@ -65,9 +65,14 @@ if (defined('WP_CLI') && WP_CLI) {
 
 require_once __DIR__ . '/includes/telemetry.php';
 add_filter('plugin_action_links_' . plugin_basename(__FILE__), array('Honeill_MDM', 'action_links'));
-Honeill_MDM_Telemetry::boot(__FILE__, Honeill_MDM::VERSION, array('media_page_honeill-media-duplicate-manager'), static function () {
-    return __('how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed, plus the delete mode and the image library', 'honeill-media-duplicate-manager');
-});
+Honeill_MDM_Telemetry::boot(__FILE__, Honeill_MDM::VERSION, array('media_page_honeill-media-duplicate-manager'), array(
+    1 => static function () {
+        return __('how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed, plus the delete mode and the image library', 'honeill-media-duplicate-manager');
+    },
+    2 => static function () {
+        return __('whether anything on the site still uses the names this plugin\'s actions and filters had before version 0.14.0 (yes or no, never which or how often)', 'honeill-media-duplicate-manager');
+    },
+));
 add_filter('honeill_mdm_telemetry_metrics', array('Honeill_MDM', 'telemetry_metrics'));
 require_once __DIR__ . '/includes/logger.php';
 Honeill_MDM_Logger::boot();

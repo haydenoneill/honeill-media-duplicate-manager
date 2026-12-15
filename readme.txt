@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.17.0
+Stable tag: 0.18.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -80,7 +80,7 @@ Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the 
 * **Only if you opt in.** Honeill Media Duplicate Manager sends nothing until an administrator clicks "Allow" on the one-time notice (or turns it on in the plugin settings). It is off by default and can be turned off at any time.
 * **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased, and keeps asking for up to a day if the request fails; anything not erased that way is deleted automatically after 12 months without a report.
 * **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server type (for example Apache or nginx, without its version), the active theme's name and the PHP memory limit. Your site address can identify you or your business, so it is treated as personal data; no content, passwords or anything about your visitors is sent.
-* **Feature counts, only with a separate yes (asked as its own question after you allow usage statistics):** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree.
+* **Feature counts, only with a separate yes (asked as its own question after you allow usage statistics):** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. From 0.18.0 there is one more: whether anything on the site still uses the names this plugin's actions and filters had before 0.14.0 (yes or no, never which or how often), so the old names are only retired once nobody relies on them. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree. Whenever a count is added, sites that already share feature counts are asked again with the new one named, and send it only if they agree.
 * **Privacy and terms:** https://plugin-telemetry.haydenoneill.co.uk/privacy
 
 == Installation ==
@@ -180,11 +180,21 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 
 == Screenshots ==
 
-1. Exact duplicate groups with a suggested master, per-copy controls and bulk actions.
-2. Similar image groups detected by visual hash.
-3. Settings: match strictness, batch size, what a merge does with the copies, and deep usage scan.
+1. The Overview: how the plugin works, how much space your attachments take and what each kind of clean-up could free.
+2. Exact Duplicates: groups of identical files with a suggested master, a tick box for each copy and "Merge all".
+3. Similar Images: resized and re-saved versions of the same picture, grouped so you can check them by eye.
+4. Imported Thumbnails: resized copies that an import added to the media library as attachments of their own, grouped under their original.
+5. Unused Media: attachments nothing on the site refers to, with search and filters.
+6. Disk Usage: what is really in the uploads folder, folder by folder, including files the media library has no record of.
+7. Clean-up Log: everything that was merged or removed, held in quarantine with Undo until it is deleted for good.
+8. Settings: scanning, the folders and file types to leave out, what a merge does with the copies, and your data.
+9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 0.18.0 =
+* New, and only with its own yes: one more feature count, whether anything on the site still uses the code names from before 0.14.0 (yes or no only). It tells the author when the old names can safely be retired. Sites that already share feature counts are asked once more and send it only if they agree; nothing changes for anyone else.
+* The plugin's page on WordPress.org has new screenshots of the current screens.
 
 = 0.17.0 =
 * New: background runs. "Carry on in the background" under each scan, and "Merge all" on the Exact Duplicates tab, are run by the server, so they carry on with the tab closed. A panel on every tab shows how far the run has got, with Pause, Carry on and Cancel, and a running count of the space moved to quarantine. A step that fails is passed over, noted in Diagnostics, and the run carries on.
@@ -386,6 +396,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.18.0 =
+One optional addition to the usage statistics, asked as its own question: whether code names from before 0.14.0 are still in use. Nothing changes unless you say yes.
 
 = 0.17.0 =
 Scans and "Merge all" can now run in the background, Settings can leave folders and file types out, and results can be searched. Buttons are renamed: Merge, Delete and Ignore.

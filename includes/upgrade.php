@@ -50,6 +50,9 @@ function honeill_mdm_upgrade() {
         honeill_mdm_move_names(honeill_mdm_renamed());
     }
 
+    // The day a name from before 0.14.0 was last used is looked at whenever one is, so it has to exist and load with the other options.
+    add_option('honeill_mdm_old_names_day', '', '', true);
+
     // Which list of feature counts the site agreed to (includes/telemetry.php). A plugin asks before noting a
     // count on a visitor request, so it has to exist and load with the other options. A yes from before the
     // lists were numbered covers the first.
