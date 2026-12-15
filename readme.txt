@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -191,6 +191,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 1.0.1 =
+* Fixed: buttons that should be hidden were showing: Pause, Carry on and Cancel beside a finished background run, "Compare with master" on the master image itself, and "Yes, go ahead" beside OK on the message that nothing was picked.
 
 = 1.0.0 =
 * Faster: "Merge all" now works through about 1,000 copies at a time. One read of the site finds where every copy in the batch is used, and one more checks that nothing still uses them before they go to quarantine, where before each copy took two reads of its own. On a big site that is minutes where it was hours. Merging one group from its own card works the same way, so a group of many copies no longer takes a read per copy.
@@ -404,6 +407,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 1.0.1 =
+Hides buttons that were showing when they shouldn't.
 
 = 1.0.0 =
 "Merge all" is much faster on big sites: copies are merged in batches, with the same checks and the same Undo. Screens are tidier.
