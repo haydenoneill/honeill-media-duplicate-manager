@@ -743,5 +743,12 @@
 		document.querySelectorAll('.honeill-mdm-dismiss-form').forEach(initDismissForm);
 		document.querySelectorAll('.honeill-mdm-bulk:not(.honeill-mdm-thumbs-bulk)').forEach(initBulk);
 		initCompare();
+		document.querySelectorAll('.honeill-mdm-log-all').forEach(function (all) {
+			all.addEventListener('change', function () {
+				document.querySelectorAll('input[name="entries[]"]').forEach(function (box) {
+					box.checked = all.checked;
+				});
+			});
+		});
 	});
 })();

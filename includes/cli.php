@@ -176,8 +176,8 @@ final class Honeill_MDM_CLI
         $totals = array('groups' => 0, 'copies' => 0, 'refs' => 0, 'bytes' => 0, 'skipped' => 0);
         do {
             $step = Honeill_MDM::cli_merge_step($state);
-            if ($step['result']) {
-                $totals['groups'] += empty($step['result']['remaining']) ? 1 : 0;
+            if ($step['result']['groups'] > 0) {
+                $totals['groups'] += (int) $step['result']['groups'];
                 $totals['copies'] += (int) $step['result']['done'];
                 $totals['refs'] += (int) $step['result']['refs'];
                 $totals['bytes'] += (int) $step['result']['freed'];

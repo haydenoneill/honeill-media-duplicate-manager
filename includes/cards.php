@@ -148,8 +148,32 @@ trait Honeill_MDM_Cards
             /* translators: %d: total number of exact duplicate groups on every page. */
             self::render_job_start('merge_all', 'exact', sprintf(_n('Merge all %d group using suggested masters', 'Merge all %d groups using suggested masters', $total, 'honeill-media-duplicate-manager'), $total), $confirm, 'button button-primary');
         }
+        if ($mode === 'similar' && !$filtered) {
+            self::render_similar_merge_all();
+        }
         echo '<p class="honeill-mdm-bulk__status" role="status" aria-live="polite"></p>';
         echo '</div>';
+    }
+
+    /**
+     * "Merge all similar images" at or above a similarity the person chooses, as a background run. Similar
+     * images aren't the same file, so the question says what will happen to each page.
+     */
+    private static function render_similar_merge_all(): void
+    {
+        if (self::job_active(self::get_job())) {
+            return;
+        }
+        $lowest = self::lowest_similarity();
+        $deleting = self::get_delete_mode() === 'delete';
+        $confirm = $deleting
+            /* translators: %d: number of days. */
+            ? sprintf(__('Merge every similar image at the chosen similarity or above, on every page? Similar images are not the same file: in each group every page that shows one of the copies will show the suggested master instead. The copies are moved to quarantine, where they are deleted for good after %d days. It runs in the background, can be paused or cancelled, and the Clean-up Log can undo it.', 'honeill-media-duplicate-manager'), self::get_quarantine_days())
+            : __('Merge every similar image at the chosen similarity or above, on every page? Similar images are not the same file: in each group every page that shows one of the copies will show the suggested master instead. Safe mode is on, so no file is removed. It runs in the background, can be paused or cancelled, and the Clean-up Log can undo it.', 'honeill-media-duplicate-manager');
+        $field = '<label class="honeill-mdm-similar-min">' . esc_html__('At least', 'honeill-media-duplicate-manager') . ' <input type="number" name="min" min="' . esc_attr((string) $lowest) . '" max="100" step="1" value="' . esc_attr((string) max($lowest, 90)) . '" aria-describedby="honeill-mdm-similar-min-help"> %</label>';
+        self::render_job_start('merge_similar', 'similar', __('Merge all similar images', 'honeill-media-duplicate-manager'), $confirm, 'button button-primary', $field);
+        /* translators: 1: lowest similarity that can be chosen, as a percentage. */
+        echo '<p class="description" id="honeill-mdm-similar-min-help">' . esc_html(sprintf(__('Each copy is merged into its group\'s suggested master if it is at least this similar to it. %d%% is the lowest this site\'s "Visual match strictness" lets into a group; raise that setting to find less alike images.', 'honeill-media-duplicate-manager'), $lowest)) . '</p>';
     }
 
     /** @return array{s:string,folder:string,type:string,used:string,min:int} The filters in the address. */

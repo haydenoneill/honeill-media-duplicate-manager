@@ -56,45 +56,93 @@ trait Honeill_MDM_Merge
      */
     private static function merge_group(string $mode, int $keep_id, array $merge_ids, float $deadline = 0.0, bool $continuing = false): array
     {
-        $result = array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0, 'remaining' => array());
         $started = microtime(true);
-        $skip = static function (string $reason, int $n = 1) use (&$result): void {
-            $result['skipped'][$reason] = ($result['skipped'][$reason] ?? 0) + $n;
-        };
+        $group = self::merge_plan($mode, $keep_id, $merge_ids, $continuing);
+        if ($group['ids']) {
+            // One read finds every row that might refer to one of the copies; each copy is then looked for in those rows alone.
+            $pass = self::new_find_pass($group['ids']);
+            self::run_find_pass($pass);
+            if ($deadline > 0) {
+                $deadline += microtime(true) - $started;
+            }
+            self::merge_repoint($group, $pass['rows'], $deadline);
+            self::merge_finish($group, self::merge_left($group['repointed'], $group['delete_mode']));
+        }
+        $result = self::merge_end($group);
+        self::note_timing('merge', microtime(true) - $started, !$continuing && $result['done'] > 0);
 
+        return $result;
+    }
+
+    /**
+     * What a merge of $merge_ids into $keep_id will work through, after the checks that stop anything but
+     * true copies of a usable master being merged. Passed through merge_repoint(), merge_finish() and
+     * merge_end(), which a batch of groups ("Merge all") calls in turn, over as many requests as it takes.
+     *
+     * @param int[] $merge_ids
+     */
+    private static function merge_plan(string $mode, int $keep_id, array $merge_ids, bool $continuing = false): array
+    {
         $merge_ids = array_values(array_diff(array_filter(array_unique(array_map('absint', $merge_ids))), array($keep_id)));
+        $delete_mode = self::get_delete_mode();
+        $group = array(
+            'mode' => $mode,
+            'keep' => $keep_id,
+            'keep_file' => $keep_id ? (string) get_attached_file($keep_id) : '',
+            'keep_files' => array(),
+            'delete_mode' => $delete_mode,
+            'type' => $delete_mode === 'delete' ? 'merge' : 'repoint',
+            'continuing' => $continuing,
+            'ids' => array(),
+            'next' => 0,
+            'entry' => 0,
+            'repointed' => array(),
+            'finished' => 0,
+            'merged' => array(),
+            'result' => array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0, 'remaining' => array()),
+        );
 
-        $keep_file = $keep_id ? (string) get_attached_file($keep_id) : '';
-        if (!$keep_id || get_post_type($keep_id) !== 'attachment' || get_post_status($keep_id) === 'trash' || $keep_file === '' || !is_readable($keep_file)) {
+        if (!$keep_id || get_post_type($keep_id) !== 'attachment' || get_post_status($keep_id) === 'trash' || $group['keep_file'] === '' || !is_readable($group['keep_file'])) {
             // Never move references to an image whose file is gone: every page using it would break.
-            $skip('nomaster', count($merge_ids));
-            return $result;
+            self::merge_skip($group, 'nomaster', count($merge_ids));
+            return $group;
         }
 
         // Server-side validation: only touch attachments that really belong to this group.
-        $in_group = self::filter_same_group($mode, $keep_id, $merge_ids);
-        if (count($in_group) < count($merge_ids)) {
-            $skip('notingroup', count($merge_ids) - count($in_group));
+        $group['ids'] = self::filter_same_group($mode, $keep_id, $merge_ids);
+        if (count($group['ids']) < count($merge_ids)) {
+            self::merge_skip($group, 'notingroup', count($merge_ids) - count($group['ids']));
         }
+        $group['keep_files'] = self::attachment_files($keep_id);
 
-        $delete_mode = self::get_delete_mode();
-        $type = $delete_mode === 'delete' ? 'merge' : 'repoint';
-        $keep_files = self::attachment_files($keep_id);
-        $merged = array();
+        return $group;
+    }
+
+    private static function merge_skip(array &$group, string $reason, int $n = 1): void
+    {
+        $group['result']['skipped'][$reason] = ($group['result']['skipped'][$reason] ?? 0) + $n;
+    }
+
+    /**
+     * Repoint every reference to each copy in turn, from $group['next'] on. $rows says where each copy might
+     * be referred to (run_find_pass()). With a deadline it stops between copies and says where it got to.
+     *
+     * @return bool True once every copy has been dealt with.
+     */
+    private static function merge_repoint(array &$group, array $rows, float $deadline = 0.0): bool
+    {
         $touched = 0;
-        $entry = 0;
-
-        foreach ($in_group as $index => $old_id) {
+        for ($index = (int) $group['next']; $index < count($group['ids']); $index++, $group['next'] = $index) {
             if ($deadline > 0 && $touched && microtime(true) >= $deadline) {
-                $result['remaining'] = array_values(array_slice($in_group, $index));
-                break;
+                return false;
             }
+            $old_id = (int) $group['ids'][$index];
             if (get_post_type($old_id) !== 'attachment' || get_post_status($old_id) === 'trash') {
-                $skip('notattachment');
+                self::merge_skip($group, 'notattachment');
                 continue;
             }
             if (self::is_excluded($old_id)) {
-                $skip('excluded');
+                self::merge_skip($group, 'excluded');
                 continue;
             }
 
@@ -103,47 +151,89 @@ trait Honeill_MDM_Merge
 
             // Stored hashes can be stale (a file replaced since the scan). Exact groups are only
             // merged when the files on disk are still byte-for-byte identical right now.
-            if (!$orphan && $mode !== 'similar' && !self::files_still_identical($keep_id, $keep_file, $old_id, $old_file)) {
-                $skip('changed');
+            if (!$orphan && $group['mode'] !== 'similar' && !self::files_still_identical((int) $group['keep'], (string) $group['keep_file'], $old_id, $old_file)) {
+                self::merge_skip($group, 'changed');
                 continue;
             }
 
-            if (!$entry) {
-                $entry = $continuing ? self::continuing_entry($type, $keep_id) : 0;
-                $entry = $entry ?: self::open_entry($type, $keep_id, wp_basename($keep_file));
-                if (!$entry) {
+            if (!$group['entry']) {
+                $entry = $group['continuing'] ? self::continuing_entry((string) $group['type'], (int) $group['keep']) : 0;
+                $group['entry'] = $entry ?: self::open_entry((string) $group['type'], (int) $group['keep'], wp_basename((string) $group['keep_file']));
+                if (!$group['entry']) {
                     // Nothing is changed that can't be written down first.
-                    $skip('nolog', count($in_group) - $index);
-                    break;
+                    self::merge_skip($group, 'nolog', count($group['ids']) - $index);
+                    $group['next'] = count($group['ids']);
+                    return true;
                 }
             }
 
             $touched++;
-            self::$entry = $entry;
+            self::$entry = (int) $group['entry'];
             self::$copy = $old_id;
-            self::carry_details($old_id, $keep_id);
-            $refs = self::replace_attachment_references($old_id, $keep_id);
-            $refs += self::update_yoast_indexables($old_id, $keep_id);
-            self::$entry = 0;
-            self::$copy = 0;
-            $result['refs'] += $refs;
+            self::$only_rows = $rows[$old_id] ?? array();
+            try {
+                self::carry_details($old_id, (int) $group['keep']);
+                $refs = self::replace_attachment_references($old_id, (int) $group['keep']);
+                $refs += self::update_yoast_indexables($old_id, (int) $group['keep']);
+            } finally {
+                self::$only_rows = null;
+                self::$entry = 0;
+                self::$copy = 0;
+            }
+            $group['result']['refs'] += $refs;
+            $group['repointed'][] = array('id' => $old_id, 'refs' => $refs, 'file' => $old_file, 'orphan' => $orphan);
+        }
 
-            // Something the merge couldn't rewrite may still show this copy (for example an ACF field while
-            // ACF is switched off, or another plugin's custom field). Keep it rather than break that page.
-            $left = $delete_mode === 'delete' ? self::still_used($old_id) : 0;
+        return true;
+    }
+
+    /**
+     * How many places still use each repointed copy, all counted in one read (none are counted in Safe mode,
+     * where the copies stay). Something the merge couldn't rewrite may still show a copy: an ACF field while
+     * ACF is switched off, or another plugin's custom field.
+     *
+     * @return array<int,int>
+     */
+    private static function merge_left(array $repointed, string $delete_mode): array
+    {
+        $ids = array_column($repointed, 'id');
+        return $delete_mode === 'delete' && $ids ? self::count_usage_batch($ids) : array();
+    }
+
+    /**
+     * Move each repointed copy that nothing uses any more to quarantine, from $group['finished'] on, and note
+     * the rest in the log as kept. With a deadline it stops between copies.
+     *
+     * @param array<int,int> $left What merge_left() counted.
+     * @return bool True once every repointed copy has been dealt with.
+     */
+    private static function merge_finish(array &$group, array $left, float $deadline = 0.0): bool
+    {
+        $entry = (int) $group['entry'];
+        $delete_mode = (string) $group['delete_mode'];
+        $first = (int) $group['finished'];
+        for ($index = $first; $index < count($group['repointed']); $index++, $group['finished'] = $index) {
+            if ($deadline > 0 && $index > $first && microtime(true) >= $deadline) {
+                return false;
+            }
+            $copy = $group['repointed'][$index];
+            $old_id = (int) $copy['id'];
+            $refs = (int) $copy['refs'];
+            $still = $delete_mode === 'delete' ? (int) ($left[$old_id] ?? 0) : 0;
             $bytes = -1;
-            if ($left > 0) {
-                update_post_meta($old_id, self::USAGE_META, $left);
-                $skip('stillused');
+            $files = array();
+            if ($still > 0) {
+                update_post_meta($old_id, self::USAGE_META, $still);
+                self::merge_skip($group, 'stillused');
             } elseif ($delete_mode === 'delete') {
                 // Two attachment records can point at the very same file (e.g. after an import), and an
                 // orphan record's generated sizes may be the master's files: then only the record goes.
                 // A file the master itself uses never moves.
-                $same_file = $old_file !== '' && wp_normalize_path($old_file) === wp_normalize_path($keep_file);
-                $files = $orphan || $same_file ? array() : array_values(array_filter(array_diff(self::removable_files($old_id), $keep_files), 'is_file'));
+                $same_file = (string) $copy['file'] !== '' && wp_normalize_path((string) $copy['file']) === wp_normalize_path((string) $group['keep_file']);
+                $files = $copy['orphan'] || $same_file ? array() : array_values(array_filter(array_diff(self::removable_files($old_id), (array) $group['keep_files']), 'is_file'));
                 $bytes = self::quarantine_attachment($entry, $old_id, $files);
                 if ($bytes < 0) {
-                    $skip('noquarantine');
+                    self::merge_skip($group, 'noquarantine');
                 }
             }
             delete_transient('honeill_mdm_usage_' . $old_id);
@@ -157,21 +247,34 @@ trait Honeill_MDM_Merge
                 }
             } else {
                 self::bump_entry($entry, 1, count($files), $refs, $bytes);
-                $result['freed'] += $bytes;
+                $group['result']['freed'] += $bytes;
             }
             // The master keeps its own title; the copy's is kept here.
             $title = wp_check_invalid_utf8(mb_substr((string) get_post_field('post_title', $old_id, 'raw'), 0, 300), true);
             if ($title !== '') {
                 self::add_part($entry, 'note', 'kept', $old_id, 'title', 0, $title, array());
             }
-            $result['done']++;
-            $merged[] = $old_id;
+            $group['result']['done']++;
+            $group['merged'][] = $old_id;
         }
+        $group['finished'] = count($group['repointed']);
 
-        self::$entry = 0;
-        self::$copy = 0;
-        if ($entry) {
-            self::discard_if_empty($entry);
+        return true;
+    }
+
+    /**
+     * Close a group's merge: drop an entry with nothing to undo, clear what was cached about the master, say
+     * what happened, and hand back the totals. "remaining" holds the copies not reached.
+     *
+     * @return array{done:int,refs:int,skipped:array<string,int>,freed:int,remaining:int[]} "freed" is the bytes moved to quarantine.
+     */
+    private static function merge_end(array $group): array
+    {
+        $result = $group['result'];
+        $result['remaining'] = array_values(array_map('intval', array_slice((array) $group['ids'], (int) $group['next'])));
+        $keep_id = (int) $group['keep'];
+        if ($group['entry']) {
+            self::discard_if_empty((int) $group['entry']);
         }
         self::flush_elementor_css();
 
@@ -179,19 +282,18 @@ trait Honeill_MDM_Merge
         delete_transient('honeill_mdm_usage_' . $keep_id);
         delete_post_meta($keep_id, self::USAGE_META);
         if ($result['skipped']) {
-            Honeill_MDM_Logger::warning('merge_skipped', __('Some images in a group weren\'t merged. The reasons are below; re-scan and try again.', 'honeill-media-duplicate-manager'), array('kept' => $keep_id, 'skipped' => $result['skipped'], 'mode' => $mode));
+            Honeill_MDM_Logger::warning('merge_skipped', __('Some images in a group weren\'t merged. The reasons are below; re-scan and try again.', 'honeill-media-duplicate-manager'), array('kept' => $keep_id, 'skipped' => $result['skipped'], 'mode' => $group['mode']));
         }
-        if ($merged) {
-            Honeill_MDM_Logger::debug('merged', 'Group merged.', array('kept' => $keep_id, 'merged' => $merged, 'references' => $result['refs'], 'mode' => $mode, 'delete_mode' => $delete_mode, 'entry' => $entry));
+        if ($group['merged']) {
+            Honeill_MDM_Logger::debug('merged', 'Group merged.', array('kept' => $keep_id, 'merged' => $group['merged'], 'references' => $result['refs'], 'mode' => $group['mode'], 'delete_mode' => $group['delete_mode'], 'entry' => $group['entry']));
             /**
              * Fires after duplicates are merged into $keep_id. $merged_ids no longer have their own
              * references. When the delete mode is "delete" they are in quarantine: their records are in
              * the bin and are deleted for good when their time there is up, unless the merge is undone.
              */
-            do_action('honeill_mdm_merged', $keep_id, $merged, $result['refs']);
+            do_action('honeill_mdm_merged', $keep_id, $group['merged'], $result['refs']);
         }
-        self::note_cleanup($result['freed'], $type, $result['done'], $continuing);
-        self::note_timing('merge', microtime(true) - $started, !$continuing && $result['done'] > 0);
+        self::note_cleanup($result['freed'], (string) $group['type'], $result['done'], (bool) $group['continuing']);
 
         return $result;
     }

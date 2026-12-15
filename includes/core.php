@@ -115,6 +115,10 @@ final class Honeill_MDM
     private const PASS_ROWS = 2000;
     /** Seconds per merge request: well inside a 30-second PHP limit. A bigger group carries on in the next request. */
     private const MERGE_TIME_BUDGET = 10;
+    /** Copies merged together by "Merge all": one read of the site finds them all, one more checks them all. */
+    private const MERGE_BATCH_COPIES = 1000;
+    /** More rows than this that might refer to one copy, and its merge searches the whole site as before. */
+    private const FIND_ROWS_MAX = 5000;
     /** Names used before 0.13, moved to the ones above on upgrade. */
     private const LEGACY_OPTIONS = array(
         'honeill_visual_distance' => self::OPT_DISTANCE,
@@ -207,6 +211,9 @@ final class Honeill_MDM
     /** @var int The attachment whose references are being moved, noted beside each change. */
     private static $copy = 0;
 
+    /** @var array<string,int[]|false>|null The only rows the copy being merged can be in, by table (false: search the whole table; null: no limit). */
+    private static $only_rows = null;
+
     /** @var string Entries made by one bulk action share this, so the whole run can be undone together. */
     private static $run = '';
 
@@ -269,6 +276,7 @@ final class Honeill_MDM
         add_action('admin_post_honeill_mdm_undo_merge', array(__CLASS__, 'undo_merge'));
         add_action('wp_ajax_honeill_mdm_undo_run', array(__CLASS__, 'ajax_undo_run'));
         add_action('admin_post_honeill_mdm_purge', array(__CLASS__, 'purge_action'));
+        add_action('admin_post_honeill_mdm_log_bulk', array(__CLASS__, 'log_bulk_action'));
         add_action('wp_ajax_honeill_mdm_purge', array(__CLASS__, 'ajax_purge'));
         add_action('admin_post_honeill_mdm_export_log', array(__CLASS__, 'export_log'));
         add_action('wp_ajax_honeill_mdm_preview', array(__CLASS__, 'ajax_preview'));
