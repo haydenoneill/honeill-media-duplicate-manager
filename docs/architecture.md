@@ -1,6 +1,6 @@
 # Honeill Media Duplicate Manager: architecture
 
-- **Last updated:** 2026-12-15 (version 0.14.1)
+- **Last updated:** 2026-12-15 (version 0.15.0)
 - **Standard:** workspace `docs/wordpress-plugin-standard.md` (naming, layout and help: §8 and workspace ADR 0013)
 - **Public API and the list of everything a merge repoints:** [`README.md`](../README.md)
 
@@ -13,6 +13,7 @@
  similar    difference hash + colour signature   ──▶  _honeill_mdm_visual_hash, _visual_info, _visual_skipped
  thumbnails "-300x200" files registered as media ──▶  _honeill_mdm_variant_of
  survey     bytes on disk, and where it is used  ──▶  _honeill_mdm_bytes, _honeill_mdm_usage
+ folders    every file in uploads, counted once  ──▶  option honeill_mdm_folders (totals, not file names)
 
  Groups (exact by hash, similar by fingerprint distance)  ──▶  cards: pick a master, tick copies
                                                                      │
@@ -43,6 +44,8 @@ Every scan keeps what it found in post meta until it is started again. "Start ag
 | `thumbnails.php` | `Honeill_MDM_Thumbnails` | imported thumbnails |
 | `overview.php` | `Honeill_MDM_Overview` | disk space, survey scans, the Overview tab, statistics |
 | `unused.php` | `Honeill_MDM_Unused` | the Unused Media tab |
+| `disk.php` | `Honeill_MDM_Disk` | the walk through the uploads folder, what each file is, and what the disk measurement notes besides sizes |
+| `disk-screen.php` | `Honeill_MDM_Disk_Screen` | the Disk Usage tab: the folder check, its results, a folder's files, largest files, sizes no longer registered |
 | `visual.php` | `Honeill_MDM_Visual` | fingerprints with GD or Imagick, distances |
 | `library.php` | `Honeill_MDM_Library` | counting and listing images |
 | `diagnostics.php` | `Honeill_MDM_Diagnostics` | the Diagnostics tab |
@@ -62,6 +65,8 @@ Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cl
 | Option | `honeill_mdm_visual_distance`, `_batch_size`, `_deep_usage`, `_delete_mode` | Settings (autoloaded) |
 | Option | `honeill_mdm_ignored_signatures`, `_dismissed_sets` | Groups marked "Keep all" |
 | Option | `honeill_mdm_space_freed`, `_cleanup_history`, `_undo`, `_usage_pass` | Totals, the last 100 clean-ups, the last 10 undo journals, the usage pass in progress |
+| Option | `honeill_mdm_folders` | The uploads folder walk: where it has got to, the folders attachments are in, and files and bytes per top-level folder and kind. No file names |
+| Option | `honeill_mdm_disk_extra`, `honeill_mdm_large_video` | What the disk measurement notes besides sizes (sizes no longer registered, originals beside scaled copies); the size over which a video is pointed out |
 | Option | `honeill_mdm_version`, `honeill_mdm_upgraded` | The two upgrade markers (see below) |
 | Option | `honeill_mdm_log_level`, `_log_db`, `_telemetry`, `_telemetry_counts`, `_telemetry_counts_list`, `_telemetry_counts_asked`, `_telemetry_forget`, `_install_id` | The shared logger and telemetry (`_counts_list` is which list of feature counts the site agreed to, `_counts_asked` the newest list it has answered about) |
 | Table | `{prefix}honeill_mdm_log` | Diagnostics, 30 days and 1,000 rows |
@@ -77,6 +82,19 @@ Nothing about visitors is stored. The clean-up history and undo records hold the
 - A merge records what it changed, so "Undo the last merge" can put references back while the copies still exist (Safe mode, or a media bin).
 - Scans, merges and clean-ups run in steps of a few seconds that carry on by themselves, so they stay inside the server's time limit on any size of library.
 - Every handler goes through `verify_action()` (capability and nonce) before reading request data.
+
+## Disk usage (0.15.0)
+
+The Overview's figure is a sum over attachments, so it misses files no attachment owns and counts a file twice when two attachments share it. The Disk Usage tab answers a different question: what is in the folder.
+
+- **The walk** (`folders_step()` in `includes/disk.php`) goes depth-first through the uploads folder. Each folder's names are sorted, and the state keeps one `(folder, last name dealt with)` pair per level, so a slice can stop after any name and the next one carries on from exactly there: no file is counted twice or missed, and the saved state stays a few entries long however big the folder is. Links are neither followed nor counted.
+- **Media folders** are the uploads folder itself, `YYYY/MM` folders and any folder an attachment's main file is in (read from the database once, when a walk starts). Only there is each file sorted into a kind. Every other folder (another plugin's, or WordPress's own) is totalled and never judged file by file.
+- **Kinds** (`file_kind()`): *owned*, a name an attachment in that folder has on record (`attachment_files()`: main file, sizes, the original of a scaled upload, edit backups); *copy*, a name that says it was made from an owned image (`-300x200`, `@2x`, `-scaled`, `-rotated`) that the image's details don't list; *sidecar*, a `.webp` or `.avif` of either (`photo.jpg.webp` or `photo.webp`); *orphan*, a media type nothing has on record; *other*, anything else.
+- **What is kept:** files and bytes per kind for each top-level folder, and for each media folder that has files not on record. File names are not stored: a folder's list is read from the folder when it is opened, so it always shows the folder as it is now.
+- **Limits:** a folder's names are sorted in memory, so one holding more than 400,000 is left out and reported. Opening a list re-reads and sorts that whole folder for each page.
+- **Timed for 0.15.0** (container, stand-in database, empty files): one folder with 120,000 files belonging to 12,000 attachments was walked in 0.5 seconds with about 15 MB of memory. On a real site the attachments' details come from the database, which adds to that.
+- **From the measurement, not the walk:** while disk usage is measured, `measure_extras()` notes the files in sizes the site no longer registers (never a file a registered size also uses) and the originals beside scaled copies. They are totals for the whole library, so they are only kept by a measurement that started from nothing ("Measure disk usage again").
+- **Read-only.** Nothing on the tab changes or deletes a file. A file not on record can still be linked from a page, which is why removing them waits for the quarantine (issue #32).
 
 ## Names and upgrades
 

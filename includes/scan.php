@@ -177,12 +177,12 @@ trait Honeill_MDM_Scan
             exit;
         }
 
-        list($tab, $meta_keys) = self::RESCANS[$scan];
+        list($tab, $meta_keys, $options) = self::RESCANS[$scan];
         foreach ($meta_keys as $meta_key) {
             delete_post_meta_by_key($meta_key);
         }
-        if ($scan === 'honeill_mdm_scan_usage') {
-            delete_option(self::OPT_USAGE_PASS);
+        foreach ($options as $option) {
+            delete_option($option);
         }
         delete_transient('honeill_mdm_overview');
         Honeill_MDM_Logger::info('rescan', __('Stored results cleared so a scan can start again.', 'honeill-media-duplicate-manager'), array('scan' => $scan));

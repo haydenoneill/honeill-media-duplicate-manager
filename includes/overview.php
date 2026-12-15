@@ -125,6 +125,7 @@ trait Honeill_MDM_Overview
         }
         $finished = 0;
         $chunk = $meta_key === self::BYTES_META ? 500 : self::get_batch_size();
+        $extra = self::disk_extra() ?? array('originals' => array(0, 0), 'sizes' => array());
         while (microtime(true) < $deadline) {
             $ids = self::get_attachments_without($meta_key, $chunk);
             if (!$ids) {
@@ -133,11 +134,16 @@ trait Honeill_MDM_Overview
             update_meta_cache('post', $ids);
             foreach ($ids as $id) {
                 update_post_meta($id, $meta_key, self::attachment_bytes($id));
+                self::measure_extras($id, $extra);
                 $finished++;
                 if (microtime(true) >= $deadline) {
                     break 2;
                 }
             }
+        }
+        // Only a measurement that began from nothing can say what the whole library holds in these.
+        if ($finished > 0 && (self::disk_extra() !== null || self::count_meta_rows(self::BYTES_META) === $finished)) {
+            update_option(self::OPT_DISK_EXTRA, $extra, false);
         }
         return $finished;
     }
@@ -189,6 +195,11 @@ trait Honeill_MDM_Overview
         self::verify_ajax($scan);
 
         $budget = (float) self::STEP_TIME_BUDGET;
+        if ($scan === 'honeill_mdm_scan_folders') {
+            self::folders_step($budget);
+            wp_send_json_success(self::folder_progress(self::folder_scan()));
+            return;
+        }
         switch ($scan) {
             case 'honeill_mdm_scan_exact':
                 self::exact_step($budget);
@@ -231,8 +242,18 @@ trait Honeill_MDM_Overview
     {
         $total = self::count_attachments();
         $done = min($total, self::count_meta_rows($meta_key));
-        $remaining = max(0, $total - $done);
-        $auto = self::get_flag('honeill_mdm_auto') && $remaining > 0;
+        self::render_progress_form($action, $done, $total, $total > $done, $label_done, $button_next, $button_all);
+
+        return $total <= $done;
+    }
+
+    /**
+     * The progress bar, count and buttons of a scan that is measured in something other than images:
+     * $label takes the number done and the total. The background loop in admin.js drives it by $action.
+     */
+    private static function render_progress_form(string $action, int $done, int $total, bool $more, string $label, string $button_next, string $button_all): void
+    {
+        $auto = self::get_flag('honeill_mdm_auto') && $more;
         $pct = $total > 0 ? (int) floor($done / $total * 100) : 100;
 
         echo '<form class="honeill-mdm-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-honeill-mdm-scan="' . esc_attr($action) . '"' . ($auto ? ' data-honeill-mdm-autosubmit="1"' : '') . '>';
@@ -242,16 +263,14 @@ trait Honeill_MDM_Overview
             echo '<input type="hidden" name="scan_all" value="1">';
         }
         echo '<div class="honeill-mdm-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
-        echo '<p><strong class="honeill-mdm-scan-count" data-label="' . esc_attr($label_done) . '">' . esc_html(sprintf($label_done, number_format_i18n($done), number_format_i18n($total))) . '</strong></p>';
-        if ($remaining > 0) {
+        echo '<p><strong class="honeill-mdm-scan-count" data-label="' . esc_attr($label) . '">' . esc_html(sprintf($label, number_format_i18n($done), number_format_i18n($total))) . '</strong></p>';
+        if ($more) {
             submit_button($button_next, 'secondary', 'submit', false, array('id' => ''));
             echo ' ';
             submit_button($button_all, 'primary', 'scan_all', false, array('id' => ''));
         }
         echo '<p class="honeill-mdm-scan-status" role="status"></p>';
         echo '</form>';
-
-        return $remaining === 0;
     }
 
     private static function render_overview_tab(): void
@@ -277,11 +296,19 @@ trait Honeill_MDM_Overview
         echo '<div class="honeill-mdm-stats">';
         self::render_stat(__('Attachments', 'honeill-media-duplicate-manager'), number_format_i18n(self::count_attachments()), '');
         self::render_stat(__('Disk used by attachments', 'honeill-media-duplicate-manager'), size_format($total_bytes, 1) ?: '0 B', $measured ? '' : __('so far — measuring isn\'t finished', 'honeill-media-duplicate-manager'));
+        $folders = self::folder_scan();
+        if ($folders && !empty($folders['finished'])) {
+            $uploads = 0;
+            foreach ($folders['top'] as $tally) {
+                $uploads += (int) array_sum(array_column($tally, 1));
+            }
+            self::render_stat(__('Uploads folder', 'honeill-media-duplicate-manager'), size_format($uploads, 1) ?: '0 B', __('every file, from the Disk Usage tab', 'honeill-media-duplicate-manager'));
+        }
         self::render_stat(__('Freed by this plugin', 'honeill-media-duplicate-manager'), size_format((int) get_option(self::OPT_FREED, 0), 1) ?: '0 B', __('running total', 'honeill-media-duplicate-manager'));
         echo '</div>';
         self::render_rescan_form(
             'honeill_mdm_scan_bytes',
-            __('"Disk used by attachments" adds up the files WordPress has on record for each attachment: the original, its resized copies and any backups from image edits. Other files in the uploads folder are not counted, so your host\'s figure for the folder can be higher. Sizes are kept once measured: measure again after restoring a backup, copying this site from another one, or regenerating or optimising images.', 'honeill-media-duplicate-manager'),
+            __('"Disk used by attachments" adds up the files WordPress has on record for each attachment: the original, its resized copies and any backups from image edits. Other files in the uploads folder are not counted here, so your host\'s figure for the folder can be higher: the Disk Usage tab counts every file. Sizes are kept once measured: measure again after restoring a backup, copying this site from another one, or regenerating or optimising images.', 'honeill-media-duplicate-manager'),
             __('Measure disk usage again', 'honeill-media-duplicate-manager'),
             __('Clear every stored size and measure all attachments again?', 'honeill-media-duplicate-manager')
         );

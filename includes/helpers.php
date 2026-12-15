@@ -183,6 +183,12 @@ trait Honeill_MDM_Helpers
         return isset($_GET[$key]) ? sanitize_key(wp_unslash($_GET[$key])) : $default;
     }
 
+    private static function get_text(string $key): string
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only UI routing/display value; not state-changing.
+        return isset($_GET[$key]) ? sanitize_text_field(wp_unslash($_GET[$key])) : '';
+    }
+
     private static function get_int(string $key): int
     {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only UI display value; not state-changing.

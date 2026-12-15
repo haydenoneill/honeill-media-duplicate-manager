@@ -39,6 +39,8 @@ trait Honeill_MDM_Screen
             self::render_unused_tab();
         } elseif ($tab === 'thumbnails') {
             self::render_thumbnails_tab();
+        } elseif ($tab === 'disk') {
+            self::render_disk_tab();
         } elseif ($tab === 'settings') {
             self::render_settings_tab();
         } elseif ($tab === 'diagnostics') {
@@ -182,6 +184,7 @@ trait Honeill_MDM_Screen
             'similar' => __('Similar Images', 'honeill-media-duplicate-manager'),
             'thumbnails' => __('Imported Thumbnails', 'honeill-media-duplicate-manager'),
             'unused' => __('Unused Media', 'honeill-media-duplicate-manager'),
+            'disk' => __('Disk Usage', 'honeill-media-duplicate-manager'),
             'settings' => __('Settings', 'honeill-media-duplicate-manager'),
             'diagnostics' => __('Diagnostics', 'honeill-media-duplicate-manager'),
             'help' => __('Help', 'honeill-media-duplicate-manager'),
@@ -293,6 +296,11 @@ trait Honeill_MDM_Screen
 
         echo '<tr><th scope="row">' . esc_html__('Deep usage scan', 'honeill-media-duplicate-manager') . '</th><td>';
         echo '<label><input type="checkbox" name="deep_usage" value="1"' . checked($deep, true, false) . '> ' . esc_html__('Also scan term meta and user meta when counting usage (for example category images and author fields). Post content, post meta and options, including ACF fields inside repeaters, flexible content and options pages, are always counted. Slower on big sites.', 'honeill-media-duplicate-manager') . '</label>';
+        echo '</td></tr>';
+
+        echo '<tr><th scope="row"><label for="honeill-mdm-large-video">' . esc_html__('Point out videos larger than', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<input id="honeill-mdm-large-video" type="number" min="1" max="100000" name="large_video" value="' . esc_attr((string) self::get_large_video_mb()) . '" aria-describedby="honeill-mdm-large-video-help"> ' . esc_html__('MB', 'honeill-media-duplicate-manager');
+        echo '<p class="description" id="honeill-mdm-large-video-help">' . esc_html__('On the Disk Usage tab, videos over this size get a note suggesting they are compressed or hosted elsewhere. Nothing is done to them.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
 
         echo '</table>';

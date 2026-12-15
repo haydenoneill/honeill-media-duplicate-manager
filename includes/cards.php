@@ -142,13 +142,13 @@ trait Honeill_MDM_Cards
         echo '</div></dialog>';
     }
 
-    private static function render_pagination(string $tab, int $page, int $pages): void
+    private static function render_pagination(string $tab, int $page, int $pages, array $extra = array()): void
     {
         if ($pages < 2) {
             return;
         }
 
-        $extra = $tab === 'similar' && self::get_key('kind') !== '' ? array('kind' => self::get_key('kind')) : array();
+        $extra = $tab === 'similar' && self::get_key('kind') !== '' ? array('kind' => self::get_key('kind')) : $extra;
         $links = paginate_links(array(
             'base' => add_query_arg('paged', '%#%', self::admin_url($tab, $extra)),
             'format' => '',
@@ -158,7 +158,7 @@ trait Honeill_MDM_Cards
         ));
 
         if ($links) {
-            echo '<nav class="honeill-mdm-pagination" aria-label="' . esc_attr__('Duplicate group pages', 'honeill-media-duplicate-manager') . '">' . wp_kses_post($links) . '</nav>';
+            echo '<nav class="honeill-mdm-pagination" aria-label="' . esc_attr__('Pages', 'honeill-media-duplicate-manager') . '">' . wp_kses_post($links) . '</nav>';
         }
     }
 
