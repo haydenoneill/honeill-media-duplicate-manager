@@ -61,7 +61,7 @@ Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cl
 | Option | `honeill_mdm_ignored_signatures`, `_dismissed_sets` | Groups marked "Keep all" |
 | Option | `honeill_mdm_space_freed`, `_cleanup_history`, `_undo`, `_usage_pass` | Totals, the last 100 clean-ups, the last 10 undo journals, the usage pass in progress |
 | Option | `honeill_mdm_version`, `honeill_mdm_upgraded` | The two upgrade markers (see below) |
-| Option | `honeill_mdm_log_level`, `_log_db`, `_telemetry`, `_telemetry_counts`, `_telemetry_forget`, `_install_id` | The shared logger and telemetry |
+| Option | `honeill_mdm_log_level`, `_log_db`, `_telemetry`, `_telemetry_counts`, `_telemetry_counts_list`, `_telemetry_counts_asked`, `_telemetry_forget`, `_install_id` | The shared logger and telemetry (`_counts_list` is which list of feature counts the site agreed to, `_counts_asked` the newest list it has answered about) |
 | Table | `{prefix}honeill_mdm_log` | Diagnostics, 30 days and 1,000 rows |
 | Transients | `honeill_mdm_overview`, `honeill_mdm_usage_{id}`, `honeill_mdm_message_{user}` | Caches and one-shot notices |
 | Cron | `honeill_mdm_prune` (daily), `_telemetry_send`, `_telemetry_forget` | |
@@ -95,5 +95,6 @@ The shared telemetry file keeps its few layout styles and its one-line dismiss s
 
 - `tests/run.php`: hashing and grouping (including 25,000 fingerprints for speed), every kind of reference rewrite, usage counting, merge messages, undo, the 0.13 upgrade, that every form and script action has a handler, and the Public API under both sets of names.
 - `tests/upgrade.php`: the shared one-time upgrade, with its own WordPress stand-ins.
+- `tests/telemetry.php`: the shared consent steps for usage statistics, with their own WordPress stand-ins: what is shared after each answer, and that a count added later waits for its own yes.
 - CI: PHP 7.4 and 8.4 syntax, the tests, PHPCompatibility 7.4+, WordPress Plugin Check on the packaged build.
 - Staging (haydeno6.sg-host.com) before each minor release: update over the previous version, scan, merge in Safe mode, undo, and check every handler rejects a missing nonce.

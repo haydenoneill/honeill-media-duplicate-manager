@@ -58,7 +58,7 @@ function honeill_mdm_help_code($code) {
 
 /** The usage statistics paragraph of "Privacy and your data": the same promise in every Honeill plugin. */
 function honeill_mdm_help_statistics() {
-    return '<p>' . esc_html__('Usage statistics are off unless an administrator turns them on. When they are on, the plugin sends its author your site address and basic technical details (plugin, WordPress, PHP and database versions, language, theme, web server type, memory limit, and how many users, posts, pages and media items the site has) once a week. Nothing about your visitors or your content is sent. Turning them off, or deleting the plugin, asks for your site\'s data to be erased.', 'honeill-media-duplicate-manager')
+    return '<p>' . esc_html__('Usage statistics are off unless an administrator turns them on. When they are on, the plugin sends its author your site address and basic technical details (plugin, WordPress, PHP and database versions, language, theme, web server type, memory limit, and how many users, posts, pages and media items the site has) once a week. Nothing about your visitors or your content is sent. Where the plugin can also send feature counts (a few figures about how it is used), that is a separate question, and they are only sent with their own yes. Turning statistics off, or deleting the plugin, asks for your site\'s data to be erased.', 'honeill-media-duplicate-manager')
         . ' <a href="' . esc_url(Honeill_MDM_Telemetry::PRIVACY_URL) . '">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . '</a></p>';
 }
 

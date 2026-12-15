@@ -5,8 +5,9 @@
  * Nothing is sent unless an administrator explicitly opts in. Once they do, the plugin sends a
  * small report once a week (site address, WordPress/PHP/database versions, language, multisite,
  * user/post/page/media counts, web server type, theme name, memory limit), plus a few feature counts
- * only if the administrator also agrees to those (a separate question). Opting out — or deleting
- * the plugin — asks the server to erase everything stored for this site.
+ * only if the administrator also agrees to those (a separate question). When a later version adds to
+ * the counts, a site that already agreed is asked once more and sends the additions only after a yes.
+ * Opting out — or deleting the plugin — asks the server to erase everything stored for this site.
  * What is sent and why: https://plugin-telemetry.haydenoneill.co.uk/privacy
  */
 
@@ -22,6 +23,8 @@ final class Honeill_MDM_Telemetry
     const OPTION = 'honeill_mdm_telemetry';        // '' = not asked yet, 'yes', 'no'
     const OPTION_ID = 'honeill_mdm_install_id';    // random UUID, created on opt-in
     const COUNTS = 'honeill_mdm_telemetry_counts'; // '' = not asked, 'yes', 'no': feature counts too
+    const COUNTS_LIST = 'honeill_mdm_telemetry_counts_list'; // which list of counts that yes covers: 0 none, 1 the first list, 2 the first addition…
+    const COUNTS_ASKED = 'honeill_mdm_telemetry_counts_asked'; // the newest list this site has answered about
     const CRON = 'honeill_mdm_telemetry_send';
     const ACTION = 'honeill_mdm_telemetry';
     const FORGET_PENDING = 'honeill_mdm_telemetry_forget'; // an erase request still to confirm: array(id, tries)
@@ -36,7 +39,13 @@ final class Honeill_MDM_Telemetry
     private static $version = '';
     /** @var string[] Admin screen IDs where the one-time question may appear (the plugin's own pages only). */
     private static $screens = array();
-    /** @var string|callable What this plugin's feature counts are, in plain words (or a function returning them); '' if it sends none. */
+    /**
+     * What this plugin's feature counts are, in plain words (or a function returning them); '' if it sends none.
+     * A plugin that has added counts since it first offered them passes an array instead, list number => words:
+     * 1 is what it first sent, 2 the first addition, and so on.
+     *
+     * @var string|callable|array<int,string|callable>
+     */
     private static $counts = '';
 
     public static function boot(string $plugin_file, string $version, array $own_screens, $counts = ''): void
@@ -56,15 +65,36 @@ final class Honeill_MDM_Telemetry
         register_deactivation_hook($plugin_file, array(__CLASS__, 'unschedule'));
     }
 
-    private static function has_counts(): bool
+    /** @return array<int,string|callable> The feature counts as numbered lists (see $counts). */
+    private static function lists(): array
     {
-        return self::$counts !== '';
+        if (self::$counts === '' || self::$counts === array()) {
+            return array();
+        }
+        return is_array(self::$counts) && !is_callable(self::$counts) ? self::$counts : array(1 => self::$counts);
     }
 
-    /** What the feature counts are, translated when needed (never at plugin load, which is too early). */
-    private static function counts_text(): string
+    private static function has_counts(): bool
     {
-        return is_callable(self::$counts) ? (string) call_user_func(self::$counts) : (string) self::$counts;
+        return self::lists() !== array();
+    }
+
+    /** The number of the newest list this version of the plugin can send. */
+    private static function list_now(): int
+    {
+        return self::has_counts() ? (int) max(array_keys(self::lists())) : 0;
+    }
+
+    /** What the counts in lists $from to $to are, translated when needed (never at plugin load, which is too early). */
+    private static function counts_text(int $from = 1, int $to = PHP_INT_MAX): string
+    {
+        $parts = array();
+        foreach (self::lists() as $list => $text) {
+            if ($list >= $from && $list <= $to) {
+                $parts[] = is_callable($text) ? (string) call_user_func($text) : (string) $text;
+            }
+        }
+        return implode('; ', $parts);
     }
 
     public static function opted_in(): bool
@@ -78,13 +108,38 @@ final class Honeill_MDM_Telemetry
         return self::has_counts() && self::opted_in() && get_option(self::COUNTS, '') === 'yes';
     }
 
-    /** Which question is still open: 'statistics' (never asked), 'counts' (said yes before counts existed) or ''. */
+    /** The number of the list this site's yes covers (0 when it shares no counts). A yes from before lists were numbered covers the first. */
+    private static function agreed_list(): int
+    {
+        return self::shares_counts() ? max(1, (int) get_option(self::COUNTS_LIST, 1)) : 0;
+    }
+
+    /**
+     * True when the site agreed to the list that brought in a count, so the plugin may record and send it.
+     * The list number is looked at first: it always exists and loads with the other options, so asking this
+     * on a visitor request costs no database query on a site that shares nothing.
+     */
+    public static function shares_list(int $list): bool
+    {
+        return (int) get_option(self::COUNTS_LIST, 0) >= $list && self::shares_counts();
+    }
+
+    /**
+     * Which question is still open: 'statistics' (never asked), 'counts' (said yes before counts existed),
+     * 'more' (shares counts, and this version has added some it hasn't been asked about) or ''.
+     */
     private static function open_question(): string
     {
         if (get_option(self::OPTION, '') === '') {
             return get_option(self::SUITE_DECLINED) ? '' : 'statistics';
         }
-        return self::has_counts() && self::opted_in() && get_option(self::COUNTS, '') === '' ? 'counts' : '';
+        if (!self::has_counts() || !self::opted_in()) {
+            return '';
+        }
+        if (get_option(self::COUNTS, '') === '') {
+            return 'counts';
+        }
+        return self::shares_counts() && self::agreed_list() < self::list_now() && (int) get_option(self::COUNTS_ASKED, 0) < self::list_now() ? 'more' : '';
     }
 
     /** Keep the weekly event in step with the choice (also restores it after reactivation). */
@@ -141,7 +196,11 @@ final class Honeill_MDM_Telemetry
 
         $GLOBALS['honeill_plugins_telemetry_question_shown'] = true;
         echo '<div class="notice notice-info is-dismissible" data-honeill-telemetry="1" data-action="' . esc_attr(self::ACTION) . '" data-nonce="' . esc_attr(wp_create_nonce(self::ACTION)) . '" data-url="' . esc_url(admin_url('admin-post.php')) . '"><p>';
-        if ($question === 'counts') {
+        if ($question === 'more') {
+            echo '<strong>' . esc_html__('Share more feature counts?', 'honeill-media-duplicate-manager') . '</strong> ';
+            /* translators: %s: what the added feature counts are. */
+            echo esc_html(sprintf(__('Honeill Media Duplicate Manager already sends the feature counts you agreed to. This version can also send: %s. That is sent only if you say yes; nothing else changes.', 'honeill-media-duplicate-manager'), self::counts_text(self::agreed_list() + 1)));
+        } elseif ($question === 'counts') {
             echo '<strong>' . esc_html__('Share feature counts too?', 'honeill-media-duplicate-manager') . '</strong> ';
             /* translators: %s: what the feature counts are. */
             echo esc_html(sprintf(__('You already send basic usage statistics. Honeill Media Duplicate Manager can also send a few counts about how it is used: %s. Numbers only: no names, addresses or anything about your visitors. Nothing extra is sent unless you agree.', 'honeill-media-duplicate-manager'), self::counts_text()));
@@ -150,7 +209,10 @@ final class Honeill_MDM_Telemetry
             echo esc_html__('Allow it to send some site information to its author once a week: your site address (which can identify you or your business), WordPress, PHP and database versions, language, theme, web server type, memory limit, and how many users, posts, pages and media items the site has. No content, passwords or anything about your visitors is sent. You can turn this off at any time in the plugin settings, and your data is then deleted.', 'honeill-media-duplicate-manager');
         }
         echo ' <a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . ' <span class="screen-reader-text">' . esc_html__('(opens in a new tab)', 'honeill-media-duplicate-manager') . '</span></a></p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:0.5em 0">'; // a div, not a p: a form can't sit inside a p
-        if ($question === 'counts') {
+        if ($question === 'more') {
+            self::button('more', __('Share this too', 'honeill-media-duplicate-manager'), 'button-primary');
+            self::button('nomore', __('Keep what I share now', 'honeill-media-duplicate-manager'), 'button-secondary');
+        } elseif ($question === 'counts') {
             self::button('counts', __('Share counts', 'honeill-media-duplicate-manager'), 'button-primary');
             self::button('nocounts', __('Keep basic only', 'honeill-media-duplicate-manager'), 'button-secondary');
         } else {
@@ -189,11 +251,19 @@ final class Honeill_MDM_Telemetry
         echo '<a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . ' <span class="screen-reader-text">' . esc_html__('(opens in a new tab)', 'honeill-media-duplicate-manager') . '</span></a></div>';
         if ($on && self::has_counts()) {
             $counts = self::shares_counts();
+            $agreed = self::agreed_list();
             /* translators: %s: what the feature counts are. */
-            echo '<p>' . esc_html(sprintf($counts ? __('Feature counts: shared (%s).', 'honeill-media-duplicate-manager') : __('Feature counts: not shared (%s).', 'honeill-media-duplicate-manager'), self::counts_text())) . '</p>';
+            echo '<p>' . esc_html(sprintf($counts ? __('Feature counts: shared (%s).', 'honeill-media-duplicate-manager') : __('Feature counts: not shared (%s).', 'honeill-media-duplicate-manager'), $counts ? self::counts_text(1, $agreed) : self::counts_text())) . '</p>';
             echo '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:0 0 16px">';
             self::button($counts ? 'nocounts' : 'counts', $counts ? __('Stop sharing feature counts', 'honeill-media-duplicate-manager') : __('Share feature counts', 'honeill-media-duplicate-manager'), 'button-secondary');
             echo '</div>';
+            if ($counts && $agreed < self::list_now()) {
+                /* translators: %s: what the added feature counts are. */
+                echo '<p>' . esc_html(sprintf(__('Added since you agreed, and not shared: %s.', 'honeill-media-duplicate-manager'), self::counts_text($agreed + 1))) . '</p>';
+                echo '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:0 0 16px">';
+                self::button('more', __('Share this too', 'honeill-media-duplicate-manager'), 'button-secondary');
+                echo '</div>';
+            }
         }
     }
 
@@ -227,7 +297,19 @@ final class Honeill_MDM_Telemetry
             // The separate feature-counts choice; only meaningful once basic statistics are on.
             if (self::opted_in()) {
                 update_option(self::COUNTS, $choice === 'counts' ? 'yes' : 'no', false);
+                // A yes covers every count named in the question just answered.
+                update_option(self::COUNTS_LIST, $choice === 'counts' ? self::list_now() : 0, true);
+                update_option(self::COUNTS_ASKED, self::list_now(), false);
                 wp_schedule_single_event(time() + 30, self::CRON); // next report reflects the choice straight away
+            }
+        } elseif ($choice === 'more' || $choice === 'nomore') {
+            // Counts added since this site agreed: sent only after their own yes. Either answer ends the question.
+            if (self::shares_counts()) {
+                if ($choice === 'more') {
+                    update_option(self::COUNTS_LIST, self::list_now(), true);
+                    wp_schedule_single_event(time() + 30, self::CRON);
+                }
+                update_option(self::COUNTS_ASKED, self::list_now(), false);
             }
         } elseif ($choice === 'yes' || $choice === 'basic') {
             if (!preg_match('/^[0-9a-f-]{36}$/', (string) get_option(self::OPTION_ID, ''))) {
@@ -236,6 +318,7 @@ final class Honeill_MDM_Telemetry
             update_option(self::OPTION, 'yes', false);
             // Feature counts are their own question, asked next (never bundled with "Allow").
             update_option(self::COUNTS, self::has_counts() ? '' : 'no', false);
+            update_option(self::COUNTS_LIST, 0, true);
             self::sync_schedule();
             wp_schedule_single_event(time() + 30, self::CRON); // first report shortly, off this request
         } else {
@@ -248,6 +331,8 @@ final class Honeill_MDM_Telemetry
             }
             delete_option(self::OPTION_ID);
             delete_option(self::COUNTS);
+            update_option(self::COUNTS_LIST, 0, true); // kept, at 0: plugins read it on visitor requests, so it has to exist
+            delete_option(self::COUNTS_ASKED);
         }
 
         $back = wp_get_referer();
