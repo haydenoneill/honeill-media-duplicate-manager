@@ -556,6 +556,110 @@
     margin: 0;
 }
 
+/* The dialog every question is asked in, background runs, filters, and what each card says of itself */
+.honeill-mdm-confirm {
+    max-width: 36rem;
+    padding: 20px 24px;
+    border: 1px solid #c3c4c7;
+    border-radius: 4px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.3);
+}
+
+.honeill-mdm-confirm::backdrop {
+    background: rgba(0, 0, 0, 0.5);
+}
+
+.honeill-mdm-confirm h2 {
+    margin-top: 0;
+}
+
+.honeill-mdm-confirm__text {
+    font-size: 14px;
+    line-height: 1.5;
+}
+
+.honeill-mdm-confirm__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 0;
+}
+
+.honeill-mdm-job h2 {
+    margin-top: 0;
+}
+
+.honeill-mdm-job__actions,
+.honeill-mdm-filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+}
+
+.honeill-mdm-filter {
+    margin: 12px 0;
+    padding: 10px 12px;
+    background: #fff;
+    border: 1px solid #c3c4c7;
+}
+
+.honeill-mdm-filter .description {
+    flex-basis: 100%;
+    margin: 0;
+}
+
+.honeill-mdm-filter input[type="search"],
+.honeill-mdm-filter input[type="text"] {
+    max-width: 100%;
+}
+
+.honeill-mdm-job-start {
+    display: inline-block;
+    margin: 8px 8px 0 0;
+}
+
+.honeill-mdm-bulk .honeill-mdm-job-start {
+    margin: 0;
+}
+
+.honeill-mdm-copy-note .honeill-mdm-inline-form {
+    display: inline-block;
+    margin: 0 8px 10px 0;
+}
+
+.honeill-mdm-card__role {
+    margin: 6px 0;
+    padding: 2px 8px;
+    border-left: 4px solid #8c8f94;
+    font-weight: 600;
+}
+
+.honeill-mdm-card.is-master .honeill-mdm-card__role {
+    border-left-color: #2271b1;
+    color: #135e96;
+}
+
+.honeill-mdm-card.is-merging {
+    outline: 2px dashed #b32d2e;
+    outline-offset: -2px;
+}
+
+.honeill-mdm-card.is-merging .honeill-mdm-card__role {
+    border-left-color: #b32d2e;
+    color: #8a2424;
+}
+
+.honeill-mdm-how summary {
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.honeill-mdm-how ol {
+    margin: 12px 0 8px 1.5em;
+}
+
 /* Help tab: the same rules in every Honeill plugin apart from the prefix. */
 .honeill-mdm-help {
     max-width: 52rem;

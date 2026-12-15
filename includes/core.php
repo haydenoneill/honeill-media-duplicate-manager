@@ -33,6 +33,7 @@ final class Honeill_MDM
     use Honeill_MDM_Log;
     use Honeill_MDM_Log_Screen;
     use Honeill_MDM_Preview;
+    use Honeill_MDM_Jobs;
     use Honeill_MDM_Visual;
     use Honeill_MDM_Library;
     use Honeill_MDM_Helpers;
@@ -85,6 +86,27 @@ final class Honeill_MDM
     private const DISK_CLEAN_BATCH = 500;
     /** On a user: they have hidden the note shown on live sites. */
     private const LIVE_NOTE_META = 'honeill_mdm_live_note_hidden';
+    /** A file's size and modified time when a scan read it ("size:mtime"), so a changed file is noticed. */
+    private const STAT_META = '_honeill_mdm_stat';
+    /** The pass that compares scanned files with what the scans saw, and when it last finished. */
+    private const OPT_FRESH = 'honeill_mdm_fresh';
+    /** Seconds before a scan step starts another such pass by itself. */
+    private const FRESH_EVERY = 900;
+    /** The site (address and uploads folder) the stored scan results were made on. */
+    private const OPT_SCANNED_ON = 'honeill_mdm_scanned_on';
+    /** Folders, file types and attachments the scans leave alone. */
+    private const OPT_EXCLUDE = 'honeill_mdm_exclude';
+    /** Other addresses this site has had, whose links to the uploads folder count as its own. */
+    private const OPT_OTHER_HOSTS = 'honeill_mdm_other_hosts';
+    /** The background run (a scan or "merge all"), running or finished. */
+    private const OPT_JOB = 'honeill_mdm_job';
+    private const JOB_HOOK = 'honeill_mdm_job_step';
+    private const JOB_LOCK = 'honeill_mdm_job_lock';
+    /** A background run stops itself after this many steps in a row that finish nothing. */
+    private const JOB_MAX_STALLS = 5;
+    /** How long the scans and merges take. */
+    private const OPT_TIMINGS = 'honeill_mdm_timings';
+    private const HOW_META = 'honeill_mdm_how_closed';
     /** The usage check in progress: the attachments being counted, where the read has got to and the counts so far. */
     private const OPT_USAGE_PASS = 'honeill_mdm_usage_pass';
     /** Attachments counted by one usage pass (one read of every table). */
@@ -153,7 +175,7 @@ final class Honeill_MDM
     private const STEP_SCANS = array('honeill_mdm_scan_exact', 'honeill_mdm_scan_visual', 'honeill_mdm_scan_thumbnails', 'honeill_mdm_scan_bytes', 'honeill_mdm_scan_usage', 'honeill_mdm_scan_folders');
     /** "Start again" for each of those scans: the tab it is on, and the post meta and options that hold what it stored. */
     private const RESCANS = array(
-        'honeill_mdm_scan_exact' => array('exact', array(self::SHA_META, self::FSIZE_META), array()),
+        'honeill_mdm_scan_exact' => array('exact', array(self::SHA_META, self::FSIZE_META, self::STAT_META), array()),
         'honeill_mdm_scan_visual' => array('similar', array(self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META), array()),
         'honeill_mdm_scan_thumbnails' => array('thumbnails', array(self::VARIANT_META), array()),
         'honeill_mdm_scan_bytes' => array('overview', array(self::BYTES_META), array(self::OPT_DISK_EXTRA)),
@@ -166,6 +188,8 @@ final class Honeill_MDM
 
     /** @var array<int,int> Per-request usage memo. */
     private static $usage_memo = array();
+    /** @var array{folders:string[],types:string[],ids:int[]}|null What the scans leave alone, read once per request. */
+    private static $exclusions = null;
 
     /** @var array<string,string>|null Resized-URL context for the merge in progress. */
     private static $resized = null;
@@ -223,7 +247,14 @@ final class Honeill_MDM
         add_action('admin_post_honeill_mdm_retry_skipped', array(__CLASS__, 'retry_skipped'));
         add_action('wp_ajax_honeill_mdm_merge', array(__CLASS__, 'ajax_merge'));
         add_action('wp_ajax_honeill_mdm_dismiss', array(__CLASS__, 'ajax_dismiss'));
-        add_action('wp_ajax_honeill_mdm_merge_all', array(__CLASS__, 'ajax_merge_all'));
+        add_action('admin_post_honeill_mdm_job_start', array(__CLASS__, 'job_start_action'));
+        add_action('admin_post_honeill_mdm_job_control', array(__CLASS__, 'job_control_action'));
+        add_action('wp_ajax_honeill_mdm_job', array(__CLASS__, 'ajax_job'));
+        add_action('wp_ajax_honeill_mdm_how', array(__CLASS__, 'ajax_how'));
+        add_action(self::JOB_HOOK, array(__CLASS__, 'job_cron'));
+        add_action('honeill_mdm_prune', array(__CLASS__, 'job_nudge'));
+        add_action('admin_post_honeill_mdm_recheck', array(__CLASS__, 'recheck_action'));
+        add_action('admin_post_honeill_mdm_keep_results', array(__CLASS__, 'keep_results_action'));
         add_action('admin_post_honeill_mdm_rescan', array(__CLASS__, 'rescan'));
         add_action('admin_post_honeill_mdm_scan_thumbnails', array(__CLASS__, 'scan_thumbnails'));
         add_action('admin_post_honeill_mdm_thumbnails', array(__CLASS__, 'thumbnails_action'));
@@ -299,17 +330,25 @@ final class Honeill_MDM
         );
 
         $days = self::get_quarantine_days();
+        wp_enqueue_script(
+            'honeill-mdm-admin-runs',
+            plugins_url('assets/admin-runs.js', HONEILL_MDM_FILE),
+            array('honeill-mdm-admin'),
+            self::VERSION,
+            true
+        );
+
         wp_localize_script(
             'honeill-mdm-admin',
             'honeillMdm',
             array(
                 /* translators: 1: number of copies ticked, 2: number of days. */
-                'confirmDelete' => __('Merge %1$d ticked copy or copies into the master? References are repointed to the master first, then the copies go to quarantine. They are deleted for good after %2$d days; until then this can be undone from the Clean-up Log. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmDelete' => __('Merge %1$d ticked copy or copies into the master? References are repointed to the master first, then the copies go to quarantine. They are deleted for good after %2$d days; until then the merge can be undone from the Clean-up Log.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of files whose references will be repointed. */
-                'confirmRepoint' => __('You are about to repoint references for %d file(s) to the master. Files will NOT be removed, and this can be undone from the Clean-up Log. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmRepoint' => __('Merge %d ticked copy or copies into the master? Safe mode is on: references are repointed and no file is removed. The merge can be undone from the Clean-up Log.', 'honeill-media-duplicate-manager'),
                 'quarantineDays' => $days,
-                'confirmDismiss' => __('Mark this group as "not duplicates" so it stops appearing?', 'honeill-media-duplicate-manager'),
-                'nothingPicked' => __('Tick at least one copy to remove, or use "Keep all".', 'honeill-media-duplicate-manager'),
+                'confirmDismiss' => __('Ignore this group? It is marked "not duplicates" and stops appearing. Nothing is changed or removed.', 'honeill-media-duplicate-manager'),
+                'nothingPicked' => __('Tick at least one copy to merge, or use "Ignore".', 'honeill-media-duplicate-manager'),
                 'deleteMode' => self::get_delete_mode(),
                 'ajaxUrl' => admin_url('admin-ajax.php'),
                 'masterText' => __('Master', 'honeill-media-duplicate-manager'),
@@ -327,44 +366,42 @@ final class Honeill_MDM
                 'selectGroups' => __('Select at least one group first.', 'honeill-media-duplicate-manager'),
                 'selectUnused' => __('Tick at least one attachment first.', 'honeill-media-duplicate-manager'),
                 /* translators: 1: number of selected groups, 2: number of days. */
-                'confirmBulkMerge' => __('Merge %1$d selected group(s)? In each one the suggested master is kept and every other copy is repointed to it and moved to quarantine, where it is deleted for good after %2$d days. Until then the whole run can be undone from the Clean-up Log. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmBulkMerge' => __('Merge %1$d selected group(s)? In each one the suggested master is kept, and every other copy is repointed to it and moved to quarantine, where it is deleted for good after %2$d days. Until then the whole run can be undone from the Clean-up Log.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of selected groups. */
-                'confirmBulkRepoint' => __('Repoint every copy in %d selected group(s) to its suggested master? Files will NOT be removed. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmBulkRepoint' => __('Merge %d selected group(s)? Safe mode is on: in each one every copy is repointed to the suggested master, and no file is removed.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of selected groups. */
-                'confirmBulkDismiss' => __('Mark %d selected group(s) as "not duplicates" so they stop appearing?', 'honeill-media-duplicate-manager'),
-                /* translators: %d: number of days. */
-                'confirmMergeAll' => __('Merge every exact duplicate group, on every page? In each one the suggested master is kept and every other copy is repointed to it and moved to quarantine, where it is deleted for good after %d days. Until then the whole run can be undone from the Clean-up Log. Make sure you have a backup. Continue?', 'honeill-media-duplicate-manager'),
-                'confirmMergeAllRepoint' => __('Repoint every copy in every exact duplicate group to its suggested master? Files will NOT be removed. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmBulkDismiss' => __('Ignore %d selected group(s)? They are marked "not duplicates" and stop appearing.', 'honeill-media-duplicate-manager'),
                 /* translators: 1: group being processed, 2: number of groups. */
                 'mergingGroup' => __('Merging group %1$d of %2$d…', 'honeill-media-duplicate-manager'),
                 /* translators: 1: group being processed, 2: number of groups. */
-                'keepingGroup' => __('Updating group %1$d of %2$d…', 'honeill-media-duplicate-manager'),
+                'keepingGroup' => __('Ignoring group %1$d of %2$d…', 'honeill-media-duplicate-manager'),
                 /* translators: 1: groups merged, 2: groups that could not be merged. */
                 'bulkMerged' => __('%1$d group(s) merged. %2$d could not be merged: their cards are still shown.', 'honeill-media-duplicate-manager'),
                 /* translators: 1: groups updated, 2: groups that failed. */
-                'bulkKept' => __('%1$d group(s) marked as "not duplicates". %2$d failed.', 'honeill-media-duplicate-manager'),
+                'bulkKept' => __('%1$d group(s) ignored. %2$d failed.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: number of copies still to merge. */
                 'mergingMore' => __('Merging… %d more to go. Keep this page open.', 'honeill-media-duplicate-manager'),
-                /* translators: 1: groups handled so far, 2: groups still to go. */
-                'mergeAllProgress' => __('%1$d group(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
                 /* translators: 1: copies merged, 2: groups with problems. */
                 'confirmThumbsRegenerate' => __('Regenerate the image details and resized copies of every original that has none? This can take a while on a big library. Keep this page open.', 'honeill-media-duplicate-manager'),
-                'confirmThumbsKeep' => __('Remove every imported thumbnail record? References are moved to the original first, and the files stay on disk. The records go to quarantine, so this can be undone from the Clean-up Log.', 'honeill-media-duplicate-manager'),
-                'confirmThumbsDelete' => __('Remove every imported thumbnail record, and move the files the originals don\'t need to quarantine? References are moved to the originals first. This can be undone from the Clean-up Log until the quarantine deletes them for good. Make sure you have a backup.', 'honeill-media-duplicate-manager'),
+                'confirmThumbsKeep' => __('Delete every imported thumbnail record? References are moved to the original first, and the files stay on disk. The records go to quarantine, so this can be undone from the Clean-up Log.', 'honeill-media-duplicate-manager'),
+                'confirmThumbsDelete' => __('Delete every imported thumbnail record, and the files the originals don\'t need? References are moved to the originals first. Records and files go to quarantine, so this can be undone from the Clean-up Log until they are deleted for good.', 'honeill-media-duplicate-manager'),
                 /* translators: 1: originals handled so far, 2: originals still to go. */
                 'thumbsProgress' => __('%1$d original(s) handled, about %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
                 /* translators: %d: originals handled. */
                 'thumbsDone' => __('Finished: %d original(s) handled. Reloading…', 'honeill-media-duplicate-manager'),
                 /* translators: 1: number of attachments selected, 2: number of days. */
-                'confirmUnused' => __('Move %1$d selected attachment(s) and their files to quarantine? Each is checked for references again first. They are deleted for good after %2$d days; until then this can be undone from the Clean-up Log. Continue?', 'honeill-media-duplicate-manager'),
+                'confirmUnused' => __('Delete %1$d selected attachment(s)? Each is checked for references again first. They and their files go to quarantine and are deleted for good after %2$d days; until then this can be undone from the Clean-up Log.', 'honeill-media-duplicate-manager'),
                 'previewWait' => __('Working out what this would do…', 'honeill-media-duplicate-manager'),
                 'previewReady' => __('Preview ready, below the buttons.', 'honeill-media-duplicate-manager'),
                 'stepWorking' => __('Working… keep this page open.', 'honeill-media-duplicate-manager'),
                 /* translators: 1: number dealt with so far, 2: number still to go. */
                 'stepProgress' => __('%1$d done, %2$d to go… Keep this page open.', 'honeill-media-duplicate-manager'),
                 'stepDone' => __('Finished. Reloading…', 'honeill-media-duplicate-manager'),
-                /* translators: 1: copies merged, 2: groups with problems. */
-                'mergeAllDone' => __('Finished: %1$d copies merged. %2$d group(s) need a look. Reloading…', 'honeill-media-duplicate-manager'),
+                /* translators: %s: disk space. */
+                'freedSoFar' => __('Moved to quarantine so far: %s.', 'honeill-media-duplicate-manager'),
+                'roleMaster' => __('Master: this one is kept', 'honeill-media-duplicate-manager'),
+                'roleMerge' => __('Will be merged into the master', 'honeill-media-duplicate-manager'),
+                'roleStay' => __('Not ticked: stays as it is', 'honeill-media-duplicate-manager'),
             )
         );
     }

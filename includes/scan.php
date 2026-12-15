@@ -12,7 +12,7 @@ trait Honeill_MDM_Scan
     public static function scan_exact(): void
     {
         self::verify_action('honeill_mdm_scan_exact');
-        self::exact_step(self::SCAN_TIME_BUDGET);
+        self::scan_step_progress('honeill_mdm_scan_exact', (float) self::SCAN_TIME_BUDGET);
         self::redirect_after_scan('exact', self::SHA_META, '');
     }
 
@@ -39,6 +39,7 @@ trait Honeill_MDM_Scan
             foreach ($ids as $id) {
                 $file = (string) get_attached_file($id);
                 update_post_meta($id, self::FSIZE_META, $file !== '' && is_readable($file) ? (int) filesize($file) : 0);
+                update_post_meta($id, self::STAT_META, self::file_stat($file));
             }
         }
 
@@ -111,7 +112,7 @@ trait Honeill_MDM_Scan
     public static function scan_visual(): void
     {
         self::verify_action('honeill_mdm_scan_visual');
-        self::visual_step(self::SCAN_TIME_BUDGET);
+        self::scan_step_progress('honeill_mdm_scan_visual', (float) self::SCAN_TIME_BUDGET);
         self::redirect_after_scan('similar', self::VISUAL_META, self::VISUAL_SKIP_META);
     }
 
@@ -142,6 +143,9 @@ trait Honeill_MDM_Scan
                     update_post_meta($attachment_id, self::VISUAL_META, $fingerprint['hash']);
                     update_post_meta($attachment_id, self::VISUAL_INFO_META, $fingerprint['info']);
                     delete_post_meta($attachment_id, self::VISUAL_SKIP_META);
+                    if ((string) get_post_meta($attachment_id, self::STAT_META, true) === '') {
+                        update_post_meta($attachment_id, self::STAT_META, self::file_stat((string) get_attached_file($attachment_id)));
+                    }
                     $fingerprinted++;
                 } else {
                     $reason = $reason !== '' ? $reason : 'corrupt';
@@ -172,12 +176,33 @@ trait Honeill_MDM_Scan
         self::verify_action('honeill_mdm_rescan');
 
         $scan = self::post_key('scan');
+        if ($scan === 'all') {
+            foreach (array_keys(self::RESCANS) as $each) {
+                self::forget_scan($each);
+            }
+            delete_option(self::OPT_SCANNED_ON);
+            delete_option(self::OPT_FRESH);
+            Honeill_MDM_Logger::info('rescan', __('Stored results cleared so a scan can start again.', 'honeill-media-duplicate-manager'), array('scan' => 'all'));
+            self::flash('success', __('Every stored result has been cleared. Run the scans again, starting with Exact Duplicates.', 'honeill-media-duplicate-manager'));
+            wp_safe_redirect(self::admin_url('exact', array('honeill_mdm_notice' => 'message')));
+            exit;
+        }
         if (!isset(self::RESCANS[$scan])) {
             wp_safe_redirect(self::admin_url('overview'));
             exit;
         }
 
-        list($tab, $meta_keys, $options) = self::RESCANS[$scan];
+        self::forget_scan($scan);
+        Honeill_MDM_Logger::info('rescan', __('Stored results cleared so a scan can start again.', 'honeill-media-duplicate-manager'), array('scan' => $scan));
+
+        wp_safe_redirect(self::admin_url(self::RESCANS[$scan][0], array('honeill_mdm_notice' => 'rescan', 'honeill_mdm_auto' => 1)));
+        exit;
+    }
+
+    /** Forget everything one scan has stored. */
+    private static function forget_scan(string $scan): void
+    {
+        list(, $meta_keys, $options) = self::RESCANS[$scan];
         foreach ($meta_keys as $meta_key) {
             delete_post_meta_by_key($meta_key);
         }
@@ -185,10 +210,50 @@ trait Honeill_MDM_Scan
             delete_option($option);
         }
         delete_transient('honeill_mdm_overview');
-        Honeill_MDM_Logger::info('rescan', __('Stored results cleared so a scan can start again.', 'honeill-media-duplicate-manager'), array('scan' => $scan));
+    }
 
-        wp_safe_redirect(self::admin_url($tab, array('honeill_mdm_notice' => 'rescan', 'honeill_mdm_auto' => 1)));
+    /** "Check for new or changed files": start the pass that compares scanned files with what the scans saw. */
+    public static function recheck_action(): void
+    {
+        self::verify_action('honeill_mdm_recheck');
+
+        self::start_freshness_pass();
+        $tab = self::post_key('tab') === 'similar' ? 'similar' : 'exact';
+        wp_safe_redirect(self::admin_url($tab, array('honeill_mdm_auto' => 1)));
         exit;
+    }
+
+    /** "These results are right": the stored results are this site's after all. */
+    public static function keep_results_action(): void
+    {
+        self::verify_action('honeill_mdm_keep_results');
+
+        update_option(self::OPT_SCANNED_ON, self::site_mark(), false);
+        wp_safe_redirect(self::admin_url(in_array(self::post_key('tab'), self::TABS, true) ? self::post_key('tab') : 'overview'));
+        exit;
+    }
+
+    /** Say so when the stored results came with a copy of another site, and offer to start again. */
+    private static function render_copy_note(string $tab): void
+    {
+        $from = self::results_from_elsewhere();
+        if (!$from || !in_array($tab, array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'disk'), true)) {
+            return;
+        }
+        if (self::count_meta_rows(self::SHA_META) + self::count_meta_rows(self::VISUAL_META) === 0) {
+            return;
+        }
+        echo '<div class="notice notice-warning inline honeill-mdm-copy-note"><p><strong>' . esc_html__('These scan results look as if they came with a copy of another site.', 'honeill-media-duplicate-manager') . '</strong> ';
+        /* translators: %s: the address of the site the scan results were made on. */
+        echo esc_html(sprintf(__('They were made on %s. Scan results are kept with a site\'s content, so a copy of the site brings them along, but they describe the other site\'s files. Start again so that every file here is checked.', 'honeill-media-duplicate-manager'), $from['url'])) . '</p>';
+        echo '<form class="honeill-mdm-inline-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Clear every stored scan result and measurement, so the scans start from the beginning? Nothing in the media library is changed.', 'honeill-media-duplicate-manager') . '">';
+        self::nonce_field('honeill_mdm_rescan');
+        echo '<input type="hidden" name="action" value="honeill_mdm_rescan"><input type="hidden" name="scan" value="all">';
+        echo '<button type="submit" class="button button-primary">' . esc_html__('Clear the results and start again', 'honeill-media-duplicate-manager') . '</button></form> ';
+        echo '<form class="honeill-mdm-inline-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        self::nonce_field('honeill_mdm_keep_results');
+        echo '<input type="hidden" name="action" value="honeill_mdm_keep_results"><input type="hidden" name="tab" value="' . esc_attr($tab) . '">';
+        echo '<button type="submit" class="button">' . esc_html__('These results are this site\'s: keep them', 'honeill-media-duplicate-manager') . '</button></form></div>';
     }
 
     private static function redirect_after_scan(string $tab, string $done_meta, string $skip_meta): void

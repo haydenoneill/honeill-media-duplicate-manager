@@ -15,7 +15,7 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 
 - **Exact duplicates** are found by SHA-256 hash, so matches are byte-for-byte identical. Files are hashed again at merge time, and anything that has changed since the scan is skipped.
 - **Similar images** are found with a perceptual visual hash (dHash), which catches compressed, resized or re-exported copies. Always review these by eye.
-- **You choose** one master per group and tick only the copies to remove. You can also keep the whole group, or use **Safe mode** to repoint references without removing anything. New installs start in Safe mode.
+- **You choose** one master per group and tick only the copies to merge. You can also **Ignore** the whole group, or use **Safe mode** to repoint references without removing anything. New installs start in Safe mode.
 - **Nothing still in use is removed.** Just before a copy is removed it's checked again, and if anything may still show it (an ID in another plugin's field, an ACF field while ACF is off, another block), it's kept and the reason is shown.
 - **Nothing is deleted at once.** Whatever the plugin removes goes to a **quarantine**: the files move to a private folder and wait there (30 days unless changed in Settings) before they are deleted for good.
 - **The Clean-up Log** lists every merge and removal: what was kept, what was removed with its files and sizes, and every value that was rewritten, old beside new. Any clean-up, or a whole bulk run, can be **undone** while its files are in quarantine: files back where they were, the attachment back with the same ID, and each reference put back unless it has been edited since. The log downloads as a CSV file.
@@ -26,6 +26,10 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 - **Unused media** are found with the same checks a merge uses, listed largest first, and checked again just before they go to quarantine.
 - **The Overview** shows disk usage, a running total of space freed, and what each category could free.
 - **Disk Usage** walks the whole uploads folder and counts every file once: a total to check against the host's figure, a breakdown by folder, and the files the media library has no record of (resized copies an image's details don't list, WebP and AVIF copies made by other plugins, media with no attachment). It also lists the largest files, the sizes the site no longer registers and the originals kept beside scaled copies. Checking is read-only. **Remove what was found** then moves one kind of leftover file to quarantine, after looking each file up in the site's content: links to an image's leftover file are moved to a size the image still has, and a file with no attachment is left alone if anything links to it.
+- **Background runs.** A scan, or "Merge all", can be handed to the server: it carries on with the tab closed (on WP-Cron), can be paused or cancelled, and passes over a step that fails. **Exclusions** in Settings leave folders, file types and attachment IDs out of everything.
+- **Out-of-date results are noticed.** A file whose size or modified time has changed since it was scanned is scanned again, and the screen says when the stored results came with a copy of another site.
+- **Other addresses, and other plugins' copies.** Links written with a staging or temporary address can be treated as the site's own, and the WebP and AVIF copies optimisation plugins make go to quarantine with their image.
+- **Search and filters** on every list of results, one dialog for every question, and one word per action: Merge, Delete, Ignore.
 - **Low-detail images** (logos, icons, flat illustrations) must match in colour as well as shape, and every skipped image is listed with the reason.
 - Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls. Every scan, and the Overview's disk usage measurement, has a **start again** button for when its stored results are out of date (a restored backup, or a site copied from another one).
 - **Built for big libraries.** The usage check reads every table once per 1,000 attachments and checks only the rows that mention one of them, instead of searching the site once per image. On a test library of 10,000 images and 5,000 posts it takes about 8 seconds (about two hours before 0.13), and the duplicate groups page opens in under a second (55 seconds before). Merges and thumbnail clean-ups run in 10-second steps that resume themselves.
@@ -89,6 +93,9 @@ These are stable and covered by `tests/run.php`. Anything not listed is internal
 | `Honeill_MDM::admin_url( $tab )` | method | The plugin screen's address at one of its tabs |
 | `HONEILL_MDM_VERSION` | constant | The running version (also `Honeill_MDM::VERSION`) |
 | `wp honeill-mdm stats` | WP-CLI | `--format=table\|json\|yaml` |
+| `wp honeill-mdm report` | WP-CLI | What the scans found and what could be merged. `--format` |
+| `wp honeill-mdm scan` | WP-CLI | Runs scans to the end: `--exact`, `--similar`, `--thumbnails`, `--disk`, `--usage`, `--folders` (default exact and similar), `--restart` |
+| `wp honeill-mdm merge --exact` | WP-CLI | Merges every exact group into its suggested master, following the plugin's setting. `--dry-run`, `--yes` |
 | `wp honeill-mdm diagnostics [clear]` | WP-CLI | `--limit`, `--format` |
 
 ### Names from before 0.14.0
@@ -114,6 +121,8 @@ The file-by-file map is in [`docs/architecture.md`](docs/architecture.md).
 ## Diagnostics
 
 The Diagnostics tab keeps the plugin's own log in `{prefix}honeill_mdm_log`: Errors and Warnings by default, Info adds every scan batch and clean-up, Debug adds per-image detail and switches itself off after 24 hours. Entries are kept for 30 days (at most 1,000). Site Health reports missing image libraries and errors from the last 24 hours.
+
+The `cli_…` methods on `Honeill_MDM` are for the plugin's own WP-CLI commands and are not part of the Public API.
 
 ## Privacy
 

@@ -367,6 +367,17 @@ trait Honeill_MDM_Replace_Values
      */
     private static function expand_url_pairs(array $pairs, bool $has_target = true): array
     {
+        // The same uploads path on another address this site has had is this site's own link.
+        foreach (self::get_other_hosts() as $host) {
+            foreach ($pairs as $old_url => $new_url) {
+                $old_there = self::url_on_host((string) $old_url, $host);
+                $new_there = $has_target ? self::url_on_host((string) $new_url, $host) : (string) $new_url;
+                if ($old_there !== '' && $new_there !== '' && !isset($pairs[$old_there])) {
+                    $pairs[$old_there] = $new_there;
+                }
+            }
+        }
+
         $map = array();
         foreach ($pairs as $old_url => $new_url) {
             if ($old_url === $new_url) {
@@ -388,6 +399,23 @@ trait Honeill_MDM_Replace_Values
         });
 
         return $map;
+    }
+
+    /** The same URL on another host ("" when $url has no host to swap). */
+    private static function url_on_host(string $url, string $host): string
+    {
+        $count = 0;
+        $swapped = (string) preg_replace('#^(https?:)?//[^/]+#i', '$1//' . $host, $url, 1, $count);
+
+        return $count ? $swapped : '';
+    }
+
+    /** @return string[] Other addresses (host names) this site has had, from Settings. */
+    private static function get_other_hosts(): array
+    {
+        $hosts = get_option(self::OPT_OTHER_HOSTS, array());
+
+        return is_array($hosts) ? array_values(array_filter(array_map('strval', $hosts), 'strlen')) : array();
     }
 
     /** @return array<string,string> variant-name => url */

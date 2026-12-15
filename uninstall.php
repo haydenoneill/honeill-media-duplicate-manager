@@ -60,7 +60,9 @@ function honeill_mdm_uninstall_site()
     $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . 'honeill_mdm_cleanups');
     // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
     wp_unschedule_hook('honeill_mdm_purge');
+    wp_unschedule_hook('honeill_mdm_job_step');
     delete_metadata('user', 0, 'honeill_mdm_live_note_hidden', '', true);
+    delete_metadata('user', 0, 'honeill_mdm_how_closed', '', true);
 
     // Options (0.13 names first, then the generic names used before 0.13).
     $honeill_options = array(
@@ -80,6 +82,13 @@ function honeill_mdm_uninstall_site()
         'honeill_mdm_quarantine_dir',
         'honeill_mdm_cleanup_db',
         'honeill_mdm_disk_clean',
+        'honeill_mdm_exclude',
+        'honeill_mdm_other_hosts',
+        'honeill_mdm_job',
+        'honeill_mdm_job_lock',
+        'honeill_mdm_fresh',
+        'honeill_mdm_scanned_on',
+        'honeill_mdm_timings',
         'honeill_visual_distance',
         'honeill_batch_size',
         'honeill_deep_usage',
@@ -139,7 +148,7 @@ function honeill_mdm_uninstall_site()
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time cleanup on uninstall using fixed, hardcoded meta keys.
     $wpdb->query(
         "DELETE FROM {$wpdb->postmeta}
-        WHERE meta_key IN ('_honeill_mdm_sha256', '_honeill_mdm_filesize', '_honeill_mdm_visual_hash', '_honeill_mdm_visual_skipped', '_honeill_mdm_visual_info', '_honeill_mdm_variant_of', '_honeill_mdm_bytes', '_honeill_mdm_usage', '_honeill_sha256', '_honeill_filesize', '_honeill_visual_hash', '_honeill_visual_skipped', '_honeill_visual_info', '_honeill_scanned_at', '_honeill_variant_of', '_honeill_bytes', '_honeill_usage')"
+        WHERE meta_key IN ('_honeill_mdm_sha256', '_honeill_mdm_filesize', '_honeill_mdm_stat', '_honeill_mdm_visual_hash', '_honeill_mdm_visual_skipped', '_honeill_mdm_visual_info', '_honeill_mdm_variant_of', '_honeill_mdm_bytes', '_honeill_mdm_usage', '_honeill_sha256', '_honeill_filesize', '_honeill_visual_hash', '_honeill_visual_skipped', '_honeill_visual_info', '_honeill_scanned_at', '_honeill_variant_of', '_honeill_bytes', '_honeill_usage')"
     );
 
     delete_transient('honeill_mdm_overview');

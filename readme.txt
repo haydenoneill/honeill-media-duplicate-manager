@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.16.0
+Stable tag: 0.17.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -27,12 +27,16 @@ A **Disk Usage** page goes through the whole uploads folder and counts every fil
 
 A **Clean-up Log** page lists every merge and removal: what was kept, what was removed, and every page, field and setting that was changed, with what it was changed from and to. Anything removed waits in **quarantine** first (a private folder, 30 days unless you change it), and until its time is up the log can **undo** the clean-up: the files go back where they were, the attachment comes back with the same ID, and each reference is put back unless it has been edited since. A whole bulk run can be undone at once, and the log downloads as a CSV file.
 
+On a big library a scan, or **Merge all**, can **carry on in the background** with the tab closed, and be paused or cancelled; its panel shows how far it has got and how much space it has moved. **Settings** can leave folders, file types and single attachments out of everything. Results can be **searched and filtered** by file name, folder, type, use and size. And `wp honeill-mdm` can scan, report and merge exact duplicates from the command line.
+
+Three words mean the same thing on every screen: **Merge** (keep one image, repoint references to it, remove the copies), **Delete** (remove files nothing uses) and **Ignore** (not duplicates: stop showing the group).
+
 You stay in control of every deletion:
 
 * Pick one **master** to keep per group (the suggested master is the copy used on the site, then the highest resolution, then the oldest).
-* Tick only the copies you want removed — leave the rest and they are kept untouched.
+* Tick only the copies you want merged — leave the rest and they are kept untouched.
 * **Preview** a merge first: every value it would rewrite, old beside new, and every file it would move.
-* "Keep all" dismisses a group you have decided are not duplicates, and it stays dismissed through re-scans.
+* "Ignore" hides a group you have decided are not duplicates, and it stays hidden through re-scans.
 * Merge one group at a time, tick several, or merge every exact group using the suggested masters.
 * A confirmation dialog shows how many files will be affected before anything is removed.
 * **Safe mode** (the default on new installs) repoints references without removing anything.
@@ -57,16 +61,16 @@ A photographer's site has 9,000 images after three redesigns and two imports, an
 
 1. Take a full backup of your database and uploads.
 2. Go to **Media → Honeill Media Duplicate Manager**. On the **Overview** tab, click **Measure all** to see how much space your images use and what could be freed.
-3. On **Exact Duplicates**, click **Scan all remaining**. In each group, check the suggested master (the copy to keep), tick the copies to merge, click **Preview** to see what would change, then click the button beside it.
+3. On **Exact Duplicates**, click **Scan all remaining** (or **Carry on in the background** on a big library). In each group, check the suggested master (the copy to keep), tick the copies to merge, click **Preview** to see what would change, then **Merge ticked copies**.
 4. New installs are in **Safe mode**: pages are moved to the master and no file is removed. When you're happy, choose quarantine in **Settings** and merge again: the copies leave the library and are deleted for good 30 days later. Until then, **Undo** on the **Clean-up Log** tab puts everything back.
 5. Then try **Similar Images** (always check these by eye), **Imported Thumbnails** and **Unused Media**.
-6. On **Disk Usage**, click **Check the whole uploads folder** to see what is really in the folder, including files the media library doesn't know about. **Remove what was found** then moves leftover files to quarantine.
+6. On **Disk Usage**, click **Check the whole uploads folder** to see what is really in the folder, including files the media library doesn't know about. **Delete what was found** then moves leftover files to quarantine.
 
 Every setting is explained on the plugin's **Help** tab, along with fixes for the common problems.
 
 == For developers ==
 
-Two actions run after a merge and after any clean-up (`honeill_mdm_merged`, `honeill_mdm_cleaned`), the clean-up history and totals can be read from PHP, and `wp honeill-mdm` shows the figures and diagnostics from WP-CLI. Examples are on the plugin's Help tab, and the full reference, including everything a merge repoints, is in the [developer documentation on GitHub](https://github.com/haydenoneill/honeill-media-duplicate-manager#readme).
+Two actions run after a merge and after any clean-up (`honeill_mdm_merged`, `honeill_mdm_cleaned`), the clean-up history and totals can be read from PHP, and `wp honeill-mdm` can scan, report, merge every exact group and show diagnostics from WP-CLI. The Help tab has the list.
 
 Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the `Honeill_Media_Duplicate_Manager` class) still work and are deprecated.
 
@@ -118,9 +122,9 @@ No. Merges and thumbnail clean-ups work in steps of about 10 seconds and carry o
 
 Yes. Images used in Elementor's image, gallery and background widgets are moved to the image you keep, at the same size, and Elementor's stored CSS is cleared so it's rebuilt with the new image on the next visit. Other page builders that store an image's address are covered too; if one stores only a number the plugin can't safely change, the copy is kept rather than deleted, and the merge tells you.
 
-= I dismissed a group by mistake. How do I get it back? =
+= I ignored a group by mistake. How do I get it back? =
 
-Open the Settings tab and choose "Show dismissed groups again".
+Open the Settings tab and choose "Show ignored groups again".
 
 = Why doesn't the plugin's disk figure match my host's? =
 
@@ -128,7 +132,27 @@ The Overview adds up the files that belong to your attachments. Your host counts
 
 = Does the Disk Usage tab remove anything? =
 
-Not unless you ask. Checking the folder only reads and reports. "Remove what was found" then moves the kind of leftover file you choose to quarantine, after looking each one up in your site's content: a link to an image's leftover file is moved to a size the image still has, and a file with no attachment is left alone if anything links to it. A theme file or stylesheet can also use a file, and the plugin can't see that, so check your site afterwards. The Clean-up Log can put any of it back.
+Not unless you ask. Checking the folder only reads and reports. "Delete what was found" then moves the kind of leftover file you choose to quarantine, after looking each one up in your site's content: a link to an image's leftover file is moved to a size the image still has, and a file with no attachment is left alone if anything links to it. A theme file or stylesheet can also use a file, and the plugin can't see that, so check your site afterwards. The Clean-up Log can put any of it back.
+
+= Do I have to keep the tab open? =
+
+No. "Carry on in the background" under a scan, and "Merge all" on the Exact Duplicates tab, are run by the server. With the tab open they run at full speed; with it closed they move on whenever your site is visited or its scheduled tasks run, so on a quiet site they are slower. A panel at the top of every tab shows where the run has got to, with Pause and Cancel.
+
+= Can I make it leave some files alone? =
+
+Yes. Settings has three lists: folders inside the uploads folder, file types, and attachment IDs. Anything on them is left out of the duplicate scans, Imported Thumbnails and Unused Media, and is never merged or deleted.
+
+= I copied my site to staging and the results look wrong =
+
+Scan results are stored with the site's content, so a copy brings them along, describing the other site's files. The plugin notices when the address or uploads folder is not the one the results were made on, says so, and offers to clear them and start again. A file whose size or date has changed since it was scanned is scanned again by itself.
+
+= Some copies are kept because of links to an old address =
+
+If your content still has links written with a staging or temporary address, add that address under Settings → "Other addresses this site has had". Those links then count as the site's own, and a merge repoints them. Links to any other website are never changed.
+
+= Can I use it from the command line? =
+
+Yes: `wp honeill-mdm scan`, `wp honeill-mdm report` and `wp honeill-mdm merge --exact --yes` (add `--dry-run` to see what it would do). A merge from the command line follows the same setting as one from the screen, and is in the Clean-up Log, where it can be undone.
 
 = Where do removed files go? =
 
@@ -161,6 +185,22 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 3. Settings: match strictness, batch size, what a merge does with the copies, and deep usage scan.
 
 == Changelog ==
+
+= 0.17.0 =
+* New: background runs. "Carry on in the background" under each scan, and "Merge all" on the Exact Duplicates tab, are run by the server, so they carry on with the tab closed. A panel on every tab shows how far the run has got, with Pause, Carry on and Cancel, and a running count of the space moved to quarantine. A step that fails is passed over, noted in Diagnostics, and the run carries on.
+* New: `wp honeill-mdm scan`, `wp honeill-mdm report` and `wp honeill-mdm merge --exact` (with `--dry-run` and `--yes`).
+* New: exclusions in Settings. Folders, file types and attachment IDs that the duplicate scans, Imported Thumbnails and Unused Media leave out, and that are never merged or deleted.
+* New: stored results that no longer match the files are noticed. A file whose size or modified time has changed since it was scanned is scanned again, and the screen says when the results look as if they came with a copy of another site.
+* New: "Other addresses this site has had" in Settings. A link to the uploads folder on a staging or temporary address is treated as the site's own: counted as a use, and repointed in a merge.
+* New: WebP and AVIF copies that optimisation plugins made of an image and its sizes go to quarantine with it, and come back with it.
+* New: the Clean-up Log keeps the title of every copy that was merged. The master's own title is never overwritten.
+* New: search and filters on duplicate groups, imported thumbnails and unused media: file name, folder, type, used or not, and size.
+* New: a short "How it works" panel on the Overview, which stays closed once closed; and how long the last scans took and what a merge takes on average.
+* Changed: one word per action everywhere. **Merge** (keep one, repoint, remove the copies), **Delete** (remove files) and **Ignore** (not duplicates), in place of "Remove", "Move to quarantine" and "Keep all".
+* Changed: every question is asked in one dialog of the plugin's own, in place of the browser's pop-ups: it is labelled, moves focus in and back, and closes with Escape. A browser that had been told to stop showing pop-ups made every action silently do nothing.
+* Changed: each image card says in words whether it is the master, will be merged, or stays as it is, and shows its folder.
+* Changed: Settings are grouped as Scanning, Merging and Data. One "back up first" note, at the top of the screen.
+* Changed: bulk merges and the "every imported thumbnail" actions have a Stop button.
 
 = 0.16.0 =
 * New: quarantine. Copies, unused media and imported thumbnails that are removed are no longer deleted straight away. Their files move to a private folder and wait there (30 days unless you change it in Settings) before they are deleted for good. Sites that used WordPress's media bin for this now use the quarantine instead.
@@ -346,6 +386,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.17.0 =
+Scans and "Merge all" can now run in the background, Settings can leave folders and file types out, and results can be searched. Buttons are renamed: Merge, Delete and Ignore.
 
 = 0.16.0 =
 Removed copies now wait in a quarantine for 30 days instead of being deleted at once, and a new Clean-up Log can undo any clean-up until then. Disk space is freed when the quarantine is emptied.

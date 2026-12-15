@@ -27,6 +27,7 @@ trait Honeill_MDM_Groups
             $items[] = array(
                 'id' => $id,
                 'filename' => wp_basename($file),
+                'folder' => trim((string) dirname((string) get_post_meta($id, '_wp_attached_file', true)), './'),
                 'missing' => !file_exists($file),
                 'size' => is_readable($file) ? size_format((int) filesize($file)) : '—',
                 'date' => get_the_date('', $id) ?: '',

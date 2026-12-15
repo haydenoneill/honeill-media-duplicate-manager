@@ -109,9 +109,51 @@ trait Honeill_MDM_Quarantine
         $dir = dirname($relative);
         $prefix = ($dir === '.' || $dir === '') ? '' : $dir . '/';
 
-        return array_values(array_filter(self::attachment_files($id), static function (string $file) use ($prefix, $id): bool {
+        $files = array_values(array_filter(self::attachment_files($id), static function (string $file) use ($prefix, $id): bool {
             return self::attachment_id_for_file($prefix . wp_basename($file), $id) === 0;
         }));
+
+        return array_merge($files, self::companion_files($files, $prefix, $id));
+    }
+
+    /**
+     * The WebP and AVIF copies that optimisation plugins make beside an image and each of its sizes:
+     * "photo.jpg.webp", or "photo.webp" beside "photo.jpg". No record owns them, so they go with the image.
+     * A name that could be another attachment's own file is left where it is.
+     *
+     * @param string[] $files Full paths of the image's own files.
+     * @return string[] Full paths.
+     */
+    private static function companion_files(array $files, string $prefix, int $id): array
+    {
+        global $wpdb;
+
+        $found = array();
+        $swap_is_safe = array();
+        foreach ($files as $file) {
+            $stem = (string) preg_replace('/\.[^.\/]+$/', '', $file);
+            foreach (array('webp', 'avif') as $type) {
+                $appended = $file . '.' . $type;
+                if (!in_array($appended, $files, true) && is_file($appended) && self::attachment_id_for_file($prefix . wp_basename($appended), $id) === 0) {
+                    $found[] = $appended;
+                }
+                $swapped = $stem . '.' . $type;
+                if ($swapped === $file || in_array($swapped, $files, true) || !is_file($swapped)) {
+                    continue;
+                }
+                if (!isset($swap_is_safe[$type])) {
+                    // "photo.webp" could just as well be an image uploaded under that name, with sizes of its own.
+                    $main = (string) preg_replace('/(-scaled)?\.[^.\/]+$/', '', (string) get_post_meta($id, '_wp_attached_file', true));
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- checked just before files move.
+                    $swap_is_safe[$type] = $main !== '' && !$wpdb->get_var($wpdb->prepare("SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value LIKE %s AND post_id <> %d LIMIT 1", $wpdb->esc_like($main) . '%.' . $type, $id));
+                }
+                if ($swap_is_safe[$type]) {
+                    $found[] = $swapped;
+                }
+            }
+        }
+
+        return array_values(array_unique($found));
     }
 
     /**

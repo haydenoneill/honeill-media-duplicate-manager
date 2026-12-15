@@ -376,9 +376,12 @@ trait Honeill_MDM_Log_Screen
 
         $copies = array();
         $changes = array();
+        $titles = array();
         foreach (self::get_parts($id) as $part) {
             if ($part->kind === 'change') {
                 $changes[] = $part;
+            } elseif ($part->kind === 'note') {
+                $titles[(int) $part->object_id] = (string) $part->summary;
             } else {
                 $copies[] = $part;
             }
@@ -389,13 +392,14 @@ trait Honeill_MDM_Log_Screen
             echo '<p class="honeill-mdm-muted">' . esc_html__('None recorded.', 'honeill-media-duplicate-manager') . '</p>';
         } else {
             echo '<div class="honeill-mdm-scroll" role="region" tabindex="0" aria-label="' . esc_attr__('Copies', 'honeill-media-duplicate-manager') . '"><table class="widefat striped"><thead><tr>';
-            foreach (array(__('ID', 'honeill-media-duplicate-manager'), __('File', 'honeill-media-duplicate-manager'), __('Files moved to quarantine', 'honeill-media-duplicate-manager'), __('Space', 'honeill-media-duplicate-manager'), __('State', 'honeill-media-duplicate-manager')) as $heading) {
+            foreach (array(__('ID', 'honeill-media-duplicate-manager'), __('File', 'honeill-media-duplicate-manager'), __('Title', 'honeill-media-duplicate-manager'), __('Files moved to quarantine', 'honeill-media-duplicate-manager'), __('Space', 'honeill-media-duplicate-manager'), __('State', 'honeill-media-duplicate-manager')) as $heading) {
                 echo '<th scope="col">' . esc_html($heading) . '</th>';
             }
             echo '</tr></thead><tbody>';
             foreach ($copies as $part) {
                 echo '<tr><th scope="row">' . esc_html((string) (int) $part->object_id) . '</th>';
-                echo '<td><code>' . esc_html((string) $part->place !== '' ? (string) $part->place : '—') . '</code></td><td>';
+                echo '<td><code>' . esc_html((string) $part->place !== '' ? (string) $part->place : '—') . '</code></td>';
+                echo '<td>' . esc_html($titles[(int) $part->object_id] ?? '—') . '</td><td>';
                 if ((string) $part->summary !== '') {
                     self::render_lines((string) $part->summary);
                 } else {
@@ -628,7 +632,7 @@ trait Honeill_MDM_Log_Screen
                     $line(array_merge($head, array('', '', '', '', '', '')));
                 }
                 foreach ($rows as $part) {
-                    $line(array_merge($head, array($part->kind === 'change' ? 'reference' : 'copy', (int) $part->object_id, (string) $part->place, (int) $part->bytes, (string) $part->summary, (string) $part->state)));
+                    $line(array_merge($head, array($part->kind === 'change' ? 'reference' : ($part->kind === 'note' ? 'title' : 'copy'), (int) $part->object_id, (string) $part->place, (int) $part->bytes, (string) $part->summary, (string) $part->state)));
                 }
             }
         }

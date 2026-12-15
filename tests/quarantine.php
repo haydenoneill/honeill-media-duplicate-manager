@@ -49,7 +49,7 @@ final class Test_WPDB
         $this->db->exec('CREATE TABLE wp_postmeta (meta_id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER, meta_key TEXT, meta_value TEXT)');
         $this->db->exec('CREATE TABLE wp_termmeta (meta_id INTEGER PRIMARY KEY AUTOINCREMENT, term_id INTEGER, meta_key TEXT, meta_value TEXT)');
         $this->db->exec('CREATE TABLE wp_usermeta (umeta_id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, meta_key TEXT, meta_value TEXT)');
-        $this->db->exec('CREATE TABLE wp_options (option_id INTEGER PRIMARY KEY AUTOINCREMENT, option_name TEXT UNIQUE, option_value TEXT)');
+        $this->db->exec('CREATE TABLE wp_options (option_id INTEGER PRIMARY KEY AUTOINCREMENT, option_name TEXT UNIQUE, option_value TEXT, autoload TEXT DEFAULT \'yes\')');
     }
 
     public function get_charset_collate() { return ''; }
@@ -73,6 +73,7 @@ final class Test_WPDB
     private function translate(string $sql): string
     {
         $sql = (string) preg_replace('/CAST\(([a-z_]+) AS BINARY\)/', '$1', $sql);
+        $sql = str_replace('INSERT IGNORE INTO', 'INSERT OR IGNORE INTO', $sql);
         // MySQL's LIKE treats a backslash as its escape character without being told.
         return (string) preg_replace("/LIKE ('(?:[^']|'')*')/", "LIKE $1 ESCAPE '\\'", $sql);
     }
@@ -174,6 +175,15 @@ function clean_post_cache(...$a) {}
 function clean_user_cache(...$a) {}
 function delete_transient($k) { return true; }
 function wp_next_scheduled($hook) { return false; }
+function wp_clear_scheduled_hook($hook) { return 0; }
+function wp_doing_cron() { return false; }
+function user_can($user, $capability) { return (int) $user === 7; }
+function wp_set_current_user($user) { $GLOBALS['stub']['acting_as'] = (int) $user; }
+function home_url() { return 'https://example.test'; }
+function esc_sql($text) { return SQLite3::escapeString((string) $text); }
+if (!defined('MB_IN_BYTES')) {
+    define('MB_IN_BYTES', 1048576);
+}
 function wp_schedule_single_event($time, $hook) { $GLOBALS['stub']['scheduled'][] = $hook; }
 function _prime_post_caches(...$a) {}
 
@@ -273,6 +283,8 @@ final class Honeill_MDM_Telemetry
 }
 final class Honeill_MDM_Logger
 {
+    public const WARNING = 2;
+    public const INFO = 3;
     public static function __callStatic($name, $args) { $GLOBALS['stub']['logged'][] = $args[0]; }
 }
 
@@ -594,6 +606,124 @@ check('with Safe mode on, nothing can be cleaned up', array(update_option('honei
 
 // --- The CSV ----------------------------------------------------------------------------------------------------------
 check('a cell a spreadsheet would run as a formula is made harmless, and line breaks are flattened', array(call('csv_cell', '=HYPERLINK("x")'), call('csv_cell', '+1'), call('csv_cell', "a\nb"), call('csv_cell', 'photo.jpg'), call('csv_cell', 12)), array('\'=HYPERLINK("x")', "'+1", 'a | b', 'photo.jpg', '12'));
+
+// --- 0.17.0: what the scans leave out ---------------------------------------------------------------------------
+$wpdb->query("ALTER TABLE wp_posts ADD COLUMN post_mime_type TEXT DEFAULT ''");
+update_option('honeill_mdm_delete_mode', 'delete');
+$in = make_attachment('2024/05/in.jpg', 'in');
+$out = make_attachment('2024/05/out.gif', 'out');
+$wpdb->update('wp_posts', array('post_mime_type' => 'image/jpeg'), array('ID' => $in));
+$wpdb->update('wp_posts', array('post_mime_type' => 'image/gif'), array('ID' => $out));
+update_post_meta($out, '_honeill_mdm_sha256', 'abc');
+$unscanned = static function (): array { return call('get_unscanned_image_ids', '_honeill_mdm_nothing', 5000); };
+$before = call('count_image_attachments');
+update_option('honeill_mdm_exclude', array('folders' => array(), 'types' => array('gif'), 'ids' => array()));
+prop('exclusions', null);
+check('a file type that is left out is not counted or scanned, and the rest still are', array(call('count_image_attachments'), in_array($out, $unscanned(), true), in_array($in, $unscanned(), true), call('is_excluded', $out), call('is_excluded', $in)), array($before - 1, false, true, true, false));
+call('forget_excluded');
+check('what is newly left out loses its scan results, so it leaves the groups', array(get_post_meta($out, '_honeill_mdm_sha256', true), get_post_meta($in, '_wp_attached_file', true)), array('', '2024/05/in.jpg'));
+update_option('honeill_mdm_exclude', array('folders' => array('2024/05'), 'types' => array(), 'ids' => array()));
+prop('exclusions', null);
+check('a folder that is left out takes everything in it', array(call('is_excluded', $in), in_array($in, $unscanned(), true)), array(true, false));
+update_option('honeill_mdm_exclude', array('folders' => array(), 'types' => array(), 'ids' => array($in)));
+prop('exclusions', null);
+check('and so does a single attachment', array(call('is_excluded', $in), call('is_excluded', $out), in_array($in, $unscanned(), true)), array(true, false, false));
+update_option('honeill_mdm_exclude', array());
+prop('exclusions', null);
+check('what Settings accepts as folders, types and other addresses', array(call('clean_folders', "2019/03/\n../etc\n\\woo commerce\\\n<b>\n/a/../b"), call('clean_types', '.GIF, svg jpg!'), call('clean_hosts', "https://Old.Example.com/path\nexample.test\nbad_host!\nstaging.example.com:8080")), array(array('2019/03', 'woo commerce'), array('gif', 'svg', 'jpg'), array('old.example.com', 'staging.example.com:8080')));
+
+// --- Files that have changed since they were scanned ----------------------------------------------------------------
+$fresh = make_attachment('2024/05/fresh.jpg', 'fresh');
+$stale = make_attachment('2024/05/stale.jpg', 'stale');
+$older = make_attachment('2024/05/older.jpg', 'older');
+foreach (array($fresh, $stale, $older) as $id) {
+    update_post_meta($id, '_honeill_mdm_filesize', filesize(get_attached_file($id)));
+    update_post_meta($id, '_honeill_mdm_sha256', 'h' . $id);
+}
+foreach (array($fresh, $stale) as $id) {
+    update_post_meta($id, '_honeill_mdm_stat', call('file_stat', get_attached_file($id)));
+}
+file_put_contents(get_attached_file($stale), 'stale, and edited since');
+call('start_freshness_pass');
+check('the pass over scanned files finishes', call('freshness_step', microtime(true) + 5), true);
+check('a file that has changed since it was scanned is forgotten, to be scanned again', array(get_post_meta($stale, '_honeill_mdm_sha256', true), get_post_meta($stale, '_honeill_mdm_stat', true)), array('', ''));
+check('one that has not keeps its results', get_post_meta($fresh, '_honeill_mdm_sha256', true), 'h' . $fresh);
+check('results from before sizes and times were kept are taken as they are, and given a time', array(get_post_meta($older, '_honeill_mdm_sha256', true), get_post_meta($older, '_honeill_mdm_stat', true) !== ''), array('h' . $older, true));
+check('no new pass starts straight after one', array(call('freshness_active'), call('freshness_step', microtime(true) + 5)), array(false, true));
+
+delete_option('honeill_mdm_scanned_on');
+call('mark_scanned_here');
+check('results made here are this site\'s', call('results_from_elsewhere'), null);
+update_option('honeill_mdm_scanned_on', array('url' => 'live.example', 'dir' => '/var/www/live/uploads'));
+check('results that came with a copy of another site are noticed', call('results_from_elsewhere')['url'], 'live.example');
+delete_option('honeill_mdm_scanned_on');
+
+// --- WebP and AVIF copies other plugins made --------------------------------------------------------------------------
+$pic = make_attachment('2024/05/pic.jpg', 'pic');
+foreach (array('pic.jpg.webp', 'pic.webp', 'pic-300x200.jpg.avif') as $name) {
+    file_put_contents($uploads . '/2024/05/' . $name, 'made by another plugin');
+}
+$names = array_map('basename', call('removable_files', $pic));
+sort($names);
+check('they go with the image and its sizes', $names, array('pic-300x200.jpg', 'pic-300x200.jpg.avif', 'pic.jpg', 'pic.jpg.webp', 'pic.webp'));
+make_attachment('2024/05/pic.webp', 'an upload of its own');
+check('but never a name that is another attachment\'s own file', in_array('pic.webp', array_map('basename', call('removable_files', $pic)), true), false);
+
+// --- Other addresses this site has had --------------------------------------------------------------------------------
+update_option('honeill_mdm_other_hosts', array('old.example'));
+$map = call('expand_url_pairs', array('https://example.test/wp-content/uploads/2024/05/a.jpg' => 'https://example.test/wp-content/uploads/2024/05/b.jpg'));
+check('a link on another address the site has had is repointed, keeping that address', $map['https://old.example/wp-content/uploads/2024/05/a.jpg'] ?? null, 'https://old.example/wp-content/uploads/2024/05/b.jpg');
+check('an address that was never the site\'s is not in the map', isset($map['https://elsewhere.example/wp-content/uploads/2024/05/a.jpg']), false);
+delete_option('honeill_mdm_other_hosts');
+check('with no other address, only this site\'s links are', count(array_filter(array_keys(call('expand_url_pairs', array('https://example.test/wp-content/uploads/a.jpg' => 'https://example.test/wp-content/uploads/b.jpg'))), static function ($url) { return strpos((string) $url, 'old.example') !== false; })), 0);
+
+// --- Background runs ----------------------------------------------------------------------------------------------------
+check('a background run starts, and a second one is refused while it runs', array(call('start_job', 'honeill_mdm_scan_exact'), call('start_job', 'merge_all'), call('get_job')['state']), array(true, false, 'running'));
+check('only one request at a time can run a step', array(call('job_lock'), call('job_lock')), array(true, false));
+call('job_unlock');
+check('it can be paused, carried on with and cancelled', array(call('job_control', 'pause')['state'], call('job_control', 'resume')['state'], call('job_control', 'cancel')['state']), array('paused', 'running', 'cancelled'));
+check('the page is told what it needs', array(array_keys(call('job_view', call('get_job'))), call('job_view', call('get_job'))['can']), array(array('state', 'label', 'text', 'percent', 'can', 'ran'), array('dismiss')));
+check('once over it can be hidden', array(call('job_control', 'dismiss'), call('get_job')), array(null, null));
+check('only a scan or "merge all" can be started', call('start_job', 'wp_delete_everything'), false);
+call('start_job', 'honeill_mdm_scan_exact');
+$steps = 0;
+do {
+    $more = call('job_run', 2.0);
+} while ($more && ++$steps < 40);
+$job = call('get_job');
+$timings = get_option('honeill_mdm_timings');
+check('a background scan runs to the end, step by step', array($job['state'], $job['remaining'], $job['failed'], $job['done'] === $job['total'] && $job['total'] > 0), array('done', 0, 0, true));
+check('and how long it took is kept', !empty($timings['honeill_mdm_scan_exact']['finished']), true);
+check('a file scanned by it has its size and time noted', get_post_meta($in, '_honeill_mdm_stat', true), call('file_stat', get_attached_file($in)));
+call('job_control', 'dismiss');
+
+// --- WP-Cron's turn, and the command line ---------------------------------------------------------------------------
+$late = make_attachment('2024/05/late.jpg', 'uploaded after the scan');
+$wpdb->update('wp_posts', array('post_mime_type' => 'image/jpeg'), array('ID' => $late));
+call('start_job', 'honeill_mdm_scan_exact');
+Honeill_MDM::job_cron();
+$job = call('get_job');
+check('WP-Cron runs a background scan to the end, as the person who started it', array($job['state'], $job['remaining'], $GLOBALS['stub']['acting_as'], get_post_meta($late, '_honeill_mdm_stat', true) !== ''), array('done', 0, 7, true));
+$job['state'] = 'running';
+$job['user'] = 99;
+update_option('honeill_mdm_job', $job);
+Honeill_MDM::job_cron();
+check('but not for someone who can no longer manage the site', call('get_job')['state'], 'stalled');
+call('job_control', 'dismiss');
+
+require __DIR__ . '/wp-cli-stubs.php';
+require dirname(__DIR__) . '/includes/cli.php';
+$cli = new Honeill_MDM_CLI();
+$GLOBALS['stub']['cli'] = array();
+$cli->scan(array(), array('exact' => true));
+check('wp honeill-mdm scan --exact runs the scan and says so', end($GLOBALS['stub']['cli']), array('success', 'The exact scan is finished.'));
+$asked = '';
+try {
+    $cli->merge(array(), array());
+} catch (RuntimeException $e) {
+    $asked = $e->getMessage();
+}
+check('wp honeill-mdm merge refuses without --exact', strpos($asked, '--exact') !== false, true);
 
 // --- Deleting the plugin ----------------------------------------------------------------------------------------------
 function wp_unschedule_hook($hook) { return 0; }

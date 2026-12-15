@@ -16,7 +16,7 @@ trait Honeill_MDM_Unused
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Unused media', 'honeill-media-duplicate-manager') . '</h2>';
         echo '<p>' . esc_html__('Attachments that no post, page, field or setting refers to, found with the same checks a merge uses to repoint references: post content (including resized copies), all post meta (including ACF fields in repeaters, flexible content and options pages), options, and term and user meta.', 'honeill-media-duplicate-manager') . '</p>';
-        echo '<p class="honeill-mdm-card__warning">' . esc_html__('"Unused" means no reference was found, not that it is safe to delete. Images can also be used by theme files, CSS, custom database tables, other websites or emails, and some page builders store images in ways that can\'t be checked. Look through the list before deleting anything, and keep a backup.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p class="honeill-mdm-card__warning">' . esc_html__('"Unused" means no reference was found, not that it is safe to delete. Images can also be used by theme files, CSS, custom database tables, other websites or emails, and some page builders store images in ways that can\'t be checked. Look through the list before deleting anything.', 'honeill-media-duplicate-manager') . '</p>';
         /* translators: 1: attachments checked, 2: total attachments. */
         $complete = self::render_survey_form('honeill_mdm_scan_usage', self::USAGE_META, __('Usage checked for %1$s of %2$s attachments', 'honeill-media-duplicate-manager'), __('Check next batch', 'honeill-media-duplicate-manager'), __('Check all remaining', 'honeill-media-duplicate-manager'));
 
@@ -31,27 +31,55 @@ trait Honeill_MDM_Unused
         $per_page = 50;
         $page = max(1, self::get_int('paged') ?: 1);
 
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Admin listing over this plugin's scan results.
+        $filters = self::get_filters();
+        $filter_args = self::filter_args($filters);
+        $where = str_replace('%', '%%', self::exclusion_sql('u.post_id'));
+        $params = array(self::BYTES_META, self::USAGE_META);
+        $named = array();
+        if ($filters['s'] !== '') {
+            $named[] = "SUBSTRING_INDEX(ff.meta_value, '/', -1) LIKE %s";
+            $params[] = '%' . $wpdb->esc_like($filters['s']) . '%';
+        }
+        if ($filters['folder'] !== '') {
+            $named[] = 'ff.meta_value LIKE %s';
+            $params[] = $wpdb->esc_like($filters['folder'] . '/') . '%';
+        }
+        if ($filters['type'] !== '') {
+            $named[] = 'ff.meta_value LIKE %s';
+            $params[] = '%' . $wpdb->esc_like('.' . $filters['type']);
+        }
+        if ($named) {
+            $where .= " AND EXISTS (SELECT 1 FROM {$wpdb->postmeta} ff WHERE ff.post_id = u.post_id AND ff.meta_key = '_wp_attached_file' AND " . implode(' AND ', $named) . ')';
+        }
+        if ($filters['min'] > 0) {
+            $where .= ' AND CAST(b.meta_value AS UNSIGNED) >= %d';
+            $params[] = (int) $filters['min'] * MB_IN_BYTES;
+        }
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Admin listing over this plugin's scan results; $where is fixed fragments with a placeholder for every value, and the exclusions are escaped in exclusion_sql().
         $summary = $wpdb->get_row($wpdb->prepare(
             "SELECT COUNT(*) AS total, COALESCE(SUM(CAST(b.meta_value AS UNSIGNED)), 0) AS bytes
             FROM {$wpdb->postmeta} u LEFT JOIN {$wpdb->postmeta} b ON b.post_id = u.post_id AND b.meta_key = %s
-            WHERE u.meta_key = %s AND u.meta_value = '0'",
-            self::BYTES_META,
-            self::USAGE_META
+            WHERE u.meta_key = %s AND u.meta_value = '0'" . $where,
+            $params
         ));
         $ids = array_map('absint', $wpdb->get_col($wpdb->prepare(
             "SELECT u.post_id FROM {$wpdb->postmeta} u
             LEFT JOIN {$wpdb->postmeta} b ON b.post_id = u.post_id AND b.meta_key = %s
-            WHERE u.meta_key = %s AND u.meta_value = '0'
+            WHERE u.meta_key = %s AND u.meta_value = '0'" . $where . "
             ORDER BY CAST(b.meta_value AS UNSIGNED) DESC, u.post_id ASC LIMIT %d OFFSET %d",
-            self::BYTES_META,
-            self::USAGE_META,
-            $per_page,
-            ($page - 1) * $per_page
+            array_merge($params, array($per_page, ($page - 1) * $per_page))
         )));
-        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         $total = $summary ? (int) $summary->total : 0;
+        if ($total > 0 || $filter_args) {
+            self::render_filter_form('unused', $filters, false);
+        }
+        if ($total === 0 && $filter_args) {
+            echo '<section class="honeill-mdm-empty"><p>' . esc_html__('Nothing matches the filters.', 'honeill-media-duplicate-manager') . '</p></section>';
+            return;
+        }
         if ($total === 0) {
             echo '<section class="honeill-mdm-empty"><p>' . esc_html($complete ? __('No unused attachments found.', 'honeill-media-duplicate-manager') : __('Run the usage check above to find unused attachments.', 'honeill-media-duplicate-manager')) . '</p></section>';
             return;
@@ -91,15 +119,15 @@ trait Honeill_MDM_Unused
 
         if ($can_delete) {
             echo '<p class="honeill-mdm-actions">';
-            submit_button(__('Move selected to quarantine', 'honeill-media-duplicate-manager'), 'delete', 'submit', false, array('id' => ''));
-            echo ' <span class="honeill-mdm-muted">' . esc_html__('Each one is checked again just before it is removed, and skipped if a reference has appeared.', 'honeill-media-duplicate-manager') . ' ' . esc_html(self::quarantine_note()) . '</span></p>';
+            submit_button(__('Delete selected', 'honeill-media-duplicate-manager'), 'delete', 'submit', false, array('id' => ''));
+            echo ' <span class="honeill-mdm-muted">' . esc_html__('Each one is checked again just before it goes, and skipped if a reference has appeared.', 'honeill-media-duplicate-manager') . ' ' . esc_html(self::quarantine_note()) . '</span></p>';
         } else {
-            echo '<p class="honeill-mdm-muted">' . esc_html__('Safe mode is on (Settings), so nothing can be removed from here.', 'honeill-media-duplicate-manager') . '</p>';
+            echo '<p class="honeill-mdm-muted">' . esc_html__('Safe mode is on (Settings), so nothing can be deleted from here.', 'honeill-media-duplicate-manager') . '</p>';
         }
         echo '</form>';
 
         $pages = (int) ceil($total / $per_page);
-        self::render_pagination('unused', $page, $pages);
+        self::render_pagination('unused', $page, $pages, $filter_args);
         echo '</section>';
     }
 
@@ -118,7 +146,7 @@ trait Honeill_MDM_Unused
         }
 
         $ids = array_values(array_filter(array_unique(array_map('absint', $ids)), static function (int $id): bool {
-            return get_post_type($id) === 'attachment' && get_post_status($id) !== 'trash' && (string) get_post_meta($id, self::USAGE_META, true) === '0';
+            return get_post_type($id) === 'attachment' && get_post_status($id) !== 'trash' && (string) get_post_meta($id, self::USAGE_META, true) === '0' && !self::is_excluded($id);
         }));
         // Checked again right now, all in one read of the site.
         $now = self::count_usage_batch($ids);

@@ -36,7 +36,8 @@ Every scan keeps what it found in post meta until it is started again. "Start ag
 | `cards.php` | `Honeill_MDM_Cards` | group cards, bulk bar, compare dialog, pagination |
 | `scan.php` | `Honeill_MDM_Scan` | exact and similar scan steps |
 | `settings.php` | `Honeill_MDM_Settings` | saving settings, dismissing groups |
-| `ajax.php` | `Honeill_MDM_Ajax` | background merge and dismiss |
+| `ajax.php` | `Honeill_MDM_Ajax` | merging one group and ignoring one, without a page reload |
+| `jobs.php` | `Honeill_MDM_Jobs` | background runs: the run's state, its WP-Cron steps and lock, the panel, "merge all", and what WP-CLI calls |
 | `merge.php` | `Honeill_MDM_Merge` | merge, carry-over of alt text and captions, history, Yoast |
 | `preview.php` | `Honeill_MDM_Preview` | what a merge would change, worked out with dry runs |
 | `quarantine.php` | `Honeill_MDM_Quarantine` | the quarantine folder, moving files in and back, deleting for good, WordPress's bin hooks |
@@ -53,13 +54,13 @@ Every scan keeps what it found in post meta until it is started again. "Start ag
 | `disk.php` | `Honeill_MDM_Disk` | the walk through the uploads folder, what each file is, and what the disk measurement notes besides sizes |
 | `disk-screen.php` | `Honeill_MDM_Disk_Screen` | the Disk Usage tab: the folder check, its results, a folder's files, largest files, sizes no longer registered |
 | `visual.php` | `Honeill_MDM_Visual` | fingerprints with GD or Imagick, distances |
-| `library.php` | `Honeill_MDM_Library` | counting and listing images |
+| `library.php` | `Honeill_MDM_Library` | counting and listing images, exclusions, the pass that notices changed files, which site the results were made on, timings |
 | `diagnostics.php` | `Honeill_MDM_Diagnostics` | the Diagnostics tab |
 | `health.php` | `Honeill_MDM_Health` | Site Health test |
 | `helpers.php` | `Honeill_MDM_Helpers` | settings getters, the 0.13 upgrade, nonce and request helpers |
 | `privacy.php` | `Honeill_MDM_Privacy` | personal data export and erasure for the clean-up history |
 
-Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cli.php` (`wp honeill-mdm`), and the shared `upgrade.php`, `logger.php` and `telemetry.php`. The screen's CSS and JS are `assets/admin.css` and `assets/admin.js`.
+Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cli.php` (`wp honeill-mdm`), and the shared `upgrade.php`, `logger.php` and `telemetry.php`. The screen's CSS is `assets/admin.css`; its JS is `assets/admin.js` (group cards, merging, the one dialog, shared helpers) and `assets/admin-runs.js` (scans, background runs, step-by-step jobs, imported thumbnails, unused media), which gets its helpers from `window.honeillMdmUi`.
 
 `Honeill_MDM` stays one class because a merge shares state across everything it touches: the log entry being written, the map of resized files, whether the run is counting or rewriting, which Elementor pages changed. Traits group its methods so no file is long; constants and static properties stay in the class (PHP 7.4 has no trait constants). The 0.14 split moved code without changing it: every method body was compared before and after.
 
@@ -67,9 +68,9 @@ Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cl
 
 | Where | Name | Notes |
 |---|---|---|
-| Post meta | `_honeill_mdm_sha256`, `_filesize`, `_visual_hash`, `_visual_info`, `_visual_skipped`, `_variant_of`, `_bytes`, `_usage` | Scan results, one set per attachment. Removed when an image is binned |
+| Post meta | `_honeill_mdm_sha256`, `_filesize`, `_visual_hash`, `_visual_info`, `_visual_skipped`, `_variant_of`, `_bytes`, `_usage`, `_stat` | Scan results, one set per attachment. Removed when an image is binned |
 | Option | `honeill_mdm_visual_distance`, `_batch_size`, `_deep_usage`, `_delete_mode` | Settings (autoloaded) |
-| Option | `honeill_mdm_ignored_signatures`, `_dismissed_sets` | Groups marked "Keep all" |
+| Option | `honeill_mdm_ignored_signatures`, `_dismissed_sets` | Groups that were ignored ("not duplicates") |
 | Option | `honeill_mdm_space_freed`, `_cleanup_history`, `_usage_pass` | Space freed (counted when files are deleted for good), the last 100 clean-ups, the usage pass in progress. `_undo` held undo records before 0.16.0; the upgrade moves them into the log and deletes it |
 | Option | `honeill_mdm_quarantine_days`, `_quarantine_dir`, `_cleanup_db`, `_disk_clean` | Days in quarantine (1 to 365, default 30), the quarantine folder's name, the log tables' schema version, a disk clean-up in progress |
 | Table | `{prefix}honeill_mdm_cleanups`, `{prefix}honeill_mdm_cleanup_parts` | The Clean-up Log: one row per clean-up, and one per attachment, file or changed value in it |
@@ -122,6 +123,22 @@ Decision record: workspace ADR 0016.
 - **Limits.** Moves are `rename()` only (`ponytail:` no copy across filesystems; the quarantine is inside uploads, so it is the same one). A file that is not on local disk (offloaded media) is not moved, and its attachment is skipped. A restored attachment has no scan results until the next scan. Quarantine needs the log tables: if they can't be made, the plugin says so and removes nothing.
 - **Uninstall** deletes the quarantined attachments' records, the quarantine folder, both tables and the settings. Deleting the plugin is therefore the end of anything still in quarantine, which the readme and the Help tab say.
 - **Before 0.16.0.** Sites that deleted at once, or used `MEDIA_TRASH`, now use the quarantine. Undo records from before the upgrade are moved into the log (`migrate_undo_records()`); copies those merges put in WordPress's bin are left to the bin (`binned`).
+
+## Background runs, exclusions and out-of-date results (0.17.0)
+
+- **One step function.** `scan_step_progress()` (`includes/overview.php`) runs one time-boxed slice of any of the six scans and says where it has got to. The page's "Scan all" loop, a background run and `wp honeill-mdm scan` all call it, so they cannot drift apart.
+- **A background run** (`includes/jobs.php`) is one option, `honeill_mdm_job`: what it is (a scan, or "merge every exact group"), its state (`running`, `paused`, `done`, `cancelled`, `stalled`), who started it and its totals. One at a time.
+- **Who runs the steps.** WP-Cron (`honeill_mdm_job_step`, a single event re-booked before each step starts, so a step that dies does not end the run) and the open page: the panel's status check runs a step itself, so an open tab keeps a run moving at full speed and nothing waits for WP-Cron. In WP-Cron a run works for up to about 20 seconds per visit, as the person who started it (their right to manage the site is checked each time). `ponytail:` WP-Cron only runs when the site gets a request and starts at most once a minute, so a run with the tab closed moves in bursts; a loopback chain is the upgrade if that proves too slow. Action Scheduler was decided against in ADR 0015.
+- **One step at a time.** A lock row in the options table that only one request can insert (`INSERT IGNORE`), taken over after two minutes if a step died holding it.
+- **A step that fails** is caught, counted and logged, and the run carries on; in a merge run the group that threw is not picked again. Five steps in a row that finish nothing stop the run (`stalled`) instead of looping for ever.
+- **Pause, cancel.** The page writes the new state; a step that is running at that moment sees it when it finishes and leaves it standing. A cancelled merge run keeps what it merged, which the Clean-up Log can undo as one run.
+- **"Merge all"** is `merge_all_step()`: the next exact group into its suggested master, with the groups already dealt with remembered (as short hashes) so that one which could not be fully merged, or any group in Safe mode, is never picked twice.
+- **Exclusions** (`honeill_mdm_exclude`: folders, file types, attachment IDs) are applied in SQL to the scans' candidate and count queries (`exclusion_sql()`), in the Unused Media list, and again in PHP just before anything is merged or deleted (`is_excluded()`). Saving them clears the scan results of what is newly left out, which is what takes it out of the groups.
+- **Changed files.** Each scan notes a file's size and modified time (`_honeill_mdm_stat`). `freshness_step()` goes through the scanned images in slices, compares, and forgets the results of any that differ, so the scan reads them again. A pass runs at the head of the exact and similar scans, at most every 15 minutes, or when "Check for new or changed files" asks for one.
+- **A copied site.** `honeill_mdm_scanned_on` holds the address and uploads folder the results were made on. When they are not this site's, the screen says so and offers to clear everything, or to keep the results if only the address changed.
+- **Other addresses** (`honeill_mdm_other_hosts`): `expand_url_pairs()` adds, for each one, the same old and new URL on that host, so such a link is counted and repointed with its host kept. Nothing else about another host is ever rewritten.
+- **Companion files.** `companion_files()` adds `photo.jpg.webp`-style and `photo.webp`-style copies to what leaves with an image. A swapped-extension name is only taken when no attachment's own file could be that name.
+- **WP-CLI** (`includes/cli.php`) calls `cli_…` methods on the class; they are internal.
 
 ## Names and upgrades
 

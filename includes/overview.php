@@ -194,36 +194,54 @@ trait Honeill_MDM_Overview
         }
         self::verify_ajax($scan);
 
-        $budget = (float) self::STEP_TIME_BUDGET;
+        wp_send_json_success(self::scan_step_progress($scan, (float) self::STEP_TIME_BUDGET));
+    }
+
+    /**
+     * One time-boxed slice of the named scan, and where the scan has got to. The same step whether the
+     * page, a background run or WP-CLI asks for it. The two duplicate scans first look for files that
+     * have changed since they were scanned (freshness_step()); "checking" says that pass isn't finished.
+     *
+     * @return array{done:int,total:int,remaining:int,checking:bool}
+     */
+    private static function scan_step_progress(string $scan, float $budget): array
+    {
+        $started = microtime(true);
+        $checking = false;
+        $did = 0;
         if ($scan === 'honeill_mdm_scan_folders') {
+            $before = self::folder_scan();
+            $did = $before && !empty($before['finished']) ? 0 : 1;
             self::folders_step($budget);
-            wp_send_json_success(self::folder_progress(self::folder_scan()));
-            return;
-        }
-        switch ($scan) {
-            case 'honeill_mdm_scan_exact':
-                self::exact_step($budget);
-                $total = self::count_image_attachments();
-                $done = min($total, self::count_meta_rows(self::SHA_META));
-                break;
-            case 'honeill_mdm_scan_visual':
-                self::visual_step($budget);
-                $total = self::count_image_attachments();
-                $done = min($total, self::count_meta_rows(self::VISUAL_META) + self::count_meta_rows(self::VISUAL_SKIP_META));
-                break;
-            case 'honeill_mdm_scan_thumbnails':
-                self::thumbnails_step($budget);
-                $total = self::count_variant_candidates();
-                $done = min($total, self::count_meta_rows(self::VARIANT_META));
-                break;
-            default:
-                $meta = $scan === 'honeill_mdm_scan_bytes' ? self::BYTES_META : self::USAGE_META;
-                self::survey_step($meta, $budget);
-                $total = self::count_attachments();
-                $done = min($total, self::count_meta_rows($meta));
+            $progress = self::folder_progress(self::folder_scan());
+            $done = (int) $progress['done'];
+            $total = (int) $progress['total'];
+        } elseif ($scan === 'honeill_mdm_scan_exact' || $scan === 'honeill_mdm_scan_visual') {
+            self::mark_scanned_here();
+            $checking = !self::freshness_step($started + $budget);
+            $left = $budget - (microtime(true) - $started);
+            if ($left > 0.5) {
+                $did = $scan === 'honeill_mdm_scan_exact' ? self::exact_step($left) : self::visual_step($left);
+            }
+            $total = self::count_image_attachments();
+            $done = min($total, $scan === 'honeill_mdm_scan_exact' ? self::count_meta_rows(self::SHA_META) : self::count_meta_rows(self::VISUAL_META) + self::count_meta_rows(self::VISUAL_SKIP_META));
+        } elseif ($scan === 'honeill_mdm_scan_thumbnails') {
+            $did = self::thumbnails_step($budget);
+            $total = self::count_variant_candidates();
+            $done = min($total, self::count_meta_rows(self::VARIANT_META));
+        } else {
+            $meta = $scan === 'honeill_mdm_scan_bytes' ? self::BYTES_META : self::USAGE_META;
+            $did = self::survey_step($meta, $budget);
+            $total = self::count_attachments();
+            $done = min($total, self::count_meta_rows($meta));
         }
 
-        wp_send_json_success(array('done' => $done, 'total' => $total, 'remaining' => max(0, $total - $done)));
+        $remaining = max($checking ? 1 : 0, $total - $done);
+        if ($did > 0 || $remaining > 0) {
+            self::note_timing($scan, microtime(true) - $started, $remaining <= 0);
+        }
+
+        return array('done' => $done, 'total' => $total, 'remaining' => $remaining, 'checking' => $checking);
     }
 
     private static function redirect_after_survey(string $tab, string $meta_key): void
@@ -271,12 +289,16 @@ trait Honeill_MDM_Overview
         }
         echo '<p class="honeill-mdm-scan-status" role="status"></p>';
         echo '</form>';
+        if ($more) {
+            self::render_job_start($action, self::get_key('tab', 'overview'), __('Carry on in the background', 'honeill-media-duplicate-manager'));
+        }
     }
 
     private static function render_overview_tab(): void
     {
         global $wpdb;
 
+        self::render_how_panel();
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Overview', 'honeill-media-duplicate-manager') . '</h2>';
         /* translators: 1: attachments measured, 2: total attachments. */
@@ -367,6 +389,7 @@ trait Honeill_MDM_Overview
 
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Clean-up history', 'honeill-media-duplicate-manager') . '</h2>';
+        self::render_timings();
         if (!$history) {
             echo '<p class="honeill-mdm-muted">' . esc_html__('Nothing cleaned up yet. Each merge, unused-media removal and thumbnail clean-up will be counted here; the Clean-up Log lists every one, and is where to undo it.', 'honeill-media-duplicate-manager') . '</p></section>';
             return;
@@ -456,5 +479,60 @@ trait Honeill_MDM_Overview
             $bytes += array_sum($sizes);
         }
         return array('count' => $count, 'bytes' => $bytes);
+    }
+
+    /** How long the last scans took and what a merge takes on average, once there is something to say. */
+    private static function render_timings(): void
+    {
+        $timings = get_option(self::OPT_TIMINGS, array());
+        $timings = is_array($timings) ? $timings : array();
+        $parts = array();
+        /* translators: 1: how long, such as "3 min 5 s", 2: a date. */
+        $exact = __('The last exact scan took %1$s (finished %2$s).', 'honeill-media-duplicate-manager');
+        /* translators: 1: how long, such as "3 min 5 s", 2: a date. */
+        $similar = __('The last similar scan took %1$s (finished %2$s).', 'honeill-media-duplicate-manager');
+        foreach (array('honeill_mdm_scan_exact' => $exact, 'honeill_mdm_scan_visual' => $similar) as $scan => $text) {
+            if (!empty($timings[$scan]['finished'])) {
+                $parts[] = sprintf($text, self::duration_text((float) $timings[$scan]['seconds']), wp_date((string) get_option('date_format'), (int) $timings[$scan]['finished']));
+            }
+        }
+        $merges = (int) ($timings['merge']['count'] ?? 0);
+        if ($merges > 0) {
+            $average = (float) $timings['merge']['seconds'] / $merges;
+            /* translators: 1: seconds, such as "0.8", 2: number of merges. */
+            $parts[] = sprintf(_n('A merge takes %1$s seconds on average (%2$s merge so far).', 'A merge takes %1$s seconds on average (%2$s merges so far).', $merges, 'honeill-media-duplicate-manager'), $average < 0.1 ? '<0.1' : number_format_i18n($average, $average < 10 ? 1 : 0), number_format_i18n($merges));
+        }
+        if ($parts) {
+            echo '<p class="honeill-mdm-muted honeill-mdm-timings">' . esc_html(implode(' ', $parts)) . '</p>';
+        }
+    }
+
+    /** A short "How it works", open until the person closes it; then it stays closed. */
+    private static function render_how_panel(): void
+    {
+        $closed = (bool) get_user_meta(get_current_user_id(), self::HOW_META, true);
+        echo '<details class="honeill-mdm-panel honeill-mdm-how"' . ($closed ? '' : ' open') . ' data-nonce="' . esc_attr(wp_create_nonce('honeill_mdm_how')) . '">';
+        echo '<summary>' . esc_html__('How it works', 'honeill-media-duplicate-manager') . '</summary>';
+        echo '<ol>';
+        echo '<li>' . esc_html__('Scan. The Exact Duplicates and Similar Images tabs read every image; nothing is changed.', 'honeill-media-duplicate-manager') . '</li>';
+        echo '<li>' . esc_html__('Review a group. Pick the master to keep, tick the copies, and press Preview to see exactly what would change.', 'honeill-media-duplicate-manager') . '</li>';
+        echo '<li>' . esc_html__('Merge. Every reference to a ticked copy is repointed to the master, then the copy goes to quarantine. In Safe mode it stays in the library.', 'honeill-media-duplicate-manager') . '</li>';
+        echo '<li>' . esc_html(sprintf(/* translators: %d: number of days. */ __('Check the site. Anything wrong can be undone from the Clean-up Log for %d days, after which the quarantine is emptied and the space is freed.', 'honeill-media-duplicate-manager'), self::get_quarantine_days())) . '</li>';
+        echo '</ol>';
+        echo '<p class="honeill-mdm-muted"><strong>' . esc_html__('Merge', 'honeill-media-duplicate-manager') . '</strong>: ' . esc_html__('keep one image, repoint references to it, remove the copies.', 'honeill-media-duplicate-manager') . ' <strong>' . esc_html__('Delete', 'honeill-media-duplicate-manager') . '</strong>: ' . esc_html__('remove files nothing uses; they wait in quarantine first.', 'honeill-media-duplicate-manager') . ' <strong>' . esc_html__('Ignore', 'honeill-media-duplicate-manager') . '</strong>: ' . esc_html__('these are not duplicates, so stop showing the group.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '</details>';
+    }
+
+    /** Remember, for this person, whether "How it works" is closed. */
+    public static function ajax_how(): void
+    {
+        self::verify_ajax('honeill_mdm_how');
+
+        if (self::post_flag('closed')) {
+            update_user_meta(get_current_user_id(), self::HOW_META, 1);
+        } else {
+            delete_user_meta(get_current_user_id(), self::HOW_META);
+        }
+        wp_send_json_success();
     }
 }
