@@ -12,6 +12,17 @@
 		return t(str).replace('%1$d', a).replace('%2$d', b).replace('%d', a).replace('%%', '%');
 	}
 
+	// Everything one bulk action does shares a run, so the Clean-up Log can undo it as one.
+	function newRun() {
+		return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+	}
+
+	function speak(message) {
+		if (window.wp && window.wp.a11y && window.wp.a11y.speak) {
+			window.wp.a11y.speak(message, 'polite');
+		}
+	}
+
 	// Disabling the focused button would drop keyboard focus to the page; move it to the nearest status message.
 	function disable(button) {
 		var hadFocus = document.activeElement === button;
@@ -201,8 +212,12 @@
 
 	// A big group is merged over several requests: the server stops after a few seconds and sends back
 	// the copies it hasn't reached, which go straight back to it.
-	function mergeForm(form) {
+	function mergeForm(form, run) {
 		var box = form.querySelector('.honeill-mdm-merge-status');
+		var first = new window.FormData(form);
+		if (run) {
+			first.set('run', run);
+		}
 
 		function send(body) {
 			return post('honeill_mdm_merge', body).then(function (data) {
@@ -215,6 +230,9 @@
 						next.append('merge_ids[]', id);
 					});
 					next.set('continue', '1');
+					if (run) {
+						next.set('run', run);
+					}
 					Object.keys(totals).forEach(function (key) {
 						next.set(key, totals[key]);
 					});
@@ -233,7 +251,7 @@
 			});
 		}
 
-		return send(new window.FormData(form));
+		return send(first);
 	}
 
 	function initMergeForm(form) {
@@ -284,6 +302,50 @@
 			});
 		}
 
+		// Preview: what the merge would change and move, fetched from the server and shown under the buttons.
+		var previewButton = form.querySelector('.honeill-mdm-preview-open');
+		var previewBox = form.querySelector('.honeill-mdm-preview');
+		if (previewButton && previewBox && window.fetch && window.FormData) {
+			previewButton.hidden = false;
+			form.querySelectorAll('input[name="keep_id"], input[name="merge_ids[]"]').forEach(function (input) {
+				input.addEventListener('change', function () {
+					previewBox.hidden = true;
+					previewBox.textContent = '';
+				});
+			});
+			previewButton.addEventListener('click', function () {
+				if (previewButton.getAttribute('aria-disabled') === 'true') {
+					return;
+				}
+				if (countTicked(form) < 1) {
+					window.alert(t(L.nothingPicked));
+					return;
+				}
+				var status = form.querySelector('.honeill-mdm-merge-status');
+				if (status) {
+					status.textContent = t(L.previewWait);
+				}
+				previewButton.setAttribute('aria-disabled', 'true');
+				post('honeill_mdm_preview', new window.FormData(form))
+					.then(function (data) {
+						// Built and escaped on the server (render_preview() in includes/preview.php).
+						previewBox.innerHTML = data.html;
+						previewBox.hidden = false;
+						previewBox.focus();
+						speak(t(L.previewReady));
+					})
+					.catch(function (error) {
+						notice(error.message, 'error');
+					})
+					.then(function () {
+						previewButton.removeAttribute('aria-disabled');
+						if (status) {
+							status.textContent = '';
+						}
+					});
+			});
+		}
+
 		form.addEventListener('submit', function (e) {
 			var n = countTicked(form);
 			if (n < 1) {
@@ -291,7 +353,7 @@
 				window.alert(t(L.nothingPicked));
 				return;
 			}
-			var msg = L.deleteMode === 'repoint' ? format(L.confirmRepoint, n) : format(L.confirmDelete, n);
+			var msg = L.deleteMode === 'repoint' ? format(L.confirmRepoint, n) : format(L.confirmDelete, n, L.quarantineDays);
 			if (!window.confirm(msg)) {
 				e.preventDefault();
 				return;
@@ -410,14 +472,15 @@
 		if (merge) {
 			merge.addEventListener('click', function () {
 				var groups = selectedGroups();
-				if (noSelection(groups) || !window.confirm(format(L.deleteMode === 'repoint' ? L.confirmBulkRepoint : L.confirmBulkMerge, groups.length))) {
+				if (noSelection(groups) || !window.confirm(format(L.deleteMode === 'repoint' ? L.confirmBulkRepoint : L.confirmBulkMerge, groups.length, L.quarantineDays))) {
 					return;
 				}
 				disable(merge);
+				var run = newRun();
 				runInSequence(groups, function (section) {
 					var form = section.querySelector('.honeill-mdm-merge-form');
 					useSuggested(form);
-					return mergeForm(form);
+					return mergeForm(form, run);
 				}, status, L.mergingGroup).then(function (totals) {
 					merge.disabled = false;
 					status.textContent = '';
@@ -445,17 +508,18 @@
 		var mergeAll = bar.querySelector('.honeill-mdm-merge-all');
 		if (mergeAll) {
 			mergeAll.addEventListener('click', function () {
-				if (!window.confirm(t(L.deleteMode === 'repoint' ? L.confirmMergeAllRepoint : L.confirmMergeAll))) {
+				if (!window.confirm(L.deleteMode === 'repoint' ? t(L.confirmMergeAllRepoint) : format(L.confirmMergeAll, L.quarantineDays))) {
 					return;
 				}
 				disable(mergeAll);
+				var run = newRun();
 				var handled = [];
 				var merged = 0;
 				var incomplete = 0;
 				var resume = null;
 
 				function next() {
-					var body = { _wpnonce: bar.getAttribute('data-merge-all-nonce'), skip: handled };
+					var body = { _wpnonce: bar.getAttribute('data-merge-all-nonce'), skip: handled, run: run };
 					if (resume) {
 						body.resume_keep = resume.keep;
 						body.resume_ids = resume.ids;
@@ -570,9 +634,10 @@
 					disable(b);
 				});
 				var handled = [];
+				var run = newRun();
 
 				function next() {
-					return post('honeill_mdm_thumbnails_next', { _wpnonce: bar.getAttribute('data-nonce'), task: task, skip: handled }).then(function (data) {
+					return post('honeill_mdm_thumbnails_next', { _wpnonce: bar.getAttribute('data-nonce'), task: task, skip: handled, run: run }).then(function (data) {
 						if (data.finished) {
 							return null;
 						}
@@ -628,7 +693,7 @@
 				window.alert(t(L.selectUnused));
 				return;
 			}
-			if (!window.confirm(format(L.confirmUnused, n))) {
+			if (!window.confirm(format(L.confirmUnused, n, L.quarantineDays))) {
 				e.preventDefault();
 				return;
 			}
@@ -762,11 +827,77 @@
 	}
 
 	function initConfirmForms() {
-		document.querySelectorAll('form[data-confirm]:not(.honeill-mdm-ajax-form)').forEach(function (form) {
+		document.querySelectorAll('form[data-confirm]:not(.honeill-mdm-ajax-form):not(.honeill-mdm-step-form)').forEach(function (form) {
 			form.addEventListener('submit', function (e) {
 				if (!window.confirm(form.getAttribute('data-confirm'))) {
 					e.preventDefault();
 				}
+			});
+		});
+	}
+
+	// A job the server does in short steps (undo a run, empty the quarantine, clean up the disk): the
+	// form is sent again and again until nothing is left, then the page reloads to show the result.
+	// Without fetch the form posts normally and does one step each time its button is pressed.
+	function initStepForms() {
+		document.querySelectorAll('.honeill-mdm-step-form').forEach(function (form) {
+			form.addEventListener('submit', function (e) {
+				if (form.hasAttribute('data-confirm') && !window.confirm(form.getAttribute('data-confirm'))) {
+					e.preventDefault();
+					return;
+				}
+				if (!window.fetch || !window.FormData) {
+					return;
+				}
+				e.preventDefault();
+				var status = form.querySelector('.honeill-mdm-scan-status');
+				var button = form.querySelector('[type="submit"]');
+				var body = new window.FormData(form);
+				var done = 0;
+				if (button) {
+					disable(button);
+				}
+				form.setAttribute('aria-busy', 'true');
+				if (status) {
+					status.textContent = t(L.stepWorking);
+				}
+
+				function step() {
+					return post(form.getAttribute('data-ajax-action'), body).then(function (data) {
+						done += data.count || 0;
+						if (data.left > 0 && !data.stalled) {
+							if (status) {
+								status.textContent = format(L.stepProgress, done, data.left);
+							}
+							return step();
+						}
+						return data;
+					});
+				}
+
+				step()
+					.then(function (data) {
+						form.removeAttribute('aria-busy');
+						if (data.type && data.type !== 'success') {
+							notice(data.message, data.type);
+						}
+						if (status) {
+							status.textContent = (data.message ? data.message + ' ' : '') + t(L.stepDone);
+						}
+						window.setTimeout(function () {
+							window.location.reload();
+						}, data.type && data.type !== 'success' ? 6000 : 1500);
+					})
+					.catch(function (error) {
+						form.removeAttribute('aria-busy');
+						if (button) {
+							button.disabled = false;
+						}
+						if (status) {
+							status.textContent = '';
+						}
+						notice(error.message, 'error');
+					});
 			});
 		});
 	}
@@ -897,6 +1028,7 @@
 		document.querySelectorAll('.honeill-mdm-unused-form').forEach(initUnused);
 		initCompare();
 		initConfirmForms();
+		initStepForms();
 		initCopyButtons();
 		initBackgroundScans();
 		initAutoScan();

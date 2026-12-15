@@ -396,60 +396,80 @@ trait Honeill_MDM_Thumbnails
         $removed = 0;
         $deleted_files = 0;
         $kept_used = 0;
+        $failed = 0;
         $freed = 0;
         $refs = 0;
         $more = false;
+        $entry = 0;
+        $parent_files = $parent_id ? self::attachment_files($parent_id) : array();
+        $label = $parent_id ? wp_basename((string) get_attached_file($parent_id)) : wp_basename($parent);
 
         foreach ($ids as $id) {
             if ($deadline > 0 && $removed > 0 && microtime(true) >= $deadline) {
                 $more = true;
                 break;
             }
-            if ((string) get_post_meta($id, self::VARIANT_META, true) !== $parent || get_post_type($id) !== 'attachment') {
+            if ((string) get_post_meta($id, self::VARIANT_META, true) !== $parent || get_post_type($id) !== 'attachment' || get_post_status($id) === 'trash') {
                 continue;
             }
-
-            if (!$parent_id) {
-                // No original in the library to move references to: only unused records can go.
-                if (self::still_used($id, true) > 0) {
-                    $kept_used++;
-                    continue;
-                }
-                self::detach_files($id);
-                wp_delete_attachment($id, true);
-                $removed++;
-                continue;
-            }
-
-            $file = (string) get_attached_file($id);
-            $can_delete_file = $delete_files && $file !== '' && file_exists($file) && self::variant_file_is_unneeded($id, $parent_id, $file);
-
-            // Keeping the file keeps its URL working, so only attachment IDs need moving.
-            $refs += self::replace_attachment_references($id, $parent_id, false, false, !$can_delete_file);
-            $refs += self::update_yoast_indexables($id, $parent_id);
-
-            // Anything that couldn't be moved to the original keeps this record. When the file stays, links
-            // to it keep working, so only references to the record itself count.
-            if (self::still_used($id, !$can_delete_file) > 0) {
-                delete_transient('honeill_mdm_usage_' . $id);
+            // No original in the library to move references to: only unused records can go.
+            if (!$parent_id && self::still_used($id, true) > 0) {
                 $kept_used++;
                 continue;
             }
 
-            if ($can_delete_file) {
-                $size = (int) filesize($file);
-                self::release_shared_files($id);
-                wp_delete_attachment($id, true);
-                if (!file_exists($file)) {
-                    $freed += $size;
-                    $deleted_files++;
+            // Every record removed here goes to quarantine and is written to one log entry for the family.
+            if (!$entry) {
+                $entry = $parent_id ? self::continuing_entry('thumbnails', $parent_id) : 0;
+                $entry = $entry ?: self::open_entry('thumbnails', $parent_id, $label);
+                if (!$entry) {
+                    $failed++;
+                    break;
                 }
-            } else {
-                self::detach_files($id);
-                wp_delete_attachment($id, true);
             }
+
+            $file = (string) get_attached_file($id);
+            $can_delete_file = $delete_files && $file !== '' && file_exists($file) && self::variant_file_is_unneeded($id, $parent_id, $file);
+            $moved_refs = 0;
+
+            if ($parent_id) {
+                // Keeping the file keeps its URL working, so only attachment IDs need moving.
+                self::$entry = $entry;
+                self::$copy = $id;
+                $moved_refs = self::replace_attachment_references($id, $parent_id, false, false, !$can_delete_file);
+                $moved_refs += self::update_yoast_indexables($id, $parent_id);
+                self::$entry = 0;
+                self::$copy = 0;
+                $refs += $moved_refs;
+
+                // Anything that couldn't be moved to the original keeps this record. When the file stays, links
+                // to it keep working, so only references to the record itself count.
+                if (self::still_used($id, !$can_delete_file) > 0) {
+                    delete_transient('honeill_mdm_usage_' . $id);
+                    self::add_part($entry, 'attachment', 'kept', $id, (string) get_post_meta($id, '_wp_attached_file', true), 0, '', array());
+                    self::bump_entry($entry, 0, 0, $moved_refs, 0);
+                    $kept_used++;
+                    continue;
+                }
+            }
+
+            // The record goes; its file goes with it only when nothing else needs that file.
+            $files = $can_delete_file ? array_values(array_filter(array_diff(self::removable_files($id), $parent_files), 'is_file')) : array();
+            $bytes = self::quarantine_attachment($entry, $id, $files);
+            if ($bytes < 0) {
+                self::add_part($entry, 'attachment', 'kept', $id, (string) get_post_meta($id, '_wp_attached_file', true), 0, '', array());
+                self::bump_entry($entry, 0, 0, $moved_refs, 0);
+                $failed++;
+                continue;
+            }
+            self::bump_entry($entry, 1, count($files), $moved_refs, $bytes);
+            $freed += $bytes;
+            $deleted_files += count($files);
             delete_transient('honeill_mdm_usage_' . $id);
             $removed++;
+        }
+        if ($entry) {
+            self::discard_if_empty($entry);
         }
         delete_transient('honeill_mdm_usage_' . $parent_id);
         self::flush_elementor_css();
@@ -457,8 +477,11 @@ trait Honeill_MDM_Thumbnails
         /* translators: %d: number of attachment records removed. */
         $parts = array(sprintf(_n('%d thumbnail record was removed.', '%d thumbnail records were removed.', $removed, 'honeill-media-duplicate-manager'), $removed));
         if ($delete_files) {
-            /* translators: 1: number of files deleted, 2: disk space freed. */
-            $parts[] = sprintf(_n('%1$d file was deleted, freeing %2$s.', '%1$d files were deleted, freeing %2$s.', $deleted_files, 'honeill-media-duplicate-manager'), $deleted_files, size_format($freed, 1) ?: '0 B');
+            /* translators: 1: number of files moved, 2: the disk space they use. */
+            $parts[] = sprintf(_n('%1$d file was moved to quarantine (%2$s).', '%1$d files were moved to quarantine (%2$s).', $deleted_files, 'honeill-media-duplicate-manager'), $deleted_files, size_format($freed, 1) ?: '0 B');
+        }
+        if ($removed > 0) {
+            $parts[] = self::quarantine_note();
         }
         if ($refs > 0) {
             /* translators: %d: number of references moved to the original. */
@@ -469,13 +492,18 @@ trait Honeill_MDM_Thumbnails
             $parts[] = sprintf(_n('%d record was kept because something still uses it that couldn\'t be moved to the original.', '%d records were kept because something still uses them that couldn\'t be moved to the original.', $kept_used, 'honeill-media-duplicate-manager'), $kept_used);
         }
 
+        if ($failed > 0) {
+            /* translators: %d: number of records left where they are. */
+            $parts[] = sprintf(_n('%d record couldn\'t be moved to quarantine and was left where it is: see the Diagnostics tab.', '%d records couldn\'t be moved to quarantine and were left where they are: see the Diagnostics tab.', $failed, 'honeill-media-duplicate-manager'), $failed);
+        }
+
         if ($more) {
             $parts[] = __('There are more to do: carrying on.', 'honeill-media-duplicate-manager');
         }
 
-        self::add_space_freed($freed, 'thumbnails', $removed);
+        self::note_cleanup($freed, 'thumbnails', $removed);
 
-        return array('type' => $kept_used ? 'warning' : 'success', 'message' => implode(' ', $parts), 'remove' => $kept_used === 0 && !$more, 'freed' => $freed, 'more' => $more);
+        return array('type' => $kept_used || $failed ? 'warning' : 'success', 'message' => implode(' ', $parts), 'remove' => $kept_used === 0 && $failed === 0 && !$more, 'freed' => $freed, 'more' => $more && $failed === 0);
     }
 
     /**
@@ -531,6 +559,7 @@ trait Honeill_MDM_Thumbnails
     {
         self::verify_action('honeill_mdm_thumbnails');
 
+        self::start_run();
         $result = self::run_family_task(self::post_text('parent'), self::post_key('task'), microtime(true) + self::SCAN_TIME_BUDGET);
         if ($result['more']) {
             $result['message'] = str_replace(__('There are more to do: carrying on.', 'honeill-media-duplicate-manager'), __('There are more to do: press the button again to carry on.', 'honeill-media-duplicate-manager'), $result['message']);
@@ -546,6 +575,7 @@ trait Honeill_MDM_Thumbnails
     {
         self::verify_ajax('honeill_mdm_thumbnails');
 
+        self::start_run();
         $result = self::run_family_task(self::post_text('parent'), self::post_key('task'), microtime(true) + self::MERGE_TIME_BUDGET);
         if ($result['type'] === 'error') {
             wp_send_json_error($result);
@@ -561,6 +591,7 @@ trait Honeill_MDM_Thumbnails
     {
         self::verify_ajax('honeill_mdm_thumbnails');
 
+        self::start_run();
         $task = self::post_key('task');
         if (!in_array($task, array('regenerate', 'keep', 'delete'), true)) {
             wp_send_json_error(array('message' => __('Unknown action.', 'honeill-media-duplicate-manager')));

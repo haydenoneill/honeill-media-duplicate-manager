@@ -27,8 +27,9 @@ trait Honeill_MDM_Ajax
         $mode = self::post_key('mode', 'exact') === 'similar' ? 'similar' : 'exact';
         $merge_ids = self::post_int_array('merge_ids');
         if (empty($merge_ids)) {
-            wp_send_json_error(array('message' => __('Nothing was selected to delete.', 'honeill-media-duplicate-manager')));
+            wp_send_json_error(array('message' => __('Nothing was selected to remove.', 'honeill-media-duplicate-manager')));
         }
+        self::start_run();
 
         $result = self::with_so_far(self::merge_group($mode, self::post_int('keep_id'), $merge_ids, microtime(true) + self::MERGE_TIME_BUDGET, self::post_flag('continue')));
         $message = self::merge_result_message(self::get_delete_mode(), $result['done'], $result['refs'], $result['skipped'], $result['freed']);
@@ -75,6 +76,7 @@ trait Honeill_MDM_Ajax
     {
         self::verify_ajax('honeill_mdm_merge_all');
 
+        self::start_run();
         $skip = array_flip(array_map('sanitize_text_field', (array) self::post_text_array('skip')));
         $groups = array_diff_key(self::get_exact_duplicate_groups(), $skip);
         $deadline = microtime(true) + self::MERGE_TIME_BUDGET;

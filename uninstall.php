@@ -1,11 +1,35 @@
 <?php
 /**
  * Runs when the plugin is deleted from the WordPress admin.
- * Removes all options, cached usage transients, and per-attachment bookkeeping meta — on every site of a multisite network.
+ * Removes all options, cached usage transients, per-attachment bookkeeping meta, the clean-up log and whatever
+ * is still in quarantine — on every site of a multisite network.
  */
 
 if (!defined('WP_UNINSTALL_PLUGIN')) {
     exit;
+}
+
+/**
+ * Remove a folder of the plugin's own and everything in it (never following a link out of it).
+ */
+function honeill_mdm_uninstall_remove_dir($honeill_dir)
+{
+    if (!is_dir($honeill_dir) || is_link($honeill_dir)) {
+        return;
+    }
+    foreach ((array) scandir($honeill_dir) as $honeill_name) {
+        if ($honeill_name === '.' || $honeill_name === '..' || !is_string($honeill_name)) {
+            continue;
+        }
+        $honeill_path = $honeill_dir . '/' . $honeill_name;
+        if (is_dir($honeill_path) && !is_link($honeill_path)) {
+            honeill_mdm_uninstall_remove_dir($honeill_path);
+        } else {
+            wp_delete_file($honeill_path);
+        }
+    }
+    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir, WordPress.PHP.NoSilencedErrors.Discouraged -- the plugin's own, now empty, folder.
+    @rmdir($honeill_dir);
 }
 
 /**
@@ -14,6 +38,29 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
 function honeill_mdm_uninstall_site()
 {
     global $wpdb;
+
+    // What is still in quarantine is deleted for good with the plugin: first the records it put in the bin
+    // (only those still there with their file details off, exactly as it left them), then its folder.
+    $honeill_parts = $wpdb->prefix . 'honeill_mdm_cleanup_parts';
+    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix, read once and dropped on uninstall.
+    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($honeill_parts))) === $honeill_parts) {
+        foreach ((array) $wpdb->get_col("SELECT object_id FROM {$honeill_parts} WHERE kind = 'attachment' AND state IN ('held', 'stuck')") as $honeill_attachment) {
+            $honeill_attachment = (int) $honeill_attachment;
+            if (get_post_type($honeill_attachment) === 'attachment' && get_post_status($honeill_attachment) === 'trash' && !metadata_exists('post', $honeill_attachment, '_wp_attached_file')) {
+                wp_delete_attachment($honeill_attachment, true);
+            }
+        }
+    }
+    $honeill_quarantine = (string) get_option('honeill_mdm_quarantine_dir', '');
+    $honeill_uploads = wp_get_upload_dir();
+    if (preg_match('/^honeill-mdm-quarantine-[a-z0-9]{24}$/', $honeill_quarantine) && !empty($honeill_uploads['basedir'])) {
+        honeill_mdm_uninstall_remove_dir(untrailingslashit($honeill_uploads['basedir']) . '/' . $honeill_quarantine);
+    }
+    $wpdb->query('DROP TABLE IF EXISTS ' . $honeill_parts);
+    $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . 'honeill_mdm_cleanups');
+    // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+    wp_unschedule_hook('honeill_mdm_purge');
+    delete_metadata('user', 0, 'honeill_mdm_live_note_hidden', '', true);
 
     // Options (0.13 names first, then the generic names used before 0.13).
     $honeill_options = array(
@@ -29,6 +76,10 @@ function honeill_mdm_uninstall_site()
         'honeill_mdm_folders',
         'honeill_mdm_disk_extra',
         'honeill_mdm_large_video',
+        'honeill_mdm_quarantine_days',
+        'honeill_mdm_quarantine_dir',
+        'honeill_mdm_cleanup_db',
+        'honeill_mdm_disk_clean',
         'honeill_visual_distance',
         'honeill_batch_size',
         'honeill_deep_usage',

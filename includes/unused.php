@@ -91,10 +91,10 @@ trait Honeill_MDM_Unused
 
         if ($can_delete) {
             echo '<p class="honeill-mdm-actions">';
-            submit_button(self::uses_trash() ? __('Move selected to the bin', 'honeill-media-duplicate-manager') : __('Delete selected permanently', 'honeill-media-duplicate-manager'), 'delete', 'submit', false, array('id' => ''));
-            echo ' <span class="honeill-mdm-muted">' . esc_html__('Each one is checked again just before it is deleted, and skipped if a reference has appeared.', 'honeill-media-duplicate-manager') . '</span></p>';
+            submit_button(__('Move selected to quarantine', 'honeill-media-duplicate-manager'), 'delete', 'submit', false, array('id' => ''));
+            echo ' <span class="honeill-mdm-muted">' . esc_html__('Each one is checked again just before it is removed, and skipped if a reference has appeared.', 'honeill-media-duplicate-manager') . ' ' . esc_html(self::quarantine_note()) . '</span></p>';
         } else {
-            echo '<p class="honeill-mdm-muted">' . esc_html__('Safe mode is on (Settings), so nothing can be deleted from here.', 'honeill-media-duplicate-manager') . '</p>';
+            echo '<p class="honeill-mdm-muted">' . esc_html__('Safe mode is on (Settings), so nothing can be removed from here.', 'honeill-media-duplicate-manager') . '</p>';
         }
         echo '</form>';
 
@@ -104,20 +104,21 @@ trait Honeill_MDM_Unused
     }
 
     /**
-     * Delete attachments the usage check found unused, after checking each one again right now.
+     * Move attachments the usage check found unused to quarantine, after checking each one again right
+     * now. Each gets a log entry of its own, so any one of them can be put back by itself.
      *
      * @param int[] $ids
-     * @return array{deleted:int[],kept:int,freed:int}
+     * @return array{deleted:int[],kept:int,failed:int,freed:int} "freed" is the bytes moved to quarantine.
      */
     private static function delete_unused(array $ids): array
     {
-        $result = array('deleted' => array(), 'kept' => 0, 'freed' => 0);
+        $result = array('deleted' => array(), 'kept' => 0, 'failed' => 0, 'freed' => 0);
         if (self::get_delete_mode() !== 'delete') {
             return $result;
         }
 
         $ids = array_values(array_filter(array_unique(array_map('absint', $ids)), static function (int $id): bool {
-            return get_post_type($id) === 'attachment' && (string) get_post_meta($id, self::USAGE_META, true) === '0';
+            return get_post_type($id) === 'attachment' && get_post_status($id) !== 'trash' && (string) get_post_meta($id, self::USAGE_META, true) === '0';
         }));
         // Checked again right now, all in one read of the site.
         $now = self::count_usage_batch($ids);
@@ -130,37 +131,43 @@ trait Honeill_MDM_Unused
                 continue;
             }
 
-            // If another attachment points at the same file, remove only this record.
-            $relative = (string) get_post_meta($id, '_wp_attached_file', true);
-            $files = array();
-            if ($relative !== '' && self::attachment_id_for_file($relative, $id)) {
-                self::detach_files($id);
-            } else {
-                self::release_shared_files($id);
-                $files = self::attachment_files($id);
+            $name = wp_basename((string) get_post_meta($id, '_wp_attached_file', true));
+            $entry = self::open_entry('unused', 0, $name !== '' ? $name : '#' . $id);
+            // If another attachment points at the same file, removable_files() gives none and only this record goes.
+            $files = array_values(array_filter(self::removable_files($id), 'is_file'));
+            $bytes = $entry ? self::quarantine_attachment($entry, $id, $files) : -1;
+            if ($bytes < 0) {
+                if ($entry) {
+                    self::discard_if_empty($entry);
+                }
+                $result['failed']++;
+                continue;
             }
-            $before = self::bytes_of($files);
-            if (self::remove_attachment($id)) {
-                $result['freed'] += $before - self::bytes_of($files);
-                $result['deleted'][] = $id;
-            } else {
-                Honeill_MDM_Logger::error('delete_failed', __('WordPress couldn\'t delete an unused attachment. Another plugin may be blocking deletion, or the database refused it.', 'honeill-media-duplicate-manager'), array('attachment' => $id));
-            }
+            self::bump_entry($entry, 1, count($files), 0, $bytes);
+            $result['freed'] += $bytes;
+            $result['deleted'][] = $id;
         }
 
-        self::add_space_freed($result['freed'], 'unused', count($result['deleted']));
+        self::note_cleanup($result['freed'], 'unused', count($result['deleted']));
         return $result;
     }
 
-    /** @param array{deleted:int[],kept:int,freed:int} $result */
+    /** @param array{deleted:int[],kept:int,failed:int,freed:int} $result */
     private static function delete_unused_message(array $result): string
     {
         $n = count($result['deleted']);
-        /* translators: 1: number of attachments deleted, 2: disk space freed. */
-        $text = sprintf(_n('%1$d unused attachment was deleted, freeing %2$s.', '%1$d unused attachments were deleted, freeing %2$s.', $n, 'honeill-media-duplicate-manager'), $n, size_format($result['freed'], 1) ?: '0 B');
+        /* translators: 1: number of attachments, 2: the disk space they use. */
+        $text = sprintf(_n('%1$d unused attachment was moved to quarantine (%2$s).', '%1$d unused attachments were moved to quarantine (%2$s).', $n, 'honeill-media-duplicate-manager'), $n, size_format($result['freed'], 1) ?: '0 B');
+        if ($n > 0) {
+            $text .= ' ' . self::quarantine_note();
+        }
         if ($result['kept'] > 0) {
             /* translators: %d: number of attachments kept. */
             $text .= ' ' . sprintf(_n('%d was kept because a reference to it was found.', '%d were kept because references to them were found.', $result['kept'], 'honeill-media-duplicate-manager'), $result['kept']);
+        }
+        if ($result['failed'] > 0) {
+            /* translators: %d: number of attachments left where they are. */
+            $text .= ' ' . sprintf(_n('%d couldn\'t be moved to quarantine and was left where it is: see the Diagnostics tab.', '%d couldn\'t be moved to quarantine and were left where they are: see the Diagnostics tab.', $result['failed'], 'honeill-media-duplicate-manager'), $result['failed']);
         }
         return $text;
     }
@@ -169,8 +176,9 @@ trait Honeill_MDM_Unused
     {
         self::verify_action('honeill_mdm_delete_unused');
 
+        self::start_run(true);
         $result = self::delete_unused(self::post_int_array('ids'));
-        set_transient('honeill_mdm_message_' . get_current_user_id(), array('type' => $result['kept'] ? 'warning' : 'success', 'text' => self::delete_unused_message($result)), MINUTE_IN_SECONDS);
+        set_transient('honeill_mdm_message_' . get_current_user_id(), array('type' => $result['kept'] || $result['failed'] ? 'warning' : 'success', 'text' => self::delete_unused_message($result)), MINUTE_IN_SECONDS);
 
         wp_safe_redirect(self::admin_url('unused', array('honeill_mdm_notice' => 'message')));
         exit;
@@ -180,7 +188,8 @@ trait Honeill_MDM_Unused
     {
         self::verify_ajax('honeill_mdm_delete_unused');
 
+        self::start_run(true);
         $result = self::delete_unused(self::post_int_array('ids'));
-        wp_send_json_success(array('deleted' => $result['deleted'], 'type' => $result['kept'] ? 'warning' : 'success', 'message' => self::delete_unused_message($result)));
+        wp_send_json_success(array('deleted' => $result['deleted'], 'type' => $result['kept'] || $result['failed'] ? 'warning' : 'success', 'message' => self::delete_unused_message($result)));
     }
 }

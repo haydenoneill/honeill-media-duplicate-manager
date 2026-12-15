@@ -355,14 +355,25 @@ trait Honeill_MDM_Replace_Values
             }
         }
 
-        // Expand each old=>new pair into all stored variants.
+        return self::expand_url_pairs($pairs, (bool) $new_id);
+    }
+
+    /**
+     * Old => new URL pairs as a strtr map of every form they are stored in. With no target ($has_target
+     * false, while counting) every old form maps to a sentinel, so a change is detectable.
+     *
+     * @param array<string,string> $pairs
+     * @return array<string,string>
+     */
+    private static function expand_url_pairs(array $pairs, bool $has_target = true): array
+    {
         $map = array();
         foreach ($pairs as $old_url => $new_url) {
             if ($old_url === $new_url) {
                 continue;
             }
             foreach (self::url_variants($old_url) as $variant => $old_variant) {
-                $new_variant = $new_id ? self::url_variant($new_url, $variant) : "\0";
+                $new_variant = $has_target ? self::url_variant($new_url, $variant) : "\0";
                 if ($old_variant === '' || $new_variant === '' || $old_variant === $new_variant) {
                     continue;
                 }

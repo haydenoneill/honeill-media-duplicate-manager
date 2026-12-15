@@ -31,12 +31,6 @@ trait Honeill_MDM_Helpers
         return get_option(self::OPT_DELETE_MODE, 'repoint') === 'delete' ? 'delete' : 'repoint';
     }
 
-    /** Whether deleted copies go to the bin (the site has turned on MEDIA_TRASH) rather than being deleted for good. */
-    private static function uses_trash(): bool
-    {
-        return defined('MEDIA_TRASH') && MEDIA_TRASH;
-    }
-
     /**
      * New installs start in safe mode. A site that already used the plugin and never chose a mode keeps
      * the old default (delete), so nothing changes for it.
@@ -52,6 +46,12 @@ trait Honeill_MDM_Helpers
         }
         if (get_option(self::OPT_DELETE_MODE, null) === null) {
             update_option(self::OPT_DELETE_MODE, self::has_been_used() ? 'delete' : 'repoint');
+        }
+        // 0.16.0: the clean-up log's tables, and the merges an earlier version kept for undo.
+        self::install_log();
+        self::migrate_undo_records();
+        if (!self::log_ready()) {
+            return; // tried again on the next admin page, and the Clean-up Log tab says what is wrong
         }
         update_option(self::OPT_VERSION, self::VERSION);
     }
@@ -119,22 +119,6 @@ trait Honeill_MDM_Helpers
             delete_post_meta((int) $post_id, $key);
         }
         delete_transient('honeill_mdm_usage_' . (int) $post_id);
-    }
-
-    /** Delete an attachment (to the bin when the site uses one). */
-    private static function remove_attachment(int $id): bool
-    {
-        if (self::uses_trash()) {
-            $ok = (bool) wp_trash_post($id);
-            if ($ok && is_array(self::$journal)) {
-                self::$journal[] = array('trash', $id);
-            }
-            return $ok;
-        }
-        if (is_array(self::$journal)) {
-            self::$journal[] = array('deleted', $id);
-        }
-        return (bool) wp_delete_attachment($id, true);
     }
 
     /** @return array<string,int> */

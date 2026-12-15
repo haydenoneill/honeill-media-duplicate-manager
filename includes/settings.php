@@ -24,6 +24,7 @@ trait Honeill_MDM_Settings
 
         update_option(self::OPT_DEEP_USAGE, self::post_flag('deep_usage') ? 1 : 0);
         update_option(self::OPT_LARGE_VIDEO, max(1, min(100000, self::post_int('large_video', self::DEFAULT_LARGE_VIDEO))), false);
+        update_option(self::OPT_QUARANTINE_DAYS, max(1, min(365, self::post_int('quarantine_days', self::DEFAULT_QUARANTINE_DAYS))), false);
 
         wp_safe_redirect(self::admin_url('settings', array('honeill_mdm_notice' => 'settings_saved')));
         exit;

@@ -4,59 +4,63 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.15.0
+Stable tag: 0.16.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Find exact and visually similar duplicate images in your media library, then safely repoint references before deleting the copies.
+Find exact and visually similar duplicate images, repoint references to the copy you keep, then move the rest to a quarantine you can undo from.
 
 == Description ==
 
-Media Duplicate Manager helps you clean up large WordPress media libraries. It finds duplicate images, lets you choose which copy to keep, repoints the references it can find to that image, and then (optionally) deletes the duplicates.
+Media Duplicate Manager helps you clean up large WordPress media libraries. It finds duplicate images, lets you choose which copy to keep, repoints the references it can find to that image, and then (optionally) moves the duplicates to a quarantine, where they wait 30 days before they are deleted for good.
 
 It works in four ways:
 
 * **Exact duplicates** are detected with a SHA-256 hash, so matches are byte-for-byte identical files.
 * **Similar images** are detected with a lightweight perceptual visual hash — useful for compressed, resized, or re-exported versions of the same picture, sorted into "different format", "different size" and other similar images.
 * **Imported thumbnails** are resized copies that an import added to the media library as attachments of their own. They are grouped under their original and can be removed in one go.
-* **Unused media** lists attachments with no references found, so you can review them before deleting.
+* **Unused media** lists attachments with no references found, so you can review them before removing them.
 
 An **Overview** page shows the library's disk usage and how much each of these could free.
 
-A **Disk Usage** page goes through the whole uploads folder and counts every file once. It gives a total you can check against your host's figure, a breakdown by folder, and the files the media library has no record of: leftover resized copies, WebP and AVIF copies made by optimisation plugins, and media with no attachment. It also lists your largest files and the image sizes your site no longer uses. It only reports: it changes and deletes nothing.
+A **Disk Usage** page goes through the whole uploads folder and counts every file once. It gives a total you can check against your host's figure, a breakdown by folder, and the files the media library has no record of: leftover resized copies, WebP and AVIF copies made by optimisation plugins, and media with no attachment. It also lists your largest files and the image sizes your site no longer uses. Checking changes nothing. From the same page you can then remove what it found: leftover resized copies, files of sizes no longer registered, originals kept beside scaled copies and media with no attachment. Each file is looked up in your site's content first, and links to an image's leftover file are moved to a size the image still has.
+
+A **Clean-up Log** page lists every merge and removal: what was kept, what was removed, and every page, field and setting that was changed, with what it was changed from and to. Anything removed waits in **quarantine** first (a private folder, 30 days unless you change it), and until its time is up the log can **undo** the clean-up: the files go back where they were, the attachment comes back with the same ID, and each reference is put back unless it has been edited since. A whole bulk run can be undone at once, and the log downloads as a CSV file.
 
 You stay in control of every deletion:
 
 * Pick one **master** to keep per group (the suggested master is the copy used on the site, then the highest resolution, then the oldest).
-* Tick only the copies you want deleted — leave the rest and they are kept untouched.
+* Tick only the copies you want removed — leave the rest and they are kept untouched.
+* **Preview** a merge first: every value it would rewrite, old beside new, and every file it would move.
 * "Keep all" dismisses a group you have decided are not duplicates, and it stays dismissed through re-scans.
 * Merge one group at a time, tick several, or merge every exact group using the suggested masters.
-* A confirmation dialog shows how many files will be affected before anything is deleted.
-* **Safe mode** (the default on new installs) repoints references without deleting anything.
-* Just before a copy is deleted it is checked again; if anything may still show it, it is kept and the reason is shown.
-* **Undo the last merge** while the copies still exist. If your site keeps a media bin (`MEDIA_TRASH`), deleted copies go there.
+* A confirmation dialog shows how many files will be affected before anything is removed.
+* **Safe mode** (the default on new installs) repoints references without removing anything.
+* Just before a copy is removed it is checked again; if anything may still show it, it is kept and the reason is shown.
+* Nothing is deleted straight away. Removed copies go to **quarantine**, and any clean-up can be **undone** from the Clean-up Log until they are deleted for good.
+* On a live site the screen says so, and suggests trying on a staging copy first.
 * The master keeps the copy's alt text, caption and description when it has none of its own.
 
-Before deleting, the plugin repoints common references, including every generated image size (`-300x200`, etc., each moved to the master's same size, or its nearest larger one) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, image IDs in ACF blocks, captions, the Image and Gallery widgets, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages), and Elementor image, gallery and background widgets (Elementor's generated CSS is rebuilt afterwards). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
+Before removing a copy, the plugin repoints common references, including every generated image size (`-300x200`, etc., each moved to the master's same size, or its nearest larger one) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, image IDs in ACF blocks, captions, the Image and Gallery widgets, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages), and Elementor image, gallery and background widgets (Elementor's generated CSS is rebuilt afterwards). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
 
 It is built for big libraries: the usage check reads your site once for every thousand images rather than once per image, and long merges and clean-ups run in short steps that carry on by themselves, so they stay inside your server's time limits.
 
-**Always test on a staging site with a full database and uploads backup before deleting on production.** Reference replacement is best-effort; some page builders store image IDs as plain numbers inside their own data, so copies they use are kept rather than deleted, and some cache their own rendered output and may need a manual refresh.
+**Always test on a staging site with a full database and uploads backup before removing anything on a live site.** Reference replacement is best-effort; some page builders store image IDs as plain numbers inside their own data, so copies they use are kept rather than removed, and some cache their own rendered output and may need a manual refresh.
 
 **Disclaimer:** You use this plugin entirely at your own risk. Always keep a current backup of your database and uploads, and double-check your site before and after merging. The author accepts no responsibility or liability for any data loss or site issues.
 
 **An example**
 
-A photographer's site has 9,000 images after three redesigns and two imports, and backups have become slow. The Overview tab shows 2.1 GB of exact copies. One scan and one "merge every group" later, in Safe mode, every page shows the same pictures from one copy each; after checking the site, the copies are deleted and the space comes back.
+A photographer's site has 9,000 images after three redesigns and two imports, and backups have become slow. The Overview tab shows 2.1 GB of exact copies. One scan and one "merge every group" later, in Safe mode, every page shows the same pictures from one copy each; after checking the site, the copies go to quarantine, and a month later, with nothing missing, they are deleted and the space comes back.
 
 == How to use it ==
 
 1. Take a full backup of your database and uploads.
 2. Go to **Media → Honeill Media Duplicate Manager**. On the **Overview** tab, click **Measure all** to see how much space your images use and what could be freed.
-3. On **Exact Duplicates**, click **Scan all remaining**. In each group, check the suggested master (the copy to keep), tick the copies to merge and click the button.
-4. New installs are in **Safe mode**: pages are moved to the master and no file is deleted, so **Undo the last merge** always works. When you're happy, choose deletion in **Settings** and merge again to free the space.
+3. On **Exact Duplicates**, click **Scan all remaining**. In each group, check the suggested master (the copy to keep), tick the copies to merge, click **Preview** to see what would change, then click the button beside it.
+4. New installs are in **Safe mode**: pages are moved to the master and no file is removed. When you're happy, choose quarantine in **Settings** and merge again: the copies leave the library and are deleted for good 30 days later. Until then, **Undo** on the **Clean-up Log** tab puts everything back.
 5. Then try **Similar Images** (always check these by eye), **Imported Thumbnails** and **Unused Media**.
-6. On **Disk Usage**, click **Check the whole uploads folder** to see what is really in the folder, including files the media library doesn't know about.
+6. On **Disk Usage**, click **Check the whole uploads folder** to see what is really in the folder, including files the media library doesn't know about. **Remove what was found** then moves leftover files to quarantine.
 
 Every setting is explained on the plugin's **Help** tab, along with fixes for the common problems.
 
@@ -82,13 +86,13 @@ Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the 
 
 == Frequently Asked Questions ==
 
-= Will deleting a duplicate break images on my pages? =
+= Will removing a duplicate break images on my pages? =
 
-It shouldn't. Before deleting a copy, the plugin points everything it can find that used it at the copy you keep: images in posts and blocks (including ACF blocks), featured images, galleries, image and gallery widgets, WooCommerce, ACF fields, captions, the site logo and icon, and every resized version. If something may still show the copy that it can't move automatically, such as another plugin's custom field or an ACF field while ACF is switched off, the copy is kept and the merge tells you. Some page builders keep their own copy of a page and may need refreshing, so try it on a staging site and take a backup first.
+It shouldn't. Before removing a copy, the plugin points everything it can find that used it at the copy you keep: images in posts and blocks (including ACF blocks), featured images, galleries, image and gallery widgets, WooCommerce, ACF fields, captions, the site logo and icon, and every resized version. If something may still show the copy that it can't move automatically, such as another plugin's custom field or an ACF field while ACF is switched off, the copy is kept and the merge tells you. Some page builders keep their own copy of a page and may need refreshing, so try it on a staging site and take a backup first.
 
 = Can I undo a merge? =
 
-Yes, while the copies still exist: in Safe mode (the default for new installs), or when your site keeps a media bin (`MEDIA_TRASH`), "Undo the last merge" at the top of the page puts every moved reference back and restores the copies. Anything edited since the merge is left as it is. A merge that deleted files for good can't be undone, so keep a backup.
+Yes. Every merge and removal is listed on the Clean-up Log tab with an Undo button. Undo brings back what was removed, with the same attachment ID and files in the same place, and puts back every reference that was moved; anything edited since is left as it is, and the log says which. It works while what was removed is still in quarantine: 30 days unless you change it in Settings. After that the files have been deleted for good and only a backup can bring them back.
 
 = What happens to alt text and captions? =
 
@@ -96,7 +100,7 @@ If the image you keep has no alt text, caption or description, it takes them fro
 
 = Does it delete anything automatically? =
 
-No. Nothing is deleted unless you tick it and confirm, and new installs start in Safe mode, which never deletes files. You can keep every version in a group, or just some.
+No. Nothing is removed unless you tick it and confirm, and new installs start in Safe mode, which never removes files. What you do remove waits in quarantine, and is only deleted for good when its time there is up. You can keep every version in a group, or just some.
 
 = Which images can it compare visually? =
 
@@ -122,13 +126,25 @@ Open the Settings tab and choose "Show dismissed groups again".
 
 The Overview adds up the files that belong to your attachments. Your host counts everything in the uploads folder, and usually the rest of the site and the database too. The Disk Usage tab counts every file in the uploads folder once, so compare that with your host's figure for the same folder. It also shows what the difference is made of: resized copies left behind by old image sizes, WebP and AVIF copies made by optimisation plugins, media with no attachment, and other plugins' folders.
 
-= Does the Disk Usage tab delete anything? =
+= Does the Disk Usage tab remove anything? =
 
-No. It only reads the folder and reports. A file listed as "not on record" can still be linked from a page, so check before removing anything yourself.
+Not unless you ask. Checking the folder only reads and reports. "Remove what was found" then moves the kind of leftover file you choose to quarantine, after looking each one up in your site's content: a link to an image's leftover file is moved to a size the image still has, and a file with no attachment is left alone if anything links to it. A theme file or stylesheet can also use a file, and the plugin can't see that, so check your site afterwards. The Clean-up Log can put any of it back.
+
+= Where do removed files go? =
+
+To quarantine: a folder inside your uploads folder with a name that can't be guessed, closed to browsers where the server allows it. The attachment itself goes to WordPress's bin, so its ID and details are kept. Nothing on your site can show a quarantined file, so anything that still pointed at one shows up as a missing image while it can still be put back.
+
+= Why hasn't my disk got any emptier? =
+
+Files in quarantine still take up space. It is freed when their time is up (a daily task does this), or straight away with "Delete everything in quarantine for good now" on the Clean-up Log tab.
+
+= What happens to the quarantine if I delete the plugin? =
+
+Deleting the plugin deletes whatever is still in quarantine for good, along with the log. Undo anything you want to keep first.
 
 = Can I see what's been cleaned up? =
 
-Yes. The Overview tab shows every clean-up: when it happened, who ran it, what was removed and how much space it freed.
+Yes. The Clean-up Log tab lists every one: when it happened, who ran it, what was kept and removed, and every page, field and setting that was changed. It can be searched by file name and downloaded as a CSV file. The Overview tab has the totals.
 
 = Something didn't work. Where do I look? =
 
@@ -140,11 +156,24 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 
 == Screenshots ==
 
-1. Exact duplicate groups with a suggested master, per-copy delete controls and bulk actions.
+1. Exact duplicate groups with a suggested master, per-copy controls and bulk actions.
 2. Similar image groups detected by visual hash.
-3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
+3. Settings: match strictness, batch size, what a merge does with the copies, and deep usage scan.
 
 == Changelog ==
+
+= 0.16.0 =
+* New: quarantine. Copies, unused media and imported thumbnails that are removed are no longer deleted straight away. Their files move to a private folder and wait there (30 days unless you change it in Settings) before they are deleted for good. Sites that used WordPress's media bin for this now use the quarantine instead.
+* New: a Clean-up Log tab. It lists every merge and removal: what was kept, what was removed with its files and sizes, every page, field and setting that was changed and what it was changed from and to, who ran it and when. It can be searched and downloaded as a CSV file.
+* New: Undo for any clean-up whose files are still in quarantine, not only the last merge. The files go back where they were, the attachment comes back with the same ID, and each reference is put back unless it has been edited since. Everything one bulk action did can be undone as one run.
+* New: Preview on every duplicate group. It lists each value a merge would rewrite, old beside new, and each file it would move, without changing anything.
+* New: "Remove what was found" on the Disk Usage tab moves leftover files to quarantine: resized copies not on record, media files with no attachment, sizes no longer registered and originals kept beside scaled copies. Each file is looked up in the site's content first; links to an image's leftover file are moved to a size the image still has, and a file with no attachment is left alone if anything links to it.
+* New: "Delete for good now", for one clean-up or for everything in quarantine, when the space is needed today.
+* New: on a live site the duplicate, thumbnail and unused media tabs say so and suggest trying on a staging copy first. Each person can hide the note.
+* Changed: space is counted as freed when files are deleted for good, not when they go to quarantine. The Overview shows what is in quarantine.
+* Changed: a file that the kept image itself uses is never moved with a copy.
+* Changed: deleting the plugin deletes whatever is still in quarantine, along with the log. Undo anything you want to keep first.
+* For developers: after `honeill_mdm_merged` the merged attachments are in the bin (in quarantine), not deleted; `honeill_mdm_cleaned` reports the bytes moved to quarantine and has a new type, `disk`.
 
 = 0.15.0 =
 * New: a Disk Usage tab. It goes through the whole uploads folder and counts every file once, so the total can be checked against your host's figure, with a breakdown by folder.
@@ -317,6 +346,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.16.0 =
+Removed copies now wait in a quarantine for 30 days instead of being deleted at once, and a new Clean-up Log can undo any clean-up until then. Disk space is freed when the quarantine is emptied.
 
 = 0.15.0 =
 Adds a Disk Usage tab: the uploads folder's real size, folder by folder, and the files the media library has no record of. It only reports; nothing is deleted.

@@ -68,6 +68,7 @@ trait Honeill_MDM_Disk_Screen
 
         if ($state && $state['top']) {
             self::render_folder_report($state);
+            self::render_disk_clean($state);
         }
         self::render_measured_reports();
     }
@@ -132,8 +133,11 @@ trait Honeill_MDM_Disk_Screen
         foreach ($rows as $key => $row) {
             $tally = $row['tally'];
             $is_media = $tally['owned'][0] + $tally['copy'][0] + $tally['sidecar'][0] + $tally['orphan'][0] > 0;
-            echo '<tr><th scope="row">' . esc_html($key === '' ? __('(files directly in the uploads folder)', 'honeill-media-duplicate-manager') : $key);
-            if (!$is_media && $key !== '') {
+            $quarantine = self::is_quarantine_name((string) $key);
+            echo '<tr><th scope="row">' . esc_html($key === '' ? __('(files directly in the uploads folder)', 'honeill-media-duplicate-manager') : ($quarantine ? __('This plugin\'s quarantine', 'honeill-media-duplicate-manager') : $key));
+            if ($quarantine) {
+                echo '<br><span class="honeill-mdm-muted">' . esc_html__('Removed copies waiting to be deleted for good: see the Clean-up Log', 'honeill-media-duplicate-manager') . '</span>';
+            } elseif (!$is_media && $key !== '') {
                 echo '<br><span class="honeill-mdm-muted">' . esc_html__('Not part of the media library', 'honeill-media-duplicate-manager') . '</span>';
             }
             echo '</th>';

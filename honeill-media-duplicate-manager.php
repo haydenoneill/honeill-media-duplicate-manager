@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Honeill Media Duplicate Manager
- * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before deleting the rest.
- * Version: 0.15.0
+ * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before moving the rest to a quarantine you can undo from.
+ * Version: 0.16.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -23,7 +23,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-const HONEILL_MDM_VERSION = '0.15.0';
+const HONEILL_MDM_VERSION = '0.16.0';
 const HONEILL_MDM_FILE = __FILE__;
 
 require_once __DIR__ . '/includes/upgrade.php';
@@ -47,6 +47,11 @@ require_once __DIR__ . '/includes/health.php';
 require_once __DIR__ . '/includes/unused.php';
 require_once __DIR__ . '/includes/disk.php';
 require_once __DIR__ . '/includes/disk-screen.php';
+require_once __DIR__ . '/includes/disk-clean.php';
+require_once __DIR__ . '/includes/quarantine.php';
+require_once __DIR__ . '/includes/log.php';
+require_once __DIR__ . '/includes/log-screen.php';
+require_once __DIR__ . '/includes/preview.php';
 require_once __DIR__ . '/includes/visual.php';
 require_once __DIR__ . '/includes/library.php';
 require_once __DIR__ . '/includes/helpers.php';

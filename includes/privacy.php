@@ -1,8 +1,8 @@
 <?php
 /**
  * WordPress's privacy tools. The only personal data the plugin keeps is the user ID of the administrator
- * who ran each clean-up, so Export Personal Data lists those clean-ups and Erase Personal Data takes the
- * ID off them; the record of what was cleaned up is kept.
+ * who ran each clean-up, in the clean-up history and the clean-up log. Export Personal Data lists those
+ * clean-ups and Erase Personal Data takes the ID off them; the record of what was cleaned up is kept.
  */
 
 if (!defined('ABSPATH')) {
@@ -57,10 +57,28 @@ trait Honeill_MDM_Privacy
                 ),
             );
         }
+        if ($user && self::log_ready()) {
+            global $wpdb;
+            $table = self::log_table();
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
+            $entries = (array) $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE user_id = %d ORDER BY id ASC LIMIT 500 OFFSET %d", (int) $user->ID, ($page - 1) * 500));
+            foreach ($entries as $entry) {
+                $items[] = array(
+                    'group_id' => 'honeill-mdm-cleanup-log',
+                    'group_label' => __('Media clean-up log', 'honeill-media-duplicate-manager'),
+                    'item_id' => 'honeill-mdm-log-' . (int) $entry->id,
+                    'data' => array(
+                        array('name' => __('When', 'honeill-media-duplicate-manager'), 'value' => self::log_date((string) $entry->created)),
+                        array('name' => __('What', 'honeill-media-duplicate-manager'), 'value' => self::log_entry_text($entry)),
+                    ),
+                );
+            }
+            return array('data' => $page > 1 ? array_slice($items, count($items) - count($entries)) : $items, 'done' => count($entries) < 500);
+        }
         return array('data' => $items, 'done' => true);
     }
 
-    /** Takes the person's user ID off the clean-ups they ran and the merges that can still be undone. */
+    /** Takes the person's user ID off the clean-ups they ran, in the history and in the log. */
     public static function erase_personal_data(string $email, int $page = 1): array
     {
         $user = get_user_by('email', $email);
@@ -78,6 +96,11 @@ trait Honeill_MDM_Privacy
             if ($changed) {
                 update_option($option, $rows, false);
             }
+        }
+        if ($user && self::log_ready()) {
+            global $wpdb;
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own table.
+            $removed += (int) $wpdb->update(self::log_table(), array('user_id' => 0), array('user_id' => (int) $user->ID));
         }
         return array('items_removed' => $removed, 'items_retained' => false, 'messages' => array(), 'done' => true);
     }
