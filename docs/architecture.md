@@ -1,6 +1,6 @@
 # Honeill Media Duplicate Manager: architecture
 
-- **Last updated:** 2026-12-14 (version 0.14.0)
+- **Last updated:** 2026-12-15 (version 0.14.1)
 - **Standard:** workspace `docs/wordpress-plugin-standard.md` (naming, layout and help: §8 and workspace ADR 0013)
 - **Public API and the list of everything a merge repoints:** [`README.md`](../README.md)
 
@@ -21,6 +21,8 @@
            blocks, ACF, Elementor, widgets ── check again that nothing still shows the copy ──
            Safe mode: keep the files   |   delete (or bin) the copies ── record history and undo journal
 ```
+
+Every scan keeps what it found in post meta until it is started again. "Start again" under each scan is one handler, `Honeill_MDM::rescan()` (`includes/scan.php`), driven by the `RESCANS` map in `includes/core.php` (scan → its tab and its meta keys): it clears that scan's meta and lands back on the tab with the background scan already running. Scan results travel with the database, so a site copied from another one starts with the other site's results; that is what the button is for.
 
 ## Files
 

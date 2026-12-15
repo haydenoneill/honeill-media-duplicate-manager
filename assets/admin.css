@@ -25,6 +25,18 @@
     color: #646970;
 }
 
+/* "Start again" under a scan */
+.honeill-mdm-reset-form {
+    border-top: 1px solid #f0f0f1;
+    margin-top: 16px;
+    padding-top: 12px;
+}
+
+.honeill-mdm-reset-form p {
+    margin: 0 0 10px;
+    max-width: 70em;
+}
+
 /* Scan form + progress */
 .honeill-mdm-scan-form {
     align-items: center;

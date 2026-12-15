@@ -119,6 +119,14 @@ final class Honeill_MDM
     private const STEP_TIME_BUDGET = 5;
     /** Scans the background loop can drive, by their form action. */
     private const STEP_SCANS = array('honeill_mdm_scan_exact', 'honeill_mdm_scan_visual', 'honeill_mdm_scan_thumbnails', 'honeill_mdm_scan_bytes', 'honeill_mdm_scan_usage');
+    /** "Start again" for each of those scans: the tab it is on, and the post meta that holds what it stored. */
+    private const RESCANS = array(
+        'honeill_mdm_scan_exact' => array('exact', array(self::SHA_META, self::FSIZE_META)),
+        'honeill_mdm_scan_visual' => array('similar', array(self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META)),
+        'honeill_mdm_scan_thumbnails' => array('thumbnails', array(self::VARIANT_META)),
+        'honeill_mdm_scan_bytes' => array('overview', array(self::BYTES_META)),
+        'honeill_mdm_scan_usage' => array('unused', array(self::USAGE_META)),
+    );
 
     /** @var array<int,int> Per-request usage memo. */
     private static $usage_memo = array();
@@ -168,14 +176,13 @@ final class Honeill_MDM
         add_action('wp_ajax_honeill_mdm_merge', array(__CLASS__, 'ajax_merge'));
         add_action('wp_ajax_honeill_mdm_dismiss', array(__CLASS__, 'ajax_dismiss'));
         add_action('wp_ajax_honeill_mdm_merge_all', array(__CLASS__, 'ajax_merge_all'));
-        add_action('admin_post_honeill_mdm_reset_visual', array(__CLASS__, 'reset_visual'));
+        add_action('admin_post_honeill_mdm_rescan', array(__CLASS__, 'rescan'));
         add_action('admin_post_honeill_mdm_scan_thumbnails', array(__CLASS__, 'scan_thumbnails'));
         add_action('admin_post_honeill_mdm_thumbnails', array(__CLASS__, 'thumbnails_action'));
         add_action('wp_ajax_honeill_mdm_thumbnails', array(__CLASS__, 'ajax_thumbnails'));
         add_action('wp_ajax_honeill_mdm_thumbnails_next', array(__CLASS__, 'ajax_thumbnails_next'));
         add_action('admin_post_honeill_mdm_scan_bytes', array(__CLASS__, 'scan_bytes'));
         add_action('admin_post_honeill_mdm_scan_usage', array(__CLASS__, 'scan_usage'));
-        add_action('admin_post_honeill_mdm_reset_usage', array(__CLASS__, 'reset_usage'));
         add_action('admin_post_honeill_mdm_delete_unused', array(__CLASS__, 'delete_unused_action'));
         add_action('wp_ajax_honeill_mdm_delete_unused', array(__CLASS__, 'ajax_delete_unused'));
         add_action('admin_post_honeill_mdm_diagnostics', array(__CLASS__, 'save_diagnostics'));

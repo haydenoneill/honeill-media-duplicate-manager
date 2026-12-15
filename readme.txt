@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.14.0
+Stable tag: 0.14.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -134,6 +134,12 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.14.1 =
+* New: every scan can be started again. A "start again" button under the exact scan, the similar scan, the imported thumbnails check, the usage check and the Overview's disk usage measurement clears what was stored and scans everything afresh. Use it after restoring a backup or copying a site, when the stored results describe files that have since changed.
+* Fixed: "Start the similar scan again" and "Check usage again from the start" cleared the earlier results but left you to start the scan yourself. They now start it.
+* The Overview says what its disk usage figure counts, and why your host's figure for the uploads folder can be higher.
+* The "start again" buttons have room around them instead of sitting against the text above.
 
 = 0.14.0 =
 * New: a Help tab with getting started, every setting and term explained, troubleshooting, privacy and everything for developers in one place.
@@ -291,6 +297,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.14.1 =
+Every scan, and the Overview's disk usage measurement, can now be started again from the beginning. Nothing needs doing.
 
 = 0.14.0 =
 Adds a Help tab. For developers, the remaining long names now start honeill_mdm_; the old names keep working, and nothing needs doing.

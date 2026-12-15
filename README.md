@@ -24,7 +24,7 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 - **Unused media** are found with the same checks a merge uses, listed largest first, and checked again just before deletion.
 - **The Overview** shows disk usage, a running total of space freed, and what each category could free.
 - **Low-detail images** (logos, icons, flat illustrations) must match in colour as well as shape, and every skipped image is listed with the reason.
-- Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls.
+- Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls. Every scan, and the Overview's disk usage measurement, has a **start again** button for when its stored results are out of date (a restored backup, or a site copied from another one).
 - **Built for big libraries.** The usage check reads every table once per 1,000 attachments and checks only the rows that mention one of them, instead of searching the site once per image. On a test library of 10,000 images and 5,000 posts it takes about 8 seconds (about two hours before 0.13), and the duplicate groups page opens in under a second (55 seconds before). Merges and thumbnail clean-ups run in 10-second steps that resume themselves.
 
 ## Using it
