@@ -23,6 +23,7 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 - **Imported thumbnails** (resized copies that an import registered as attachments of their own, such as `photo-300x200.jpg` with no metadata next to `photo.jpg`) are grouped under the original. Their records can be removed, keeping the files or deleting the ones nothing needs, and originals without metadata can have it regenerated.
 - **Unused media** are found with the same checks a merge uses, listed largest first, and checked again just before deletion.
 - **The Overview** shows disk usage, a running total of space freed, and what each category could free.
+- **Disk Usage** walks the whole uploads folder and counts every file once: a total to check against the host's figure, a breakdown by folder, and the files the media library has no record of (resized copies an image's details don't list, WebP and AVIF copies made by other plugins, media with no attachment). It also lists the largest files, the sizes the site no longer registers and the originals kept beside scaled copies. It is read-only.
 - **Low-detail images** (logos, icons, flat illustrations) must match in colour as well as shape, and every skipped image is listed with the reason.
 - Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls. Every scan, and the Overview's disk usage measurement, has a **start again** button for when its stored results are out of date (a restored backup, or a site copied from another one).
 - **Built for big libraries.** The usage check reads every table once per 1,000 attachments and checks only the rows that mention one of them, instead of searching the site once per image. On a test library of 10,000 images and 5,000 posts it takes about 8 seconds (about two hours before 0.13), and the duplicate groups page opens in under a second (55 seconds before). Merges and thumbnail clean-ups run in 10-second steps that resume themselves.
@@ -33,6 +34,7 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 2. Run the Exact Duplicate scan to completion, then merge groups one at a time or in bulk.
 3. Run the Similar Image scan and review matches manually.
 4. Check Imported Thumbnails and Unused Media.
+5. Check the whole uploads folder on Disk Usage.
 
 From code, listen for a finished merge or read the figures (the full list is under Public API):
 

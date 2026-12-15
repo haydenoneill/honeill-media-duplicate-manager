@@ -26,6 +26,8 @@ final class Honeill_MDM
     use Honeill_MDM_Diagnostics;
     use Honeill_MDM_Health;
     use Honeill_MDM_Unused;
+    use Honeill_MDM_Disk;
+    use Honeill_MDM_Disk_Screen;
     use Honeill_MDM_Visual;
     use Honeill_MDM_Library;
     use Honeill_MDM_Helpers;
@@ -95,13 +97,25 @@ final class Honeill_MDM
         '_honeill_usage' => self::USAGE_META,
     );
 
+    /** The walk through the uploads folder: where it has got to, and what it has counted (the Disk Usage tab). */
+    private const OPT_FOLDERS = 'honeill_mdm_folders';
+    /** What the disk measurement notes besides sizes: files in sizes no longer registered, and originals beside a scaled copy. */
+    private const OPT_DISK_EXTRA = 'honeill_mdm_disk_extra';
+    /** Videos larger than this many megabytes are pointed out in the largest files list. */
+    private const OPT_LARGE_VIDEO = 'honeill_mdm_large_video';
+    private const DEFAULT_LARGE_VIDEO = 50;
+    /** Most names one folder can hold and still be checked file by file (they are sorted in memory). */
+    private const FOLDER_MAX_FILES = 400000;
+    /** Rows in each of the Disk Usage tab's lists. */
+    private const DISK_ROWS = 50;
+
     private const DEFAULT_BATCH_SIZE = 75;
     private const DEFAULT_VISUAL_DISTANCE = 6;
 
     /** Hard cap on distinct visual hashes compared per render (keeps the O(n^2) pass bounded). */
     /** Safety limit on distinct fingerprints grouped in one pass (bucketing keeps this fast well beyond it). */
     private const MAX_DISTINCT_HASHES = 100000;
-    private const TABS = array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'settings', 'diagnostics', 'help');
+    private const TABS = array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'disk', 'settings', 'diagnostics', 'help');
 
     /** Groups shown per page. */
     private const GROUPS_PER_PAGE = 20;
@@ -118,15 +132,19 @@ final class Honeill_MDM
     /** Seconds per background scan request: short enough for any host's timeout and a lively progress bar. */
     private const STEP_TIME_BUDGET = 5;
     /** Scans the background loop can drive, by their form action. */
-    private const STEP_SCANS = array('honeill_mdm_scan_exact', 'honeill_mdm_scan_visual', 'honeill_mdm_scan_thumbnails', 'honeill_mdm_scan_bytes', 'honeill_mdm_scan_usage');
-    /** "Start again" for each of those scans: the tab it is on, and the post meta that holds what it stored. */
+    private const STEP_SCANS = array('honeill_mdm_scan_exact', 'honeill_mdm_scan_visual', 'honeill_mdm_scan_thumbnails', 'honeill_mdm_scan_bytes', 'honeill_mdm_scan_usage', 'honeill_mdm_scan_folders');
+    /** "Start again" for each of those scans: the tab it is on, and the post meta and options that hold what it stored. */
     private const RESCANS = array(
-        'honeill_mdm_scan_exact' => array('exact', array(self::SHA_META, self::FSIZE_META)),
-        'honeill_mdm_scan_visual' => array('similar', array(self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META)),
-        'honeill_mdm_scan_thumbnails' => array('thumbnails', array(self::VARIANT_META)),
-        'honeill_mdm_scan_bytes' => array('overview', array(self::BYTES_META)),
-        'honeill_mdm_scan_usage' => array('unused', array(self::USAGE_META)),
+        'honeill_mdm_scan_exact' => array('exact', array(self::SHA_META, self::FSIZE_META), array()),
+        'honeill_mdm_scan_visual' => array('similar', array(self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META), array()),
+        'honeill_mdm_scan_thumbnails' => array('thumbnails', array(self::VARIANT_META), array()),
+        'honeill_mdm_scan_bytes' => array('overview', array(self::BYTES_META), array(self::OPT_DISK_EXTRA)),
+        'honeill_mdm_scan_usage' => array('unused', array(self::USAGE_META), array(self::OPT_USAGE_PASS)),
+        'honeill_mdm_scan_folders' => array('disk', array(), array(self::OPT_FOLDERS)),
     );
+
+    /** How many names the folder walk deals with between looks at the clock. */
+    private static $folder_slice = 200;
 
     /** @var array<int,int> Per-request usage memo. */
     private static $usage_memo = array();
@@ -183,6 +201,7 @@ final class Honeill_MDM
         add_action('wp_ajax_honeill_mdm_thumbnails_next', array(__CLASS__, 'ajax_thumbnails_next'));
         add_action('admin_post_honeill_mdm_scan_bytes', array(__CLASS__, 'scan_bytes'));
         add_action('admin_post_honeill_mdm_scan_usage', array(__CLASS__, 'scan_usage'));
+        add_action('admin_post_honeill_mdm_scan_folders', array(__CLASS__, 'scan_folders'));
         add_action('admin_post_honeill_mdm_delete_unused', array(__CLASS__, 'delete_unused_action'));
         add_action('wp_ajax_honeill_mdm_delete_unused', array(__CLASS__, 'ajax_delete_unused'));
         add_action('admin_post_honeill_mdm_diagnostics', array(__CLASS__, 'save_diagnostics'));

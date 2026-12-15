@@ -20,7 +20,12 @@ function wp_parse_url($u, $c = -1) { return parse_url($u, $c); }
 function set_url_scheme($u, $s) { return preg_replace('#^\w+://#', $s . '://', $u); }
 function wp_make_link_relative($u) { return preg_replace('#^(https?:)?//[^/]+#', '', $u); }
 function esc_url_raw($u) { return $u; }
-function wp_get_upload_dir() { return array('baseurl' => 'https://example.test/wp-content/uploads'); }
+function wp_get_upload_dir() { return array('baseurl' => 'https://example.test/wp-content/uploads', 'basedir' => $GLOBALS['stub']['basedir'] ?? '/nowhere'); }
+function untrailingslashit($s) { return rtrim((string) $s, '/'); }
+function absint($n) { return abs((int) $n); }
+function update_meta_cache(...$a) { return true; }
+function wp_cache_delete(...$a) { return true; }
+function wp_get_registered_image_subsizes() { return array('thumbnail' => array(), 'medium' => array(), 'large' => array()); }
 function wp_get_attachment_url($id) { return $GLOBALS['stub']['urls'][$id] ?? false; }
 function wp_get_attachment_metadata($id) { return $GLOBALS['stub']['metadata'][$id] ?? array(); }
 function get_attached_file($id) { return $GLOBALS['stub']['files'][$id] ?? false; }
@@ -39,7 +44,7 @@ function wp_json_encode($data, $options = 0, $depth = 512) { return json_encode(
 function wp_normalize_path($p) { return str_replace('\\', '/', (string) $p); }
 function wp_check_filetype($file)
 {
-    $types = array('jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'gif' => 'image/gif', 'svg' => 'image/svg+xml');
+    $types = array('jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'gif' => 'image/gif', 'svg' => 'image/svg+xml', 'avif' => 'image/avif', 'mp4' => 'video/mp4', 'pdf' => 'application/pdf');
     $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
     return array('ext' => $ext, 'type' => $types[$ext] ?? false);
 }
@@ -59,6 +64,24 @@ final class Stub_WPDB
     {
         $relative = $query[1][0];
         return in_array($relative, $GLOBALS['stub']['attached_files'], true) ? 1 : null;
+    }
+    public function esc_like($text) { return addcslashes($text, '_%\\'); }
+    /** The library as the disk report reads it: $GLOBALS['stub']['library'] is attachment ID => its file, relative to uploads. */
+    public function get_col($query)
+    {
+        $library = $GLOBALS['stub']['library'] ?? array();
+        if (is_string($query)) { // the folders attachments are in
+            return array_values(array_unique(array_map('dirname', array_filter($library, function ($relative) { return strpos($relative, '/') !== false; }))));
+        }
+        $prefix = stripslashes(substr($query[1][0], 0, -1)); // the folder and a slash, or nothing for the uploads folder itself
+        $ids = array();
+        foreach ($library as $id => $relative) {
+            if (strpos($relative, $prefix) === 0 && strpos(substr($relative, strlen($prefix)), '/') === false) {
+                $ids[] = $id;
+            }
+        }
+        sort($ids);
+        return $ids;
     }
 }
 $GLOBALS['wpdb'] = new Stub_WPDB();
@@ -414,6 +437,123 @@ check('an attachment\'s bytes include its sizes and original (missing files coun
 $GLOBALS['stub']['files'][31] = $dir . '/big-300x200.jpg';
 check('savings keep the largest image of each group', call('potential_savings', array('g' => array(30, 31))), array('count' => 1, 'bytes' => 100));
 
+// --- Disk Usage: what each file in a media folder is. ------------------------------------------------
+$owned = array('photo.jpg' => 60, 'photo-300x200.jpg' => 60, 'big-scaled.jpg' => 61, 'big.jpg' => 61, 'banner.webp' => 62, 'logo.png' => 63, 'edit-e1612345678901.jpg' => 64);
+$kinds = array();
+foreach (array(
+    'photo.jpg', 'photo-300x200.jpg', 'banner.webp',                           // on record
+    'photo-1024x683.jpg', 'photo-300x200@2x.jpg', 'big-768x512.jpg', 'logo-scaled.png', 'photo-rotated.jpg', 'edit-e1612345678901-150x150.jpg', // copies of images on record
+    'photo.jpg.webp', 'photo-300x200.jpg.webp', 'photo-1024x683.jpg.avif', 'logo.webp', 'big-768x512.webp', // another plugin's copies
+    'gone.jpg', 'gone-300x200.jpg', 'clip.mp4', 'gone.jpg.webp', 'brochure.pdf',  // media nothing has on record
+    'index.php', 'error_log', '.htaccess',                                      // not media
+) as $name) {
+    $kinds[call('file_kind', $name, $owned)[0]][] = $name;
+}
+check('a file an attachment has on record is "owned"', $kinds['owned'], array('photo.jpg', 'photo-300x200.jpg', 'banner.webp'));
+check('resized, retina, scaled and rotated copies the details don\'t list are "copy"', $kinds['copy'], array('photo-1024x683.jpg', 'photo-300x200@2x.jpg', 'big-768x512.jpg', 'logo-scaled.png', 'photo-rotated.jpg', 'edit-e1612345678901-150x150.jpg'));
+check('WebP and AVIF copies of either are "sidecar", whichever way they are named', $kinds['sidecar'], array('photo.jpg.webp', 'photo-300x200.jpg.webp', 'photo-1024x683.jpg.avif', 'logo.webp', 'big-768x512.webp'));
+check('media with nothing on record is "orphan", even when named like a copy', $kinds['orphan'], array('gone.jpg', 'gone-300x200.jpg', 'clip.mp4', 'gone.jpg.webp', 'brochure.pdf'));
+check('anything that isn\'t media is "other"', $kinds['other'], array('index.php', 'error_log', '.htaccess'));
+check('a copy knows the attachment it was made from', array(call('file_kind', 'big-768x512.jpg', $owned)[1], call('file_kind', 'logo.webp', $owned)[1], call('file_kind', 'gone.jpg', $owned)[1]), array(61, 63, 0));
+$sorted = array('a', 'b', 'd', 'e');
+check('the walk carries on after the last name it dealt with', array_map(function ($after) use ($sorted) { return call('position_after', $sorted, $after); }, array('', 'a', 'c', 'e', 'z')), array(0, 1, 2, 4, 4));
+
+// --- Disk Usage: the walk through the uploads folder, on real files. ---------------------------------
+$up = sys_get_temp_dir() . '/honeill-mdm-uploads-' . getmypid();
+$tree = array(
+    'index.php' => 20, 'stray.jpg' => 300,
+    '2024/03/photo.jpg' => 1000, '2024/03/photo-300x200.jpg' => 100, '2024/03/photo-1024x683.jpg' => 400, '2024/03/photo.jpg.webp' => 50, '2024/03/photo-300x200.jpg.webp' => 10, '2024/03/photo-1024x683.jpg.webp' => 40,
+    '2024/03/big-scaled.jpg' => 2000, '2024/03/big.jpg' => 9000, '2024/03/big-150x150.jpg' => 30, '2024/03/big-768x512.jpg' => 600,
+    '2024/03/banner.webp' => 700, '2024/03/logo.png' => 80, '2024/03/logo.webp' => 8, '2024/03/gone.jpg' => 500, '2024/03/gone-300x200.jpg' => 60, '2024/03/error_log' => 5,
+    '2023/11/old.jpg' => 250, 'elementor/css/post-1.css' => 15, 'elementor/thumbs/a.jpg' => 25, 'products/item.jpg' => 800, 'products/item-leftover.jpg' => 90,
+);
+foreach ($tree as $relative => $bytes) {
+    @mkdir(dirname($up . '/' . $relative), 0777, true);
+    file_put_contents($up . '/' . $relative, str_repeat('x', $bytes));
+}
+mkdir($up . '/2024/04');
+symlink(sys_get_temp_dir(), $up . '/a-link');
+$GLOBALS['stub']['basedir'] = $up;
+$GLOBALS['stub']['library'] = array(60 => '2024/03/photo.jpg', 61 => '2024/03/big-scaled.jpg', 62 => '2024/03/banner.webp', 63 => '2024/03/logo.png', 64 => 'products/item.jpg');
+foreach ($GLOBALS['stub']['library'] as $id => $relative) {
+    $GLOBALS['stub']['files'][$id] = $up . '/' . $relative;
+}
+$GLOBALS['stub']['metadata'][60] = array('width' => 1200, 'height' => 800, 'sizes' => array('medium' => array('file' => 'photo-300x200.jpg')));
+$GLOBALS['stub']['metadata'][61] = array('width' => 2560, 'height' => 1707, 'original_image' => 'big.jpg', 'sizes' => array('thumbnail' => array('file' => 'big-150x150.jpg')));
+unset($GLOBALS['stub']['options']['honeill_mdm_folders']);
+call('folders_step', 30.0);
+$walk = get_option('honeill_mdm_folders');
+check('the walk finishes, and counts the top-level folders without following a link', array($walk['finished'] > 0, $walk['stack'], $walk['folders'], $walk['done'], $walk['skipped']), array(true, array(), 4, 4, array()));
+check('every file is counted once, and the total is the folder\'s real size', array_sum(array_map(function ($tally) { return array_sum(array_column($tally, 1)); }, $walk['top'])), array_sum($tree));
+check('a month folder: on record, copies, another plugin\'s copies, orphans and the rest', $walk['top']['2024'], array('owned' => array(7, 12910), 'copy' => array(2, 1000), 'sidecar' => array(4, 108), 'orphan' => array(2, 560), 'other' => array(1, 5)));
+check('files directly in uploads', $walk['top'][''], array('owned' => array(0, 0), 'copy' => array(0, 0), 'sidecar' => array(0, 0), 'orphan' => array(1, 300), 'other' => array(1, 20)));
+check('a month folder no attachment is in is still a media folder', $walk['top']['2023']['orphan'], array(1, 250));
+check('another plugin\'s folder is totalled, never judged file by file', $walk['top']['elementor'], array('owned' => array(0, 0), 'copy' => array(0, 0), 'sidecar' => array(0, 0), 'orphan' => array(0, 0), 'other' => array(2, 40)));
+check('a folder outside year/month that holds an attachment is a media folder', array($walk['top']['products']['owned'], $walk['top']['products']['orphan']), array(array(1, 800), array(1, 90)));
+ksort($walk['dirs']);
+check('folders with files not on record are remembered, for the lists', $walk['dirs'], array(
+    '' => array('copy' => array(0, 0), 'sidecar' => array(0, 0), 'orphan' => array(1, 300)),
+    '2023/11' => array('copy' => array(0, 0), 'sidecar' => array(0, 0), 'orphan' => array(1, 250)),
+    '2024/03' => array('copy' => array(2, 1000), 'sidecar' => array(4, 108), 'orphan' => array(2, 560)),
+    'products' => array('copy' => array(0, 0), 'sidecar' => array(0, 0), 'orphan' => array(1, 90)),
+));
+check('progress is in top-level folders, and is complete at the end', call('folder_progress', $walk), array('done' => 4, 'total' => 4, 'remaining' => 0));
+call('folders_step', 30.0);
+check('a finished walk is left alone until it is started again', get_option('honeill_mdm_folders')['finished'], $walk['finished']);
+
+// Stopped after every single name and carried on: the same answer, however many slices it takes.
+$slice = new ReflectionProperty('Honeill_MDM', 'folder_slice');
+$slice->setAccessible(true);
+$slice->setValue(null, 1);
+unset($GLOBALS['stub']['options']['honeill_mdm_folders']);
+check('before the first slice, progress is nought of the top-level folders', call('folder_progress', null), array('done' => 0, 'total' => 4, 'remaining' => 4));
+$slices = 0;
+$midway = array();
+do {
+    call('folders_step', 0.0);
+    $resumed = get_option('honeill_mdm_folders');
+    $midway[] = call('folder_progress', $resumed)['remaining'];
+} while (!$resumed['finished'] && ++$slices < 500);
+$slice->setValue(null, 200);
+ksort($resumed['dirs']);
+check('a walk stopped after every name gives the same figures', array($resumed['top'], $resumed['dirs'], $resumed['folders'], $resumed['done']), array($walk['top'], $walk['dirs'], 4, 4));
+check('and it took many slices, never claiming to be finished early', array($slices > 30, min(array_slice($midway, 0, -1)) >= 1, end($midway)), array(true, true, 0));
+
+// Sizes the site no longer registers, and originals beside a scaled copy (noted while disk usage is measured).
+file_put_contents($up . '/2024/03/photo-640x480.jpg', str_repeat('x', 222));
+$GLOBALS['stub']['metadata'][60]['sizes'] += array('old-hero' => array('file' => 'photo-640x480.jpg'), 'old-card' => array('file' => 'photo-640x480.jpg'), 'old-same-as-medium' => array('file' => 'photo-300x200.jpg'), 'old-missing' => array('file' => 'photo-9x9.jpg'));
+$extra = array('originals' => array(0, 0), 'sizes' => array());
+$measure = new ReflectionMethod('Honeill_MDM', 'measure_extras');
+$measure->setAccessible(true);
+foreach (array(60, 61, 62) as $id) {
+    $measure->invokeArgs(null, array($id, &$extra));
+}
+check('a size no longer registered is counted once per file, never when a registered size shares the file or the file is missing', $extra['sizes'], array('old-hero' => array(1, 222)));
+check('the original kept beside a scaled copy is noted', $extra['originals'], array(1, 9000));
+
+// ponytail: 20,000 files and 2,000 attachments in one folder here; a 100,000-file folder was timed by hand for 0.15.0 (see docs/architecture.md).
+$bulk = $up . '/2022/06';
+mkdir($bulk, 0777, true);
+for ($i = 0; $i < 2000; $i++) {
+    $GLOBALS['stub']['library'][1000 + $i] = "2022/06/img-{$i}.jpg";
+    $GLOBALS['stub']['files'][1000 + $i] = "{$bulk}/img-{$i}.jpg";
+    $GLOBALS['stub']['metadata'][1000 + $i] = array('width' => 10, 'height' => 10, 'sizes' => array('medium' => array('file' => "img-{$i}-300x200.jpg"), 'large' => array('file' => "img-{$i}-1024x683.jpg")));
+    foreach (array('', '-300x200', '-1024x683', '-150x150', '-768x512', '-1536x1024', '-2048x1365', '-600x400', '-900x600') as $suffix) {
+        touch("{$bulk}/img-{$i}{$suffix}.jpg");
+    }
+    touch("{$bulk}/img-{$i}.jpg.webp");
+}
+unset($GLOBALS['stub']['options']['honeill_mdm_folders']);
+$started = microtime(true);
+call('folders_step', 60.0);
+$took = microtime(true) - $started;
+$big = get_option('honeill_mdm_folders');
+check('20,000 files in one folder are sorted into kinds in one go', array($big['finished'] > 0, $big['top']['2022']['owned'][0], $big['top']['2022']['copy'][0], $big['top']['2022']['sidecar'][0]), array(true, 6000, 12000, 2000));
+echo '     (20,000 files in one folder walked in ' . round($took, 2) . 's, peak memory ' . round(memory_get_peak_usage(true) / 1048576) . " MB)\n";
+check('and quickly enough to stay inside a request', $took < 20, true);
+exec('rm -rf ' . escapeshellarg($up));
+$GLOBALS['stub']['logged'] = array();
+
 // --- Clean-up history (Public API: honeill_mdm_cleaned). ----------------------
 call('add_space_freed', 500);
 check('a bare byte count only adds to the total', array((int) get_option('honeill_mdm_space_freed'), Honeill_MDM::cleanup_history(), $GLOBALS['stub']['actions']), array(500, array(), array()));
@@ -587,7 +727,7 @@ preg_match_all("/add_action\('wp_ajax_([a-z0-9_]+)'/", $php, $m);
 $ajax = $m[1];
 preg_match_all('/name="action" value="(honeill_[a-z0-9_]+)"/', $php, $m);
 $forms = array_unique($m[1]);
-preg_match_all("/(?:render_scan_form|render_survey_form|data-ajax-action=\"|post\()\(?'?\"?(honeill_[a-z0-9_]+)/", $php . $js, $m);
+preg_match_all("/(?:render_scan_form|render_survey_form|render_progress_form|data-ajax-action=\"|post\()\(?\s*'?\"?(honeill_[a-z0-9_]+)/", $php . $js, $m);
 $sent = array_unique($m[1]);
 check('every form action has an admin-post handler', array_values(array_diff($forms, $posted)), array());
 check('every background request has an AJAX handler', array_values(array_diff($sent, $ajax, $posted)), array());
@@ -596,7 +736,9 @@ $class = new ReflectionClass('Honeill_MDM');
 $rescans = $class->getConstant('RESCANS');
 check('every scan can be started again', array_keys($rescans), $class->getConstant('STEP_SCANS'));
 check('each one lands on a real tab and clears only the plugin\'s own scan results', array_values(array_filter($rescans, function ($r) use ($class) {
-    return !in_array($r[0], $class->getConstant('TABS'), true) || !$r[1] || array_filter($r[1], function ($key) { return strpos($key, '_honeill_mdm_') !== 0; });
+    return !in_array($r[0], $class->getConstant('TABS'), true) || !array_merge($r[1], $r[2])
+        || array_filter($r[1], function ($key) { return strpos($key, '_honeill_mdm_') !== 0; })
+        || array_filter($r[2], function ($option) { return strpos($option, 'honeill_mdm_') !== 0; });
 })), array());
 check('the two earlier "clear only" handlers are gone from the forms and the hooks', preg_match('/honeill_mdm_reset_(visual|usage)/', $php), 0);
 check('"start again" lands with the scan already running', (bool) preg_match("/'honeill_mdm_notice' => 'rescan', 'honeill_mdm_auto' => 1/", $php) && strpos($js, 'runBackgroundScan(form, all);') !== false, true);

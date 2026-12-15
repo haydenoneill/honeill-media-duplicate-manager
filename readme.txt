@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.14.1
+Stable tag: 0.15.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -22,6 +22,8 @@ It works in four ways:
 * **Unused media** lists attachments with no references found, so you can review them before deleting.
 
 An **Overview** page shows the library's disk usage and how much each of these could free.
+
+A **Disk Usage** page goes through the whole uploads folder and counts every file once. It gives a total you can check against your host's figure, a breakdown by folder, and the files the media library has no record of: leftover resized copies, WebP and AVIF copies made by optimisation plugins, and media with no attachment. It also lists your largest files and the image sizes your site no longer uses. It only reports: it changes and deletes nothing.
 
 You stay in control of every deletion:
 
@@ -50,10 +52,11 @@ A photographer's site has 9,000 images after three redesigns and two imports, an
 == How to use it ==
 
 1. Take a full backup of your database and uploads.
-2. Go to **Media → Honeill Media Duplicate Manager**. On the **Overview** tab, click **Check all remaining** to see how much space your images use and what could be freed.
+2. Go to **Media → Honeill Media Duplicate Manager**. On the **Overview** tab, click **Measure all** to see how much space your images use and what could be freed.
 3. On **Exact Duplicates**, click **Scan all remaining**. In each group, check the suggested master (the copy to keep), tick the copies to merge and click the button.
 4. New installs are in **Safe mode**: pages are moved to the master and no file is deleted, so **Undo the last merge** always works. When you're happy, choose deletion in **Settings** and merge again to free the space.
 5. Then try **Similar Images** (always check these by eye), **Imported Thumbnails** and **Unused Media**.
+6. On **Disk Usage**, click **Check the whole uploads folder** to see what is really in the folder, including files the media library doesn't know about.
 
 Every setting is explained on the plugin's **Help** tab, along with fixes for the common problems.
 
@@ -115,6 +118,14 @@ Yes. Images used in Elementor's image, gallery and background widgets are moved 
 
 Open the Settings tab and choose "Show dismissed groups again".
 
+= Why doesn't the plugin's disk figure match my host's? =
+
+The Overview adds up the files that belong to your attachments. Your host counts everything in the uploads folder, and usually the rest of the site and the database too. The Disk Usage tab counts every file in the uploads folder once, so compare that with your host's figure for the same folder. It also shows what the difference is made of: resized copies left behind by old image sizes, WebP and AVIF copies made by optimisation plugins, media with no attachment, and other plugins' folders.
+
+= Does the Disk Usage tab delete anything? =
+
+No. It only reads the folder and reports. A file listed as "not on record" can still be linked from a page, so check before removing anything yourself.
+
 = Can I see what's been cleaned up? =
 
 Yes. The Overview tab shows every clean-up: when it happened, who ran it, what was removed and how much space it freed.
@@ -134,6 +145,15 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 3. Settings: match strictness, batch size, delete behaviour, and deep usage scan.
 
 == Changelog ==
+
+= 0.15.0 =
+* New: a Disk Usage tab. It goes through the whole uploads folder and counts every file once, so the total can be checked against your host's figure, with a breakdown by folder.
+* New: it finds the files the media library has no record of, and says what each is: resized copies an image's details no longer list, WebP and AVIF copies made by optimisation plugins, and media with no attachment. Each folder's files can be listed.
+* New: the largest files in the library, with their type, dimensions and where they are used. Videos over a size you choose in Settings are pointed out.
+* New: image sizes your site no longer registers, with how many files each has and the space they take, and the originals WordPress keeps beside "scaled" copies.
+* The Disk Usage tab only reports: it changes and deletes nothing.
+* The Overview shows the uploads folder's real total beside "Disk used by attachments" once the folder has been checked.
+* Fixed: the getting-started steps named a button that is called "Measure all".
 
 = 0.14.1 =
 * New: every scan can be started again. A "start again" button under the exact scan, the similar scan, the imported thumbnails check, the usage check and the Overview's disk usage measurement clears what was stored and scans everything afresh. Use it after restoring a backup or copying a site, when the stored results describe files that have since changed.
@@ -297,6 +317,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 0.15.0 =
+Adds a Disk Usage tab: the uploads folder's real size, folder by folder, and the files the media library has no record of. It only reports; nothing is deleted.
 
 = 0.14.1 =
 Every scan, and the Overview's disk usage measurement, can now be started again from the beginning. Nothing needs doing.

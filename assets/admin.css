@@ -37,6 +37,18 @@
     max-width: 70em;
 }
 
+/* Disk Usage tab: what each kind of file not on record is */
+.honeill-mdm-file-kinds dt {
+    font-weight: 600;
+    margin-top: 12px;
+}
+
+.honeill-mdm-file-kinds dd {
+    color: #646970;
+    margin: 2px 0 0;
+    max-width: 70em;
+}
+
 /* Scan form + progress */
 .honeill-mdm-scan-form {
     align-items: center;
@@ -408,6 +420,11 @@
     display: grid;
     gap: 12px;
     grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    margin-top: 16px;
+}
+
+.honeill-mdm-stats + .honeill-mdm-scroll,
+.honeill-mdm-stats + .honeill-mdm-card__warning {
     margin-top: 16px;
 }
 

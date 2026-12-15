@@ -23,6 +23,7 @@ trait Honeill_MDM_Settings
         update_option(self::OPT_DELETE_MODE, $delete_mode);
 
         update_option(self::OPT_DEEP_USAGE, self::post_flag('deep_usage') ? 1 : 0);
+        update_option(self::OPT_LARGE_VIDEO, max(1, min(100000, self::post_int('large_video', self::DEFAULT_LARGE_VIDEO))), false);
 
         wp_safe_redirect(self::admin_url('settings', array('honeill_mdm_notice' => 'settings_saved')));
         exit;
