@@ -353,11 +353,12 @@ trait Honeill_MDM_Replace
                 continue;
             }
 
+            // Written to the clean-up log before it is changed; left alone if that can't be done.
+            if (!self::note_change('posts', (int) $row->ID, '', null, (string) $row->post_content, $content, $dry_run)) {
+                continue;
+            }
             $count++;
             if (!$dry_run) {
-                if (is_array(self::$journal)) {
-                    self::$journal[] = array('post', (int) $row->ID, (string) $row->post_content, md5($content));
-                }
                 $wpdb->update($wpdb->posts, array('post_content' => $content), array('ID' => (int) $row->ID));
                 clean_post_cache((int) $row->ID);
             }
@@ -417,11 +418,11 @@ trait Honeill_MDM_Replace
                 continue;
             }
 
+            if (!self::note_change(self::place_of_table($table), (int) $row->row_id, $key, $owner_id, $original, $stored, $dry_run)) {
+                continue;
+            }
             $count++;
             if (!$dry_run) {
-                if (is_array(self::$journal)) {
-                    self::$journal[] = array('meta', $table, $id_column, $value_column, (int) $row->row_id, $owner_id, $key, $original, md5($stored));
-                }
                 $wpdb->update($table, array($value_column => $stored), array($id_column => (int) $row->row_id));
                 self::invalidate_meta_cache($table, $owner_id, $key);
                 self::note_elementor_change($table, $key, $owner_id);
@@ -441,7 +442,7 @@ trait Honeill_MDM_Replace
         global $wpdb;
 
         // Transients are disposable caches — rewriting them is pointless. The plugin's own records
-        // (the undo journal holds old page content) are history, not uses of the image.
+        // are history, not uses of the image.
         if ($table === $wpdb->options && (strpos($key, '_transient_') === 0 || strpos($key, '_site_transient_') === 0 || in_array($key, array(self::OPT_UNDO, self::OPT_HISTORY, self::OPT_USAGE_PASS), true))) {
             return null;
         }

@@ -26,7 +26,8 @@ trait Honeill_MDM_Screen
         echo '<h1>' . esc_html__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
         echo '<p class="honeill-mdm-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. Use entirely at your own risk — no liability is accepted for any data loss.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_notices();
-        if (in_array($tab, array('overview', 'exact', 'similar'), true)) {
+        self::render_live_note($tab);
+        if (in_array($tab, array('overview', 'exact', 'similar', 'thumbnails', 'unused'), true)) {
             self::render_undo_panel();
         }
         self::render_tabs($tab);
@@ -41,6 +42,8 @@ trait Honeill_MDM_Screen
             self::render_thumbnails_tab();
         } elseif ($tab === 'disk') {
             self::render_disk_tab();
+        } elseif ($tab === 'log') {
+            self::render_log_tab();
         } elseif ($tab === 'settings') {
             self::render_settings_tab();
         } elseif ($tab === 'diagnostics') {
@@ -52,6 +55,33 @@ trait Honeill_MDM_Screen
         }
 
         echo '</div>';
+    }
+
+    /**
+     * On a live site, say so on the tabs where things can be removed, and suggest a staging copy. WordPress
+     * calls a site "production" unless it has been told otherwise, so this is a quiet note each person can hide.
+     */
+    private static function render_live_note(string $tab): void
+    {
+        if (!in_array($tab, array('exact', 'similar', 'thumbnails', 'unused'), true) || wp_get_environment_type() !== 'production' || get_user_meta(get_current_user_id(), self::LIVE_NOTE_META, true)) {
+            return;
+        }
+        echo '<div class="notice notice-warning inline honeill-mdm-live-note"><form method="post" action="' . esc_url(admin_url('admin-post.php')) . '"><p>';
+        self::nonce_field('honeill_mdm_hide_live_note');
+        echo '<input type="hidden" name="action" value="honeill_mdm_hide_live_note"><input type="hidden" name="tab" value="' . esc_attr($tab) . '">';
+        echo '<strong>' . esc_html__('This is a live site.', 'honeill-media-duplicate-manager') . '</strong> ';
+        echo esc_html__('If you have a staging copy, try a clean-up there first and look at the pages that matter.', 'honeill-media-duplicate-manager') . ' ';
+        echo esc_html(self::get_delete_mode() === 'delete' ? self::quarantine_note() : __('Safe mode is on, so nothing is removed here: only references are moved, and that can be undone from the Clean-up Log.', 'honeill-media-duplicate-manager')) . ' ';
+        echo '<button type="submit" class="button-link">' . esc_html__('Hide this note', 'honeill-media-duplicate-manager') . '</button>';
+        echo '</p></form></div>';
+    }
+
+    public static function hide_live_note(): void
+    {
+        self::verify_action('honeill_mdm_hide_live_note');
+        update_user_meta(get_current_user_id(), self::LIVE_NOTE_META, 1);
+        wp_safe_redirect(self::admin_url(self::post_key('tab', 'overview')));
+        exit;
     }
 
     private static function render_notices(): void
@@ -91,7 +121,7 @@ trait Honeill_MDM_Screen
             'survey_batch' => __('Batch complete.', 'honeill-media-duplicate-manager'),
             'scan_complete' => __('Finished. Everything has been checked.', 'honeill-media-duplicate-manager'),
             'settings_saved' => __('Settings saved.', 'honeill-media-duplicate-manager'),
-            'nothing_selected' => __('Nothing was selected to delete.', 'honeill-media-duplicate-manager'),
+            'nothing_selected' => __('Nothing was selected to remove.', 'honeill-media-duplicate-manager'),
             'group_dismissed' => __('Group marked as "not duplicates".', 'honeill-media-duplicate-manager'),
             'ignored_reset' => __('Dismissed groups have been cleared.', 'honeill-media-duplicate-manager'),
             'skips_cleared' => __('Skipped images will be tried again on the next scan.', 'honeill-media-duplicate-manager'),
@@ -117,24 +147,27 @@ trait Honeill_MDM_Screen
         $parts = array();
 
         if ($done > 0) {
-            if ($delete_mode === 'delete' && self::uses_trash()) {
-                /* translators: %d: number of duplicates merged and moved to the bin. */
-                $parts[] = sprintf(_n('%d duplicate was merged and moved to the bin.', '%d duplicates were merged and moved to the bin.', $done, 'honeill-media-duplicate-manager'), $done);
-            } elseif ($delete_mode === 'delete') {
-                /* translators: %d: number of duplicates merged and deleted. */
-                $parts[] = sprintf(_n('%d duplicate was merged and deleted.', '%d duplicates were merged and deleted.', $done, 'honeill-media-duplicate-manager'), $done);
+            if ($delete_mode === 'delete') {
+                /* translators: %d: number of duplicates merged and moved to quarantine. */
+                $parts[] = sprintf(_n('%d duplicate was merged and moved to quarantine.', '%d duplicates were merged and moved to quarantine.', $done, 'honeill-media-duplicate-manager'), $done);
             } else {
                 /* translators: %d: number of files whose references were repointed. */
                 $parts[] = sprintf(_n('References for %d file were repointed to the master. Files were kept.', 'References for %d files were repointed to the master. Files were kept.', $done, 'honeill-media-duplicate-manager'), $done);
             }
             /* translators: %d: number of places (posts, meta or options rows) that were updated. */
             $parts[] = sprintf(_n('%d reference was updated.', '%d references were updated.', $refs, 'honeill-media-duplicate-manager'), $refs);
-            if ($freed > 0) {
-                /* translators: 1: disk space freed by this merge, 2: total freed so far. */
-                $parts[] = sprintf(__('%1$s freed (%2$s in total).', 'honeill-media-duplicate-manager'), size_format($freed, 1), size_format((int) get_option(self::OPT_FREED, 0), 1));
+            if ($delete_mode === 'delete') {
+                if ($freed > 0) {
+                    /* translators: %s: disk space. */
+                    $parts[] = sprintf(__('Space this will free: %s.', 'honeill-media-duplicate-manager'), size_format($freed, 1));
+                }
+                $parts[] = self::quarantine_note();
+            } elseif ($refs > 0) {
+                /* translators: %d: number of days. */
+                $parts[] = sprintf(_n('This can be undone from the Clean-up Log for %d day.', 'This can be undone from the Clean-up Log for %d days.', self::get_quarantine_days(), 'honeill-media-duplicate-manager'), self::get_quarantine_days());
             }
         } elseif (!empty($skipped['stillused']) && $refs > 0) {
-            $parts[] = __('Nothing was deleted.', 'honeill-media-duplicate-manager');
+            $parts[] = __('Nothing was removed.', 'honeill-media-duplicate-manager');
         } else {
             $parts[] = __('Nothing was merged.', 'honeill-media-duplicate-manager');
         }
@@ -169,6 +202,12 @@ trait Honeill_MDM_Screen
             case 'later':
                 /* translators: %d: number of copies not merged yet. */
                 return sprintf(_n('%d copy wasn\'t reached before the server\'s time limit. Press the button again to carry on.', '%d copies weren\'t reached before the server\'s time limit. Press the button again to carry on.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'nolog':
+                /* translators: %d: number of copies left untouched. */
+                return sprintf(_n('%d copy was left untouched because the clean-up log couldn\'t be written, and nothing is changed that couldn\'t be undone. See the Diagnostics tab.', '%d copies were left untouched because the clean-up log couldn\'t be written, and nothing is changed that couldn\'t be undone. See the Diagnostics tab.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'noquarantine':
+                /* translators: %d: number of copies kept. */
+                return sprintf(_n('%d copy was kept because it couldn\'t be moved to quarantine (see the Diagnostics tab). Its references were moved.', '%d copies were kept because they couldn\'t be moved to quarantine (see the Diagnostics tab). Their references were moved.', $n, 'honeill-media-duplicate-manager'), $n);
             case 'stillused':
                 /* translators: %d: number of copies kept. */
                 return sprintf(_n('%d copy was kept because something may still show it that couldn\'t be moved to the master automatically (for example a custom field, or an ACF field while ACF is switched off). Its other references were moved.', '%d copies were kept because something may still show them that couldn\'t be moved to the master automatically (for example a custom field, or an ACF field while ACF is switched off). Their other references were moved.', $n, 'honeill-media-duplicate-manager'), $n);
@@ -185,6 +224,7 @@ trait Honeill_MDM_Screen
             'thumbnails' => __('Imported Thumbnails', 'honeill-media-duplicate-manager'),
             'unused' => __('Unused Media', 'honeill-media-duplicate-manager'),
             'disk' => __('Disk Usage', 'honeill-media-duplicate-manager'),
+            'log' => __('Clean-up Log', 'honeill-media-duplicate-manager'),
             'settings' => __('Settings', 'honeill-media-duplicate-manager'),
             'diagnostics' => __('Diagnostics', 'honeill-media-duplicate-manager'),
             'help' => __('Help', 'honeill-media-duplicate-manager'),
@@ -209,7 +249,7 @@ trait Honeill_MDM_Screen
     {
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Exact Duplicate Scan', 'honeill-media-duplicate-manager') . '</h2>';
-        echo '<p>' . esc_html__('Exact duplicates are files with the same SHA-256 hash — byte-for-byte identical files. Their WordPress attachment IDs may still be used in different places, so references are repointed before deleting.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p>' . esc_html__('Exact duplicates are files with the same SHA-256 hash — byte-for-byte identical files. Their WordPress attachment IDs may still be used in different places, so references are repointed before anything is removed.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_scan_form('honeill_mdm_scan_exact', self::SHA_META);
         self::render_rescan_form(
             'honeill_mdm_scan_exact',
@@ -287,11 +327,16 @@ trait Honeill_MDM_Screen
         echo '<p class="description">' . esc_html__('Images processed per request. Lower this if scans time out on large images or slow hosting.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
 
-        echo '<tr><th scope="row">' . esc_html__('When deleting duplicates', 'honeill-media-duplicate-manager') . '</th><td>';
-        echo '<fieldset><legend class="screen-reader-text">' . esc_html__('When deleting duplicates', 'honeill-media-duplicate-manager') . '</legend>';
-        echo '<label><input type="radio" name="delete_mode" value="delete"' . checked($delete_mode, 'delete', false) . '> ' . esc_html(self::uses_trash() ? __('Repoint references, then move the duplicates to the bin (this site keeps a media bin).', 'honeill-media-duplicate-manager') : __('Repoint references, then permanently delete the duplicate files.', 'honeill-media-duplicate-manager')) . '</label><br>';
-        echo '<label><input type="radio" name="delete_mode" value="repoint"' . checked($delete_mode, 'repoint', false) . '> ' . esc_html__('Safe mode: repoint references only and keep the files (delete them yourself later). The default for new installs.', 'honeill-media-duplicate-manager') . '</label>';
+        echo '<tr><th scope="row">' . esc_html__('When merging duplicates', 'honeill-media-duplicate-manager') . '</th><td>';
+        echo '<fieldset><legend class="screen-reader-text">' . esc_html__('When merging duplicates', 'honeill-media-duplicate-manager') . '</legend>';
+        echo '<label><input type="radio" name="delete_mode" value="delete"' . checked($delete_mode, 'delete', false) . '> ' . esc_html__('Repoint references, then move the duplicates to quarantine. They are deleted for good after the number of days below.', 'honeill-media-duplicate-manager') . '</label><br>';
+        echo '<label><input type="radio" name="delete_mode" value="repoint"' . checked($delete_mode, 'repoint', false) . '> ' . esc_html__('Safe mode: repoint references only and leave the duplicates in the library (remove them yourself later). The default for new installs.', 'honeill-media-duplicate-manager') . '</label>';
         echo '</fieldset>';
+        echo '</td></tr>';
+
+        echo '<tr><th scope="row"><label for="honeill-mdm-quarantine-days">' . esc_html__('Keep removed files in quarantine for', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<input id="honeill-mdm-quarantine-days" type="number" min="1" max="365" name="quarantine_days" value="' . esc_attr((string) self::get_quarantine_days()) . '" aria-describedby="honeill-mdm-quarantine-days-help"> ' . esc_html__('days', 'honeill-media-duplicate-manager');
+        echo '<p class="description" id="honeill-mdm-quarantine-days-help">' . esc_html__('Duplicates, unused media and imported thumbnails that are removed wait in a private folder for this long before they are deleted for good. Until then a clean-up can be undone from the Clean-up Log, in either mode. A change here applies to clean-ups from now on.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
 
         echo '<tr><th scope="row">' . esc_html__('Deep usage scan', 'honeill-media-duplicate-manager') . '</th><td>';

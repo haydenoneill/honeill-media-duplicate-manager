@@ -15,15 +15,17 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 
 - **Exact duplicates** are found by SHA-256 hash, so matches are byte-for-byte identical. Files are hashed again at merge time, and anything that has changed since the scan is skipped.
 - **Similar images** are found with a perceptual visual hash (dHash), which catches compressed, resized or re-exported copies. Always review these by eye.
-- **You choose** one master per group and tick only the copies to delete. You can also keep the whole group, or use **Safe mode** to repoint references without deleting anything. New installs start in Safe mode.
-- **Nothing still in use is deleted.** Just before a copy is deleted it's checked again, and if anything may still show it (an ID in another plugin's field, an ACF field while ACF is off, another block), it's kept and the reason is shown.
-- **Undo the last merge** while the copies still exist (Safe mode, or a site that keeps a media bin). With `MEDIA_TRASH` on, deleted copies go to the bin.
+- **You choose** one master per group and tick only the copies to remove. You can also keep the whole group, or use **Safe mode** to repoint references without removing anything. New installs start in Safe mode.
+- **Nothing still in use is removed.** Just before a copy is removed it's checked again, and if anything may still show it (an ID in another plugin's field, an ACF field while ACF is off, another block), it's kept and the reason is shown.
+- **Nothing is deleted at once.** Whatever the plugin removes goes to a **quarantine**: the files move to a private folder and wait there (30 days unless changed in Settings) before they are deleted for good.
+- **The Clean-up Log** lists every merge and removal: what was kept, what was removed with its files and sizes, and every value that was rewritten, old beside new. Any clean-up, or a whole bulk run, can be **undone** while its files are in quarantine: files back where they were, the attachment back with the same ID, and each reference put back unless it has been edited since. The log downloads as a CSV file.
+- **Preview** shows what a merge would rewrite and which files it would move, without changing anything. On a live site the screen says so and suggests a staging copy.
 - **The master keeps the copy's alt text, caption and description** when it has none of its own. A master whose file is missing can't be chosen.
 - **Bulk actions** merge or keep many groups at once, using the suggested master (the copy used on the site, then the highest resolution, then the oldest). Merges run in the background.
-- **Imported thumbnails** (resized copies that an import registered as attachments of their own, such as `photo-300x200.jpg` with no metadata next to `photo.jpg`) are grouped under the original. Their records can be removed, keeping the files or deleting the ones nothing needs, and originals without metadata can have it regenerated.
-- **Unused media** are found with the same checks a merge uses, listed largest first, and checked again just before deletion.
+- **Imported thumbnails** (resized copies that an import registered as attachments of their own, such as `photo-300x200.jpg` with no metadata next to `photo.jpg`) are grouped under the original. Their records can be removed, keeping the files or moving the ones nothing needs to quarantine, and originals without metadata can have it regenerated.
+- **Unused media** are found with the same checks a merge uses, listed largest first, and checked again just before they go to quarantine.
 - **The Overview** shows disk usage, a running total of space freed, and what each category could free.
-- **Disk Usage** walks the whole uploads folder and counts every file once: a total to check against the host's figure, a breakdown by folder, and the files the media library has no record of (resized copies an image's details don't list, WebP and AVIF copies made by other plugins, media with no attachment). It also lists the largest files, the sizes the site no longer registers and the originals kept beside scaled copies. It is read-only.
+- **Disk Usage** walks the whole uploads folder and counts every file once: a total to check against the host's figure, a breakdown by folder, and the files the media library has no record of (resized copies an image's details don't list, WebP and AVIF copies made by other plugins, media with no attachment). It also lists the largest files, the sizes the site no longer registers and the originals kept beside scaled copies. Checking is read-only. **Remove what was found** then moves one kind of leftover file to quarantine, after looking each file up in the site's content: links to an image's leftover file are moved to a size the image still has, and a file with no attachment is left alone if anything links to it.
 - **Low-detail images** (logos, icons, flat illustrations) must match in colour as well as shape, and every skipped image is listed with the reason.
 - Scans run in batches. **Scan all remaining** keeps going on its own, and progress never drifts or stalls. Every scan, and the Overview's disk usage measurement, has a **start again** button for when its stored results are out of date (a restored backup, or a site copied from another one).
 - **Built for big libraries.** The usage check reads every table once per 1,000 attachments and checks only the rows that mention one of them, instead of searching the site once per image. On a test library of 10,000 images and 5,000 posts it takes about 8 seconds (about two hours before 0.13), and the duplicate groups page opens in under a second (55 seconds before). Merges and thumbnail clean-ups run in 10-second steps that resume themselves.
@@ -34,7 +36,8 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 2. Run the Exact Duplicate scan to completion, then merge groups one at a time or in bulk.
 3. Run the Similar Image scan and review matches manually.
 4. Check Imported Thumbnails and Unused Media.
-5. Check the whole uploads folder on Disk Usage.
+5. Check the whole uploads folder on Disk Usage, and remove what it found.
+6. Check the site. Anything wrong: **Undo** on the Clean-up Log. The quarantine empties itself when its time is up.
 
 From code, listen for a finished merge or read the figures (the full list is under Public API):
 
@@ -75,8 +78,8 @@ These are stable and covered by `tests/run.php`. Anything not listed is internal
 
 | Name | Type | Notes |
 | --- | --- | --- |
-| `honeill_mdm_cleaned` | action | `($type, $count, $bytes)` after a clean-up; `$type` is `merge`, `repoint` (Safe mode), `unused` or `thumbnails` |
-| `honeill_mdm_merged` | action | `($keep_id, $merged_ids, $references)` after copies are merged into `$keep_id` |
+| `honeill_mdm_cleaned` | action | `($type, $count, $bytes)` after a clean-up; `$type` is `merge`, `repoint` (Safe mode), `unused`, `thumbnails` or `disk` (since 0.16.0). `$bytes` is what went to quarantine: the space is freed when the quarantine is emptied |
+| `honeill_mdm_merged` | action | `($keep_id, $merged_ids, $references)` after copies are merged into `$keep_id`. Since 0.16.0 a merged attachment is in quarantine (status `trash`, files moved away), not deleted, and may come back if the merge is undone |
 | `honeill_mdm_log_days` | filter | Days to keep diagnostics (default 30) |
 | `honeill_mdm_log_max_rows` | filter | Most diagnostic rows to keep (default 1,000) |
 | `honeill_mdm_telemetry_metrics` | filter | The feature counts sent with usage statistics, when shared |
@@ -114,7 +117,7 @@ The Diagnostics tab keeps the plugin's own log in `{prefix}honeill_mdm_log`: Err
 
 ## Privacy
 
-Nothing about visitors is stored, and nothing leaves the site apart from the opt-in usage statistics below. The clean-up history and undo records hold the user ID of the administrator who ran each one, so the plugin works with WordPress's privacy tools: suggested policy text, personal data export and erasure (`includes/privacy.php`; the entry is kept and the ID removed).
+Nothing about visitors is stored, and nothing leaves the site apart from the opt-in usage statistics below. The clean-up history and the Clean-up Log hold the user ID of the administrator who ran each one, so the plugin works with WordPress's privacy tools: suggested policy text, personal data export and erasure (`includes/privacy.php`; the entry is kept and the ID removed).
 
 ## Usage statistics (opt-in)
 
@@ -124,7 +127,7 @@ Off by default, and nothing is sent until an administrator says yes. Then, once 
 
 Logic, Public API and upgrade checks that don't need WordPress run with `php tests/run.php` (CI runs them too). Git is the source of truth. Releasing: bump `Version:` in the plugin header, `Stable tag:` and the changelog in `readme.txt`, push to `main`, then run `wp-release`. It pushes a signed tag, and the release workflow verifies it, runs Plugin Check and deploys to [WordPress.org](https://plugins.svn.wordpress.org/honeill-media-duplicate-manager/). There is no build step: the plugin is plain PHP, CSS and JS.
 
-`Honeill_MDM` is one class because a merge shares state across everything it touches (the undo journal, the URL map, which Elementor pages changed). The 0.14 split moved its methods into traits without changing them.
+`Honeill_MDM` is one class because a merge shares state across everything it touches (the log entry being written, the URL map, which Elementor pages changed). The 0.14 split moved its methods into traits without changing them.
 
 ## Security
 

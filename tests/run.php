@@ -41,6 +41,7 @@ function is_serialized($data)
     return $data === 'N;' || (bool) preg_match('/^([adObis]):/', $data) && @unserialize($data) !== false || $data === 'b:0;';
 }
 function wp_json_encode($data, $options = 0, $depth = 512) { return json_encode($data, $options, $depth); }
+function size_format($bytes, $decimals = 0) { return $bytes > 0 ? round($bytes / 1024, $decimals) . ' KB' : false; }
 function wp_normalize_path($p) { return str_replace('\\', '/', (string) $p); }
 function wp_check_filetype($file)
 {
@@ -55,6 +56,7 @@ final class Stub_WPDB
     public $termmeta = 'wp_termmeta';
     public $usermeta = 'wp_usermeta';
     public $options = 'wp_options';
+    public $prefix = 'wp_';
     public $updates = array();
     public $queries = array();
     public function prepare($sql, ...$args) { return array($sql, $args); }
@@ -66,6 +68,7 @@ final class Stub_WPDB
         return in_array($relative, $GLOBALS['stub']['attached_files'], true) ? 1 : null;
     }
     public function esc_like($text) { return addcslashes($text, '_%\\'); }
+    public function get_results($query) { return array(); }
     /** The library as the disk report reads it: $GLOBALS['stub']['library'] is attachment ID => its file, relative to uploads. */
     public function get_col($query)
     {
@@ -94,7 +97,8 @@ final class Honeill_MDM_Telemetry
 $GLOBALS['stub']['options'] = array();
 $GLOBALS['stub']['actions'] = array();
 $GLOBALS['stub']['logged'] = array();
-function get_option($k, $d = false) { return $GLOBALS['stub']['options'][$k] ?? $d; }
+// The clean-up log's tables are taken as made here: tests/quarantine.php is where they really are.
+function get_option($k, $d = false) { return $k === 'honeill_mdm_cleanup_db' ? '1' : ($GLOBALS['stub']['options'][$k] ?? $d); }
 function update_option($k, $v, $autoload = null) { $GLOBALS['stub']['options'][$k] = $v; return true; }
 function add_option($k, $v, $deprecated = '', $autoload = null) { if (!isset($GLOBALS['stub']['options'][$k])) { $GLOBALS['stub']['options'][$k] = $v; } return true; }
 function delete_option($k) { unset($GLOBALS['stub']['options'][$k]); return true; }
@@ -229,7 +233,7 @@ check('skip reasons round-trip', call('decode_skipped', sanitize_key($encoded)),
 $zero = call('merge_result_message', 'delete', 0, 0, array('changed' => 1));
 check('nothing merged is an error', $zero['type'], 'error');
 check('nothing merged says why', strpos($zero['text'], 'no longer identical') !== false, true);
-check('one duplicate is singular', call('merge_result_message', 'delete', 1, 3, array())['text'], '1 duplicate was merged and deleted. 3 references were updated.');
+check('one duplicate is singular, and says where it went and for how long', call('merge_result_message', 'delete', 1, 3, array(), 2048)['text'], '1 duplicate was merged and moved to quarantine. 3 references were updated. Space this will free: 2 KB. What goes to quarantine is deleted for good after 30 days. Until then it can be undone from the Clean-up Log.');
 check('two duplicates are plural', strpos(call('merge_result_message', 'delete', 2, 1, array())['text'], '2 duplicates were merged') === 0, true);
 
 // --- Repointing resized URLs that aren't listed in the old image's metadata. ------------------
@@ -555,18 +559,18 @@ exec('rm -rf ' . escapeshellarg($up));
 $GLOBALS['stub']['logged'] = array();
 
 // --- Clean-up history (Public API: honeill_mdm_cleaned). ----------------------
-call('add_space_freed', 500);
-check('a bare byte count only adds to the total', array((int) get_option('honeill_mdm_space_freed'), Honeill_MDM::cleanup_history(), $GLOBALS['stub']['actions']), array(500, array(), array()));
-call('add_space_freed', 2048, 'merge', 3);
-call('add_space_freed', 0, 'unused', 0);
+call('note_cleanup', 500, '', 0);
+check('nothing removed records nothing, and space is not counted as freed until the quarantine lets go', array((int) get_option('honeill_mdm_space_freed'), Honeill_MDM::cleanup_history(), $GLOBALS['stub']['actions']), array(0, array(), array()));
+call('note_cleanup', 2048, 'merge', 3);
+call('note_cleanup', 0, 'unused', 0);
 $history = Honeill_MDM::cleanup_history();
 check('a clean-up is recorded with its type, count, bytes and user', array(count($history), $history[0]['type'], $history[0]['count'], $history[0]['bytes'], $history[0]['user']), array(1, 'merge', 3, 2048, 7));
-check('nothing removed records nothing', count($GLOBALS['stub']['actions']), 1);
+check('one clean-up, one action', count($GLOBALS['stub']['actions']), 1);
 check('the cleaned action carries type, count and bytes', $GLOBALS['stub']['actions'][0], array('honeill_mdm_cleaned', 'merge', 3, 2048));
 check('the clean-up is logged at info level', array($GLOBALS['stub']['logged'][0][0], $GLOBALS['stub']['logged'][0][1]), array('info', 'cleaned_merge'));
-check('the running total includes it', (int) get_option('honeill_mdm_space_freed'), 2548);
+check('the running total of space freed is untouched by it', (int) get_option('honeill_mdm_space_freed'), 0);
 for ($i = 0; $i < 120; $i++) {
-    call('add_space_freed', 1, 'thumbnails', 1);
+    call('note_cleanup', 1, 'thumbnails', 1);
 }
 check('history keeps the newest 100', array(count(Honeill_MDM::cleanup_history()), Honeill_MDM::cleanup_history()[0]['type']), array(100, 'thumbnails'));
 $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(
@@ -576,9 +580,11 @@ $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(
 );
 check('totals count only clean-ups since the cut-off', Honeill_MDM::cleanup_totals(time() - 30 * DAY_IN_SECONDS), array('count' => 2, 'bytes' => 100, 'runs' => 1));
 $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(array('time' => time(), 'type' => 'repoint', 'count' => 9, 'bytes' => 0, 'user' => 1));
-call('add_space_freed', 0, 'repoint', 4, true);
+call('note_cleanup', 0, 'repoint', 4, true);
 check('a merge carried on over several requests is one history entry', array(count(Honeill_MDM::cleanup_history()), Honeill_MDM::cleanup_history()[0]['count']), array(1, 13));
 check('safe-mode merges remove no records', Honeill_MDM::cleanup_totals(0), array('count' => 0, 'bytes' => 0, 'runs' => 1));
+$GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(array('time' => time(), 'type' => 'disk', 'count' => 40, 'bytes' => 700, 'user' => 1));
+check('a disk clean-up counts its space but no records: it moves files, not attachments', Honeill_MDM::cleanup_totals(0), array('count' => 0, 'bytes' => 700, 'runs' => 1));
 $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(
     array('time' => time(), 'type' => 'merge', 'count' => 2, 'bytes' => 100, 'user' => 1),
     array('time' => time() - 40 * DAY_IN_SECONDS, 'type' => 'unused', 'count' => 5, 'bytes' => 900, 'user' => 1),
@@ -696,27 +702,22 @@ $GLOBALS['wpdb']->updates = array();
 Honeill_MDM::maybe_upgrade();
 check('the move runs once', $GLOBALS['wpdb']->updates, array());
 
-// --- Undo journal. ----------------------------------------------------------------------------------
-$journal = new ReflectionProperty('Honeill_MDM', 'journal');
-$journal->setAccessible(true);
-$journal->setValue(null, array(array('post', 3, 'old', md5('new')), array('trash', 12)));
-call('save_undo', 9, array(12), 'exact');
-check('a merge that kept or binned its copies can be undone', array(count(get_option('honeill_mdm_undo')), get_option('honeill_mdm_undo')[0]['keep']), array(1, 9));
-check('recording stops after the merge', $journal->getValue(), null);
-$journal->setValue(null, array(array('post', 3, 'old', md5('new')), array('deleted', 13)));
-call('save_undo', 9, array(13), 'exact');
-check('a merge that deleted files for good is not offered for undo', count(get_option('honeill_mdm_undo')), 1);
-$journal->setValue(null, array(array('meta', 'wp_postmeta', 'meta_id', 'meta_value', 1, 1, 'k', 'o', 'n')));
-call('save_undo', 9, array(), 'exact', array(14));
-$journal->setValue(null, array(array('deleted', 14)));
-call('save_undo', 9, array(14), 'exact', array(14));
-check('deleting a copy for good drops earlier merges that moved it', count(get_option('honeill_mdm_undo')), 1);
-check('a partial merge is described as nothing deleted', strpos(call('merge_result_message', 'delete', 0, 2, array('stillused' => 1))['text'], 'Nothing was deleted.') === 0, true);
-for ($i = 0; $i < 15; $i++) {
-    $journal->setValue(null, array(array('post', $i, 'old', 'x')));
-    call('save_undo', 100 + $i, array(200 + $i), 'exact');
+// --- Undo is the clean-up log's job since 0.16.0 (tests/quarantine.php). Here: the pieces that need no database. ---
+check('a partial merge is described as nothing removed', strpos(call('merge_result_message', 'delete', 0, 2, array('stillused' => 1))['text'], 'Nothing was removed.') === 0, true);
+check('the new reasons a copy can be left have their own words', array(call('skip_reason_text', 'nolog', 1) !== '', call('skip_reason_text', 'noquarantine', 2) !== ''), array(true, true));
+check('a safe-mode merge says how long it can be undone for', substr(call('merge_result_message', 'repoint', 2, 3, array())['text'], -53), 'This can be undone from the Clean-up Log for 30 days.');
+check('quarantine keeps things between 1 and 365 days, 30 unless set', array(call('get_quarantine_days'), (function () { $GLOBALS['stub']['options']['honeill_mdm_quarantine_days'] = 9999; $d = call('get_quarantine_days'); $GLOBALS['stub']['options']['honeill_mdm_quarantine_days'] = 0; return array($d, call('get_quarantine_days')); })()), array(30, array(365, 1)));
+unset($GLOBALS['stub']['options']['honeill_mdm_quarantine_days']);
+check('only a name the plugin made is ever treated as the quarantine folder', array(call('is_quarantine_name', 'honeill-mdm-quarantine-' . str_repeat('a1', 12)), call('is_quarantine_name', 'honeill-mdm-quarantine-../../x'), call('is_quarantine_name', '2024'), call('is_quarantine_name', '')), array(true, false, false, false));
+$class = new ReflectionClass('Honeill_MDM');
+check('nothing is left of the old undo journal or the direct delete', array($class->hasMethod('save_undo'), $class->hasMethod('remove_attachment'), $class->hasMethod('uses_trash'), $class->hasProperty('journal')), array(false, false, false, false));
+$direct = array();
+foreach (glob(dirname(__DIR__) . '/includes/*.php') as $file) {
+    if (preg_match('/wp_delete_attachment\(/', (string) file_get_contents($file))) {
+        $direct[] = basename($file);
+    }
 }
-check('only the last 10 merges are kept', array(count(get_option('honeill_mdm_undo')), call('last_undo')['keep']), array(10, 114));
+check('only the quarantine ever deletes an attachment for good', $direct, array('quarantine.php'));
 
 // --- Every action a form or the page's script sends has a handler. -----------------------------------
 $php = implode('', array_map('file_get_contents', glob(dirname(__DIR__) . '/includes/*.php')));
@@ -753,7 +754,7 @@ $export = Honeill_MDM::export_personal_data('sam@example.com');
 check('export lists only the clean-ups that person ran', array(count($export['data']), $export['data'][0]['data'][1]['value'], $export['done']), array(1, 'merge', true));
 check('export for someone without an account is empty', Honeill_MDM::export_personal_data('nobody@example.com')['data'], array());
 $erased = Honeill_MDM::erase_personal_data('sam@example.com');
-check('erasing takes their ID off the history and undo records, and keeps the records', array($erased['items_removed'], array_column(get_option('honeill_mdm_cleanup_history'), 'user'), get_option('honeill_mdm_undo')[0]['user'], count(get_option('honeill_mdm_cleanup_history'))), array(2, array(0, 9), 0, 2));
+check('erasing takes their ID off the history, the log and any old undo records, and keeps the records', array($erased['items_removed'], array_column(get_option('honeill_mdm_cleanup_history'), 'user'), get_option('honeill_mdm_undo')[0]['user'], count(get_option('honeill_mdm_cleanup_history'))), array(3, array(0, 9), 0, 2));
 
 // --- Names from before 0.14.0 (includes/deprecated.php) keep working. ---------------------------------
 function apply_filters_deprecated($hook, $args, $version, $replacement = '') { return $args[0]; }
@@ -770,6 +771,9 @@ passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/upgrade.p
 $failures += $upgrade_failed ? 1 : 0;
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/telemetry.php'), $telemetry_failed);
 $failures += $telemetry_failed ? 1 : 0;
+// The quarantine, the clean-up log and the disk clean-up need real files and a database (SQLite stands in)
+passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/quarantine.php'), $quarantine_failed);
+$failures += $quarantine_failed ? 1 : 0;
 
 echo $failures ? "\n{$failures} check(s) failed.\n" : "\nAll checks passed.\n";
 exit($failures ? 1 : 0);

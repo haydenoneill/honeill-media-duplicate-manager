@@ -64,7 +64,7 @@ trait Honeill_MDM_Cards
             /* translators: %s: file name of the image suggested as master. */
             echo '<label class="honeill-mdm-group__select"><input type="checkbox" class="honeill-mdm-bulk-select"> ' . esc_html__('Select', 'honeill-media-duplicate-manager') . '<span class="screen-reader-text"> ' . esc_html(sprintf(__('the group of %s', 'honeill-media-duplicate-manager'), $name)) . '</span></label>';
             echo '<h2 id="' . esc_attr($heading_id) . '">' . esc_html($heading) . '</h2>';
-            echo '<p class="honeill-mdm-muted">' . esc_html__('Pick one master to keep. Tick only the copies you want deleted — leave the rest and they stay untouched.', 'honeill-media-duplicate-manager') . '</p>';
+            echo '<p class="honeill-mdm-muted">' . esc_html__('Pick one master to keep. Tick only the copies you want removed — leave the rest and they stay untouched.', 'honeill-media-duplicate-manager') . '</p>';
             echo '</div>';
             /* translators: %d: number of images in this duplicate group. */
             echo '<span class="honeill-mdm-badge">' . esc_html(sprintf(_n('%d image', '%d images', count($items), 'honeill-media-duplicate-manager'), count($items))) . '</span>';
@@ -86,11 +86,14 @@ trait Honeill_MDM_Cards
             echo '</div>';
 
             echo '<div class="honeill-mdm-actions">';
-            submit_button(self::get_delete_mode() === 'delete' ? __('Delete ticked copies', 'honeill-media-duplicate-manager') : __('Repoint ticked copies', 'honeill-media-duplicate-manager'), 'primary', 'submit', false, array('id' => ''));
+            submit_button(self::get_delete_mode() === 'delete' ? __('Remove ticked copies', 'honeill-media-duplicate-manager') : __('Repoint ticked copies', 'honeill-media-duplicate-manager'), 'primary', 'submit', false, array('id' => ''));
             echo '<button type="button" class="button button-link honeill-mdm-select-others">' . esc_html__('Tick all other copies', 'honeill-media-duplicate-manager') . '</button>';
             echo '<button type="button" class="button button-link honeill-mdm-clear">' . esc_html__('Clear ticks', 'honeill-media-duplicate-manager') . '</button>';
+            /* translators: %s: file name of the image suggested as master, for screen readers. */
+            echo '<button type="button" class="button honeill-mdm-preview-open" hidden>' . esc_html__('Preview', 'honeill-media-duplicate-manager') . '<span class="screen-reader-text"> ' . esc_html(sprintf(__('what merging the ticked copies of %s would do', 'honeill-media-duplicate-manager'), $name)) . '</span></button>';
             echo '<p class="honeill-mdm-merge-status" role="status"></p>';
             echo '</div>';
+            echo '<div class="honeill-mdm-preview" tabindex="-1" hidden></div>';
             echo '</form>';
 
             // Dismiss ("keep all") form — separate so it never carries delete selections.
@@ -181,17 +184,17 @@ trait Honeill_MDM_Cards
         echo '<span class="honeill-mdm-radio__text" data-master-label="' . esc_attr__('Master', 'honeill-media-duplicate-manager') . '">' . esc_html__('Set as master', 'honeill-media-duplicate-manager') . '</span>' . $which . '</label>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $which is escaped above.
 
         if (!empty($item['missing'])) {
-            $check_label = __('Remove this record (no files are deleted)', 'honeill-media-duplicate-manager');
+            $check_label = __('Remove this record (no file is moved)', 'honeill-media-duplicate-manager');
         } elseif ($safe_mode) {
             $check_label = __('Repoint this copy to the master', 'honeill-media-duplicate-manager');
         } else {
-            $check_label = __('Delete this copy', 'honeill-media-duplicate-manager');
+            $check_label = __('Remove this copy', 'honeill-media-duplicate-manager');
         }
         echo '<label class="honeill-mdm-check"><input type="checkbox" name="merge_ids[]" value="' . esc_attr((string) $id) . '"' . disabled($is_master, true, false) . '> ';
         echo esc_html($check_label) . $which . '</label>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- $which is escaped above.
 
         if (!empty($item['missing'])) {
-            echo '<p class="honeill-mdm-card__warning">' . esc_html__('File missing on disk. This is a leftover database record: merging moves its references to the master and removes the record only, so no files are deleted.', 'honeill-media-duplicate-manager') . '</p>';
+            echo '<p class="honeill-mdm-card__warning">' . esc_html__('File missing on disk. This is a leftover database record: merging moves its references to the master and removes the record only, so no file is touched.', 'honeill-media-duplicate-manager') . '</p>';
         }
 
         echo '<dl>';

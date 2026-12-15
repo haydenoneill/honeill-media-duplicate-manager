@@ -492,6 +492,70 @@
     outline-offset: 2px;
 }
 
+/* Clean-up Log, quarantine and the merge preview */
+.honeill-mdm-inline-form {
+    display: inline-block;
+    margin: 0 6px 4px 0;
+}
+
+.honeill-mdm-entry-actions {
+    margin: 8px 0 12px;
+}
+
+.honeill-mdm-log-filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    margin: 0 0 12px;
+}
+
+.honeill-mdm-log__actions {
+    white-space: nowrap;
+}
+
+.honeill-mdm-changes td,
+.honeill-mdm-changes th {
+    word-break: break-word;
+}
+
+.honeill-mdm-run {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border: 1px solid #dcdcde;
+    background: #f6f7f7;
+}
+
+.honeill-mdm-preview {
+    margin-top: 16px;
+    padding: 12px 16px;
+    border: 1px solid #c3c4c7;
+    border-left: 4px solid #2271b1;
+    background: #fff;
+}
+
+.honeill-mdm-preview:focus {
+    outline: 2px solid #2271b1;
+    outline-offset: 2px;
+}
+
+.honeill-mdm-preview h3 {
+    margin-top: 0;
+}
+
+.honeill-mdm-preview__files {
+    margin: 4px 0 12px 18px;
+    list-style: disc;
+}
+
+.honeill-mdm-preview-open[aria-disabled="true"] {
+    opacity: 0.6;
+}
+
+.honeill-mdm-live-note form {
+    margin: 0;
+}
+
 /* Help tab: the same rules in every Honeill plugin apart from the prefix. */
 .honeill-mdm-help {
     max-width: 52rem;

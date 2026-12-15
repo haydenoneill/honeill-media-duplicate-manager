@@ -20,7 +20,8 @@
                                                                      ▼
  Merge  ── build every URL a copy appears under (all sizes) ── rewrite posts, meta tables, options,
            blocks, ACF, Elementor, widgets ── check again that nothing still shows the copy ──
-           Safe mode: keep the files   |   delete (or bin) the copies ── record history and undo journal
+           Safe mode: keep the files   |   move the copies to quarantine ── every change written to the
+           Clean-up Log before it is made ── Undo while quarantined ── deleted for good when time is up
 ```
 
 Every scan keeps what it found in post meta until it is started again. "Start again" under each scan is one handler, `Honeill_MDM::rescan()` (`includes/scan.php`), driven by the `RESCANS` map in `includes/core.php` (scan → its tab and its meta keys): it clears that scan's meta and lands back on the tab with the background scan already running. Scan results travel with the database, so a site copied from another one starts with the other site's results; that is what the button is for.
@@ -36,7 +37,12 @@ Every scan keeps what it found in post meta until it is started again. "Start ag
 | `scan.php` | `Honeill_MDM_Scan` | exact and similar scan steps |
 | `settings.php` | `Honeill_MDM_Settings` | saving settings, dismissing groups |
 | `ajax.php` | `Honeill_MDM_Ajax` | background merge and dismiss |
-| `merge.php` | `Honeill_MDM_Merge` | merge, carry-over of alt text and captions, undo, history, Yoast |
+| `merge.php` | `Honeill_MDM_Merge` | merge, carry-over of alt text and captions, history, Yoast |
+| `preview.php` | `Honeill_MDM_Preview` | what a merge would change, worked out with dry runs |
+| `quarantine.php` | `Honeill_MDM_Quarantine` | the quarantine folder, moving files in and back, deleting for good, WordPress's bin hooks |
+| `log.php` | `Honeill_MDM_Log` | the two log tables, writing entries and changes, undo, moving pre-0.16 undo records across |
+| `log-screen.php` | `Honeill_MDM_Log_Screen` | the Clean-up Log tab, an entry's details, the undo and delete-for-good handlers, CSV export |
+| `disk-clean.php` | `Honeill_MDM_Disk_Clean` | removing what the Disk Usage tab found |
 | `usage.php` | `Honeill_MDM_Usage` | usage passes over the site's content |
 | `replace.php` | `Honeill_MDM_Replace` | repointing posts and meta tables, resized files, ACF, Elementor, caches |
 | `replace-values.php` | `Honeill_MDM_Replace_Values` | rewriting one value: strings, JSON, serialised data, blocks, ID lists, the URL map |
@@ -55,7 +61,7 @@ Every scan keeps what it found in post meta until it is started again. "Start ag
 
 Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cli.php` (`wp honeill-mdm`), and the shared `upgrade.php`, `logger.php` and `telemetry.php`. The screen's CSS and JS are `assets/admin.css` and `assets/admin.js`.
 
-`Honeill_MDM` stays one class because a merge shares state across everything it touches: the undo journal, the map of resized files, whether the run is counting or rewriting, which Elementor pages changed. Traits group its methods so no file is long; constants and static properties stay in the class (PHP 7.4 has no trait constants). The 0.14 split moved code without changing it: every method body was compared before and after.
+`Honeill_MDM` stays one class because a merge shares state across everything it touches: the log entry being written, the map of resized files, whether the run is counting or rewriting, which Elementor pages changed. Traits group its methods so no file is long; constants and static properties stay in the class (PHP 7.4 has no trait constants). The 0.14 split moved code without changing it: every method body was compared before and after.
 
 ## What is stored
 
@@ -64,22 +70,26 @@ Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cl
 | Post meta | `_honeill_mdm_sha256`, `_filesize`, `_visual_hash`, `_visual_info`, `_visual_skipped`, `_variant_of`, `_bytes`, `_usage` | Scan results, one set per attachment. Removed when an image is binned |
 | Option | `honeill_mdm_visual_distance`, `_batch_size`, `_deep_usage`, `_delete_mode` | Settings (autoloaded) |
 | Option | `honeill_mdm_ignored_signatures`, `_dismissed_sets` | Groups marked "Keep all" |
-| Option | `honeill_mdm_space_freed`, `_cleanup_history`, `_undo`, `_usage_pass` | Totals, the last 100 clean-ups, the last 10 undo journals, the usage pass in progress |
+| Option | `honeill_mdm_space_freed`, `_cleanup_history`, `_usage_pass` | Space freed (counted when files are deleted for good), the last 100 clean-ups, the usage pass in progress. `_undo` held undo records before 0.16.0; the upgrade moves them into the log and deletes it |
+| Option | `honeill_mdm_quarantine_days`, `_quarantine_dir`, `_cleanup_db`, `_disk_clean` | Days in quarantine (1 to 365, default 30), the quarantine folder's name, the log tables' schema version, a disk clean-up in progress |
+| Table | `{prefix}honeill_mdm_cleanups`, `{prefix}honeill_mdm_cleanup_parts` | The Clean-up Log: one row per clean-up, and one per attachment, file or changed value in it |
+| Folder | `uploads/honeill-mdm-quarantine-{24 random characters}/` | Quarantined files, one folder per removed item. `.htaccess` and `index.html` inside; the name is random because not every server reads `.htaccess` |
+| User meta | `honeill_mdm_live_note_hidden` | Set when someone hides the live-site note |
 | Option | `honeill_mdm_folders` | The uploads folder walk: where it has got to, the folders attachments are in, and files and bytes per top-level folder and kind. No file names |
 | Option | `honeill_mdm_disk_extra`, `honeill_mdm_large_video` | What the disk measurement notes besides sizes (sizes no longer registered, originals beside scaled copies); the size over which a video is pointed out |
 | Option | `honeill_mdm_version`, `honeill_mdm_upgraded` | The two upgrade markers (see below) |
 | Option | `honeill_mdm_log_level`, `_log_db`, `_telemetry`, `_telemetry_counts`, `_telemetry_counts_list`, `_telemetry_counts_asked`, `_telemetry_forget`, `_install_id` | The shared logger and telemetry (`_counts_list` is which list of feature counts the site agreed to, `_counts_asked` the newest list it has answered about) |
 | Table | `{prefix}honeill_mdm_log` | Diagnostics, 30 days and 1,000 rows |
 | Transients | `honeill_mdm_overview`, `honeill_mdm_usage_{id}`, `honeill_mdm_message_{user}` | Caches and one-shot notices |
-| Cron | `honeill_mdm_prune` (daily), `_telemetry_send`, `_telemetry_forget` | |
+| Cron | `honeill_mdm_prune` (daily: diagnostics, and quarantine whose time is up), `honeill_mdm_purge` (single), `_telemetry_send`, `_telemetry_forget` | |
 
-Nothing about visitors is stored. The clean-up history and undo records hold the user ID of the administrator who ran each one; WordPress's Export and Erase Personal Data tools cover them (`includes/privacy.php`).
+Nothing about visitors is stored. The clean-up history and the Clean-up Log hold the user ID of the administrator who ran each one; WordPress's Export and Erase Personal Data tools cover them (`includes/privacy.php`).
 
 ## Safety
 
 - Nothing is deleted without a tick and a confirmation. New installs start in Safe mode, which repoints and keeps every file.
 - Counting usage is deliberately cautious (anything that might be a reference counts); rewriting only changes what is certainly a reference. A copy is checked again just before deletion and kept, with the reason shown, if anything may still show it.
-- A merge records what it changed, so "Undo the last merge" can put references back while the copies still exist (Safe mode, or a media bin).
+- Nothing is deleted at once. What is removed goes to quarantine, and every value a clean-up rewrites is written to the log before it is changed, so any clean-up can be undone until its files are deleted for good. What can't be logged is left alone.
 - Scans, merges and clean-ups run in steps of a few seconds that carry on by themselves, so they stay inside the server's time limit on any size of library.
 - Every handler goes through `verify_action()` (capability and nonce) before reading request data.
 
@@ -94,7 +104,24 @@ The Overview's figure is a sum over attachments, so it misses files no attachmen
 - **Limits:** a folder's names are sorted in memory, so one holding more than 400,000 is left out and reported. Opening a list re-reads and sorts that whole folder for each page.
 - **Timed for 0.15.0** (container, stand-in database, empty files): one folder with 120,000 files belonging to 12,000 attachments was walked in 0.5 seconds with about 15 MB of memory. On a real site the attachments' details come from the database, which adds to that.
 - **From the measurement, not the walk:** while disk usage is measured, `measure_extras()` notes the files in sizes the site no longer registers (never a file a registered size also uses) and the originals beside scaled copies. They are totals for the whole library, so they are only kept by a measurement that started from nothing ("Measure disk usage again").
-- **Read-only.** Nothing on the tab changes or deletes a file. A file not on record can still be linked from a page, which is why removing them waits for the quarantine (issue #32).
+- **Checking is read-only.** Removing what it found is a separate, confirmed step: see the next section.
+
+## Quarantine and the Clean-up Log (0.16.0)
+
+Decision record: workspace ADR 0016.
+
+- **What a removal is.** The attachment's post row stays, so its ID, its meta and other plugins' data survive. Its files are `rename()`d into `{quarantine folder}/{20-character token}/` under their path relative to uploads; `_wp_attached_file`, `_wp_attachment_metadata` and `_wp_attachment_backup_sizes` are saved in the log and then removed from the post; the post goes to status `trash` and `_wp_trash_meta_time` is deleted, so WordPress's own bin emptying leaves it to the plugin. With no file on record, deleting that post can never delete a file that has since taken the same name. A custom post status was not possible: `wp_insert_post()` only lets an attachment be `inherit`, `private` or `trash`.
+- **Shared files.** Files the kept image also uses are never moved (`array_diff( removable_files(), attachment_files( $keep_id ) )`), and a file another attachment has on record stays where it is.
+- **The log** is two tables. `honeill_mdm_cleanups` has one row per clean-up: type (`merge`, `repoint`, `unused`, `thumbnails`, `disk`), state (`active`, `undone`, `final`, `stuck`), who and when, when it expires, the run it belongs to and its totals. `honeill_mdm_cleanup_parts` has one row per attachment, file or changed value: its state (`held`, `kept`, `binned`, `restored`, `deleted`, `stuck`; a change is `done`, `undone` or `edited`), a readable summary, and the data undo needs. A table and not an option because a bulk run can change tens of thousands of values, the tab filters and pages through them, and an option that size would be loaded and rewritten whole for every one.
+- **Written first.** `replace_in_posts()` and `replace_in_meta_table()` call `note_change()` before each update, and anything else goes through `note_other()`. If the row can't be written the value is not changed (skip reasons `nolog`, `noquarantine`). So the log is never behind what was done.
+- **Undo data** is the whole old value, packed as `'z' + base64( gzdeflate( serialize() ) )`: plain ASCII, because `wpdb` refuses text that is not valid in the column's character set. `ponytail:` whole values, not patches; the data is dropped when the entry closes.
+- **Undo** (`undo_entry()`) first checks every item can go back (the files are there, and no name has been taken), restores the items, then puts values back newest first, and only where the value is still exactly what the clean-up left (`md5`). A value changed since is marked `edited` and left. The exception is an image's details changed by disk clean-up: the sizes it removed are added back even if the row has changed again. Everything a bulk action did shares a `run` key and can be undone in steps (`undo_run_step()`). `ponytail:` one entry is undone in one request.
+- **Deleting for good** (`purge_entries()`): daily on `honeill_mdm_prune`, a single event after a clean-up, and on demand from the log tab, time-boxed like every other step. Space counts as freed here, not when files are quarantined. An entry less than a minute old is never closed, so a clean-up still running is not cut off.
+- **WordPress's bin.** A quarantined attachment is in the bin, where WordPress offers Restore and Delete permanently. `pre_untrash_post` puts the files and details back first, or refuses if it can't; `delete_attachment` deletes that item's quarantined files and marks it in the log.
+- **Disk clean-up** (`includes/disk-clean.php`) takes one kind at a time: resized copies not on record, media files with no attachment, sizes no longer registered, originals beside scaled copies. It lists candidates 500 at a time, makes one pass over posts and the meta tables for their names (`file_pass()`), then for each mentioned file checks for its exact path. A link to an image's leftover file is rewritten to the nearest remaining size that is at least as big, or the main file (`disk_clean_target()`); a file with no attachment that is linked is left where it is. An image's details lose the line for a removed size as a logged change. Then the file goes through `quarantine_file()`. It only reads the database: a file used from a theme file or a stylesheet can't be seen, which the screen says before the step is confirmed.
+- **Limits.** Moves are `rename()` only (`ponytail:` no copy across filesystems; the quarantine is inside uploads, so it is the same one). A file that is not on local disk (offloaded media) is not moved, and its attachment is skipped. A restored attachment has no scan results until the next scan. Quarantine needs the log tables: if they can't be made, the plugin says so and removes nothing.
+- **Uninstall** deletes the quarantined attachments' records, the quarantine folder, both tables and the settings. Deleting the plugin is therefore the end of anything still in quarantine, which the readme and the Help tab say.
+- **Before 0.16.0.** Sites that deleted at once, or used `MEDIA_TRASH`, now use the quarantine. Undo records from before the upgrade are moved into the log (`migrate_undo_records()`); copies those merges put in WordPress's bin are left to the bin (`binned`).
 
 ## Names and upgrades
 
@@ -113,8 +140,9 @@ The shared telemetry file keeps its few layout styles and its one-line dismiss s
 
 ## Testing
 
-- `tests/run.php`: hashing and grouping (including 25,000 fingerprints for speed), every kind of reference rewrite, usage counting, merge messages, undo, the 0.13 upgrade, that every form and script action has a handler, and the Public API under both sets of names.
+- `tests/run.php`: hashing and grouping (including 25,000 fingerprints for speed), every kind of reference rewrite, usage counting, merge messages, the 0.13 upgrade, that every form and script action has a handler, and the Public API under both sets of names.
+- `tests/quarantine.php` (run by `tests/run.php`): the log and the quarantine against a real folder and an SQLite stand-in for the database: move and exact restore, a name taken meanwhile, every failure rolled back (log can't be written, bin refused, symlink, path outside uploads), WordPress's own Restore and Delete permanently, undo with a row edited since, expiry, undo of a run, the move of pre-0.16 undo records, disk clean-up of all four kinds and its undo, CSV cells.
 - `tests/upgrade.php`: the shared one-time upgrade, with its own WordPress stand-ins.
 - `tests/telemetry.php`: the shared consent steps for usage statistics, with their own WordPress stand-ins: what is shared after each answer, and that a count added later waits for its own yes.
 - CI: PHP 7.4 and 8.4 syntax, the tests, PHPCompatibility 7.4+, WordPress Plugin Check on the packaged build.
-- Staging (haydeno6.sg-host.com) before each minor release: update over the previous version, scan, merge in Safe mode, undo, and check every handler rejects a missing nonce.
+- Staging (haydeno6.sg-host.com) before each minor release: update over the previous version, scan, merge in Safe mode and to quarantine, undo, delete for good, and check every handler rejects a missing nonce.

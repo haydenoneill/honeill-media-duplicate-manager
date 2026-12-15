@@ -72,7 +72,7 @@ trait Honeill_MDM_Overview
         return $stored !== '' ? (int) $stored : self::attachment_bytes($id);
     }
 
-    /** Attachments of every type (not just images) that haven't got $meta_key yet. */
+    /** Attachments of every type (not just images) that haven't got $meta_key yet. Not those in the bin, which is where quarantined copies are. */
     private static function get_attachments_without(string $meta_key, int $limit): array
     {
         global $wpdb;
@@ -80,7 +80,7 @@ trait Honeill_MDM_Overview
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Batched scan query; progress must reflect live data.
         return array_map('absint', $wpdb->get_col($wpdb->prepare(
             "SELECT p.ID FROM {$wpdb->posts} p
-            WHERE p.post_type = 'attachment'
+            WHERE p.post_type = 'attachment' AND p.post_status <> 'trash'
                 AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key = %s)
             ORDER BY p.ID ASC LIMIT %d",
             $meta_key,
@@ -93,7 +93,7 @@ trait Honeill_MDM_Overview
         global $wpdb;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live count for the overview.
-        return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'attachment'");
+        return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'attachment' AND post_status <> 'trash'");
     }
 
     /** Measure the disk space of every attachment (fast: file sizes only). */
@@ -304,6 +304,10 @@ trait Honeill_MDM_Overview
             }
             self::render_stat(__('Uploads folder', 'honeill-media-duplicate-manager'), size_format($uploads, 1) ?: '0 B', __('every file, from the Disk Usage tab', 'honeill-media-duplicate-manager'));
         }
+        $held = self::quarantine_totals();
+        if ($held['entries'] > 0) {
+            self::render_stat(__('In quarantine', 'honeill-media-duplicate-manager'), size_format($held['bytes'], 1) ?: '0 B', __('freed when deleted for good: see the Clean-up Log', 'honeill-media-duplicate-manager'));
+        }
         self::render_stat(__('Freed by this plugin', 'honeill-media-duplicate-manager'), size_format((int) get_option(self::OPT_FREED, 0), 1) ?: '0 B', __('running total', 'honeill-media-duplicate-manager'));
         echo '</div>';
         self::render_rescan_form(
@@ -359,26 +363,21 @@ trait Honeill_MDM_Overview
     {
         $history = self::cleanup_history();
         $month = self::cleanup_totals(time() - 30 * DAY_IN_SECONDS);
-        $labels = array(
-            'merge' => __('Duplicates merged', 'honeill-media-duplicate-manager'),
-            'repoint' => __('Duplicates repointed (files kept)', 'honeill-media-duplicate-manager'),
-            'unused' => __('Unused media deleted', 'honeill-media-duplicate-manager'),
-            'thumbnails' => __('Imported thumbnails cleaned up', 'honeill-media-duplicate-manager'),
-        );
+        $labels = self::log_types();
 
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Clean-up history', 'honeill-media-duplicate-manager') . '</h2>';
         if (!$history) {
-            echo '<p class="honeill-mdm-muted">' . esc_html__('Nothing cleaned up yet. Each merge, unused-media deletion and thumbnail clean-up will be listed here with the space it freed.', 'honeill-media-duplicate-manager') . '</p></section>';
+            echo '<p class="honeill-mdm-muted">' . esc_html__('Nothing cleaned up yet. Each merge, unused-media removal and thumbnail clean-up will be counted here; the Clean-up Log lists every one, and is where to undo it.', 'honeill-media-duplicate-manager') . '</p></section>';
             return;
         }
         echo '<div class="honeill-mdm-stats">';
         /* translators: %s: number of clean-ups. */
-        self::render_stat(__('Freed in the last 30 days', 'honeill-media-duplicate-manager'), size_format($month['bytes'], 1) ?: '0 B', sprintf(_n('%s clean-up', '%s clean-ups', $month['runs'], 'honeill-media-duplicate-manager'), number_format_i18n($month['runs'])));
+        self::render_stat(__('Cleaned up in the last 30 days', 'honeill-media-duplicate-manager'), size_format($month['bytes'], 1) ?: '0 B', sprintf(_n('%s clean-up', '%s clean-ups', $month['runs'], 'honeill-media-duplicate-manager'), number_format_i18n($month['runs'])));
         self::render_stat(__('Records removed in the last 30 days', 'honeill-media-duplicate-manager'), number_format_i18n($month['count']), '');
         echo '</div>';
         echo '<div class="honeill-mdm-scroll" role="region" tabindex="0" aria-label="' . esc_attr__('Latest clean-ups', 'honeill-media-duplicate-manager') . '"><table class="widefat striped"><caption class="screen-reader-text">' . esc_html__('Latest clean-ups, newest first', 'honeill-media-duplicate-manager') . '</caption><thead><tr>';
-        echo '<th scope="col">' . esc_html__('When', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('What', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Records', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Space freed', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('By', 'honeill-media-duplicate-manager') . '</th></tr></thead><tbody>';
+        echo '<th scope="col">' . esc_html__('When', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('What', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Records', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Space', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('By', 'honeill-media-duplicate-manager') . '</th></tr></thead><tbody>';
         foreach (array_slice($history, 0, 10) as $entry) {
             $user = !empty($entry['user']) ? get_userdata((int) $entry['user']) : false;
             echo '<tr><td>' . esc_html(wp_date(get_option('date_format') . ' ' . get_option('time_format'), (int) $entry['time'])) . '</td>';
@@ -387,7 +386,8 @@ trait Honeill_MDM_Overview
             echo '<td>' . esc_html(size_format((int) $entry['bytes'], 1) ?: '0 B') . '</td>';
             echo '<td>' . esc_html($user ? $user->display_name : '—') . '</td></tr>';
         }
-        echo '</tbody></table></div></section>';
+        echo '</tbody></table></div>';
+        echo '<p><a href="' . esc_url(self::admin_url('log')) . '">' . esc_html__('Open the Clean-up Log to see each one, or to undo it', 'honeill-media-duplicate-manager') . '</a></p></section>';
     }
 
     /**
