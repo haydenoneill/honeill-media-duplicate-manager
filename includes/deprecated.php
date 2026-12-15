@@ -26,3 +26,32 @@ foreach (array('merged', 'cleaned') as $honeill_mdm_name) {
     }, 10, 3);
 }
 unset($honeill_mdm_name);
+
+/**
+ * Notes that something on the site used one of these names today, so the old names are only removed
+ * once nobody relies on them. The date only — never which name, what used it or how often — and only
+ * when the site agreed to share this feature count. Both options it reads load with the others, so a
+ * site that shares nothing pays no database query. Nothing here touches how the old names are answered.
+ */
+function honeill_mdm_note_old_name() {
+    $today = gmdate('Ymd');
+    if (get_option('honeill_mdm_old_names_day', '') !== $today && Honeill_MDM_Telemetry::shares_list(2)) {
+        update_option('honeill_mdm_old_names_day', $today, true);
+    }
+}
+
+// The old hooks callbacks are still attached to: WordPress announces each use. The class's earlier name
+// can't be seen this way (an alias leaves no trace), so the count says nothing about it.
+add_action('deprecated_hook_run', static function ($name) {
+    if (strpos((string) $name, 'honeill_media_duplicate_manager_') === 0) {
+        honeill_mdm_note_old_name();
+    }
+});
+
+// The feature count itself: yes or no for the last 30 days.
+add_filter('honeill_mdm_telemetry_metrics', static function ($metrics) {
+    if (!Honeill_MDM_Telemetry::shares_list(2)) {
+        return $metrics;
+    }
+    return array_merge((array) $metrics, array('old_names' => (string) get_option('honeill_mdm_old_names_day', '') > gmdate('Ymd', time() - 30 * DAY_IN_SECONDS)));
+});

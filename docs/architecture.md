@@ -80,6 +80,7 @@ Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cl
 | Option | `honeill_mdm_disk_extra`, `honeill_mdm_large_video` | What the disk measurement notes besides sizes (sizes no longer registered, originals beside scaled copies); the size over which a video is pointed out |
 | Option | `honeill_mdm_version`, `honeill_mdm_upgraded` | The two upgrade markers (see below) |
 | Option | `honeill_mdm_log_level`, `_log_db`, `_telemetry`, `_telemetry_counts`, `_telemetry_counts_list`, `_telemetry_counts_asked`, `_telemetry_forget`, `_install_id` | The shared logger and telemetry (`_counts_list` is which list of feature counts the site agreed to, `_counts_asked` the newest list it has answered about) |
+| Option | `honeill_mdm_old_names_day` | The day (a date, nothing else) an action or filter under a name from before 0.14.0 last ran with something attached to it. Written only on a site that shares that feature count |
 | Table | `{prefix}honeill_mdm_log` | Diagnostics, 30 days and 1,000 rows |
 | Transients | `honeill_mdm_overview`, `honeill_mdm_usage_{id}`, `honeill_mdm_message_{user}` | Caches and one-shot notices |
 | Cron | `honeill_mdm_prune` (daily: diagnostics, and quarantine whose time is up), `honeill_mdm_purge` (single), `_telemetry_send`, `_telemetry_forget` | |
@@ -145,9 +146,22 @@ Decision record: workspace ADR 0016.
 Every code name uses the `honeill_mdm_` prefix (`Honeill_MDM…` / `HONEILL_MDM_`, `honeill-mdm-`, `honeillMdm`), as workspace ADR 0013 and standard §8.1 set out. It took two steps:
 
 1. **0.13.0, generic `honeill_` names.** `Honeill_MDM::maybe_upgrade()` runs on admin pages, keyed on `honeill_mdm_version`: it moves settings and every attachment's scan meta to the plugin's own names, and gives a site that already used the plugin the old delete-mode default.
-2. **0.14.0, long `honeill_media_duplicate_manager_` names.** `honeill_mdm_upgrade()` in `includes/upgrade.php` (the routine shared by all five plugins) runs at the top of the main file on every request, keyed on `honeill_mdm_upgraded`: it moves the diagnostics and usage statistics options, user meta and scheduled events, renames the diagnostics table, and makes sure the log level option exists and is autoloaded. Every step checks before it acts, so a second run changes nothing.
+2. **0.14.0, long `honeill_media_duplicate_manager_` names.** `honeill_mdm_upgrade()` in `includes/upgrade.php` (the routine shared by all five plugins) runs at the top of the main file on every request, keyed on `honeill_mdm_upgraded`: it moves the diagnostics and usage statistics options, user meta and scheduled events, renames the diagnostics table, and makes sure the log level option and the day an old name was last used (`honeill_mdm_old_names_day`) exist and are autoloaded. Every step checks before it acts, so a second run changes nothing.
 
 The same release renamed the CSS classes and data attributes from `honeill-…` to `honeill-mdm-…` (in the PHP, the stylesheet and the script together), and the main class from `Honeill_Media_Duplicate_Manager` to `Honeill_MDM`. `includes/deprecated.php` keeps the old class name (`class_alias`) and the old action and filter names working.
+
+## Feature counts
+
+Sent with the weekly report only when the site shares feature counts (`Honeill_MDM_Telemetry::shares_counts()`). The counts are numbered lists in the main file's `boot()` call, in the order they were added. A site's yes covers the lists it was shown: when a version adds one, the site is asked once more and `shares_list( n )` stays false for the new list until it agrees (standard §8.1).
+
+| List | Count | How it is worked out |
+|---|---|---|
+| 1 | `images_indexed`, `cleanups_30d`, `records_removed_30d`, `bytes_freed_30d`, `bytes_freed_total`, `delete_mode`, `image_library` | `Honeill_MDM::telemetry_metrics()` in `includes/overview.php` |
+| 2 (0.18.0) | `old_names` | Yes when an action or filter under a name from before 0.14.0 ran in the last 30 days with a callback attached (`honeill_mdm_old_names_day`, a date) |
+
+Nothing is written for a count the site hasn't agreed to. `includes/deprecated.php` notes old names without touching how they are answered: WordPress's `deprecated_hook_run` action fires each time an old action or filter is run for a callback still attached to it, and the count is added to the report by a filter on `honeill_mdm_telemetry_metrics`.
+
+**Known limit:** the class's earlier name, `Honeill_Media_Duplicate_Manager`, is a `class_alias`, and a call through an alias leaves no trace, so `old_names` says nothing about it. Keep the alias until a major release whatever the count says.
 
 ## Help
 
@@ -161,5 +175,6 @@ The shared telemetry file keeps its few layout styles and its one-line dismiss s
 - `tests/quarantine.php` (run by `tests/run.php`): the log and the quarantine against a real folder and an SQLite stand-in for the database: move and exact restore, a name taken meanwhile, every failure rolled back (log can't be written, bin refused, symlink, path outside uploads), WordPress's own Restore and Delete permanently, undo with a row edited since, expiry, undo of a run, the move of pre-0.16 undo records, disk clean-up of all four kinds and its undo, CSV cells.
 - `tests/upgrade.php`: the shared one-time upgrade, with its own WordPress stand-ins.
 - `tests/telemetry.php`: the shared consent steps for usage statistics, with their own WordPress stand-ins: what is shared after each answer, and that a count added later waits for its own yes.
+- `tests/old-names.php`: the old-names feature count, with hooks that behave as WordPress's do: nothing is noted or sent before the site agrees, an old action or filter with a callback attached notes the day (and only the day), and a name nothing is attached to notes nothing.
 - CI: PHP 7.4 and 8.4 syntax, the tests, PHPCompatibility 7.4+, WordPress Plugin Check on the packaged build.
 - Staging (haydeno6.sg-host.com) before each minor release: update over the previous version, scan, merge in Safe mode and to quarantine, undo, delete for good, and check every handler rejects a missing nonce.

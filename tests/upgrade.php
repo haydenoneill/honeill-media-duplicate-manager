@@ -149,5 +149,13 @@ if ($old_counts !== false) {
     honeill_mdm_upgrade();
     check('upgrade: a yes saved under the old name is moved first, then recorded as the first list', get_option('honeill_mdm_telemetry_counts') === 'yes' && get_option('honeill_mdm_telemetry_counts_list') === 1);
 }
+$GLOBALS['options'] = array('honeill_mdm_upgraded' => '0.17.0');
+$GLOBALS['upgrade_autoload'] = array();
+honeill_mdm_upgrade();
+$loaded = wp_load_alloptions();
+check('upgrade: the day an old name was last used exists, is empty and loads with the others', isset($loaded['honeill_mdm_old_names_day'], $loaded['honeill_mdm_telemetry_counts_list']) && $loaded['honeill_mdm_old_names_day'] === '');
+$GLOBALS['options'] = array('honeill_mdm_upgraded' => '0.17.0', 'honeill_mdm_old_names_day' => '20261201');
+honeill_mdm_upgrade();
+check('upgrade: a day already noted is kept', get_option('honeill_mdm_old_names_day') === '20261201');
 
 exit($failures ? 1 : 0);
