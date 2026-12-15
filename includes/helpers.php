@@ -53,6 +53,10 @@ trait Honeill_MDM_Helpers
         if (!self::log_ready()) {
             return; // tried again on the next admin page, and the Clean-up Log tab says what is wrong
         }
+        // 0.17.0: results an earlier version stored are taken to be this site's, so a later copy of the site is noticed.
+        if (self::count_meta_rows(self::SHA_META) + self::count_meta_rows(self::VISUAL_META) > 0) {
+            self::mark_scanned_here();
+        }
         update_option(self::OPT_VERSION, self::VERSION);
     }
 
@@ -115,7 +119,7 @@ trait Honeill_MDM_Helpers
         if (get_post_type((int) $post_id) !== 'attachment') {
             return;
         }
-        foreach (array(self::SHA_META, self::FSIZE_META, self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META, self::USAGE_META, self::BYTES_META, self::VARIANT_META) as $key) {
+        foreach (array(self::SHA_META, self::FSIZE_META, self::STAT_META, self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META, self::USAGE_META, self::BYTES_META, self::VARIANT_META) as $key) {
             delete_post_meta((int) $post_id, $key);
         }
         delete_transient('honeill_mdm_usage_' . (int) $post_id);
@@ -201,6 +205,13 @@ trait Honeill_MDM_Helpers
     {
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified by verify_action()/check_admin_referer() before this runs.
         return isset($_POST[$key]) ? sanitize_text_field(wp_unslash($_POST[$key])) : $default;
+    }
+
+    /** A text area's lines. */
+    private static function post_lines(string $key): string
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified by verify_action()/check_admin_referer() before this runs.
+        return isset($_POST[$key]) ? sanitize_textarea_field(wp_unslash($_POST[$key])) : '';
     }
 
     private static function post_flag(string $key): bool

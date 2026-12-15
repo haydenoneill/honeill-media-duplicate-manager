@@ -1,4 +1,4 @@
-/* Media Duplicate Manager — admin interactions */
+/* Media Duplicate Manager — admin interactions: group cards, merging, the dialog and the helpers the rest share */
 (function () {
 	'use strict';
 
@@ -21,6 +21,122 @@
 		if (window.wp && window.wp.a11y && window.wp.a11y.speak) {
 			window.wp.a11y.speak(message, 'polite');
 		}
+	}
+
+	// One dialog for every question, in place of the browser's own pop-ups: a browser can be told to stop
+	// showing those, after which each action would silently do nothing. Resolves true for yes. With
+	// "statement" there is nothing to decide: the message is shown with one button.
+	function ask(message, opener, statement) {
+		var dialog = document.querySelector('dialog.honeill-mdm-confirm');
+		if (!dialog || typeof dialog.showModal !== 'function') {
+			if (statement) {
+				window.alert(message);
+				return Promise.resolve(false);
+			}
+			return Promise.resolve(window.confirm(message));
+		}
+		return new Promise(function (resolve) {
+			var yes = dialog.querySelector('.honeill-mdm-confirm__yes');
+			var no = dialog.querySelector('.honeill-mdm-confirm__no');
+			var answer = false;
+
+			function onYes() {
+				answer = true;
+				dialog.close();
+			}
+
+			function onNo() {
+				dialog.close();
+			}
+
+			function onClose() {
+				yes.removeEventListener('click', onYes);
+				no.removeEventListener('click', onNo);
+				dialog.removeEventListener('close', onClose);
+				if (opener && document.body.contains(opener) && !opener.disabled) {
+					opener.focus();
+				}
+				resolve(answer);
+			}
+
+			dialog.querySelector('.honeill-mdm-confirm__text').textContent = message;
+			yes.hidden = !!statement;
+			no.textContent = no.getAttribute(statement ? 'data-ok' : 'data-cancel');
+			yes.addEventListener('click', onYes);
+			no.addEventListener('click', onNo);
+			dialog.addEventListener('close', onClose);
+			dialog.showModal();
+			no.focus();
+		});
+	}
+
+	// A submit button named "submit" hides the form's own submit(), so it is called from the prototype.
+	function plainSubmit(form) {
+		window.HTMLFormElement.prototype.submit.call(form);
+	}
+
+	// What a form asks before it is sent: null for nothing.
+	function questionFor(form) {
+		var n;
+		if (form.classList.contains('honeill-mdm-merge-form')) {
+			n = countTicked(form);
+			if (n < 1) {
+				return { text: t(L.nothingPicked), statement: true };
+			}
+			return { text: L.deleteMode === 'repoint' ? format(L.confirmRepoint, n) : format(L.confirmDelete, n, L.quarantineDays) };
+		}
+		if (form.classList.contains('honeill-mdm-dismiss-form')) {
+			return { text: t(L.confirmDismiss) };
+		}
+		if (form.classList.contains('honeill-mdm-unused-form')) {
+			n = form.querySelectorAll('input[name="ids[]"]:checked').length;
+			if (n < 1) {
+				return { text: t(L.selectUnused), statement: true };
+			}
+			return { text: format(L.confirmUnused, n, L.quarantineDays) };
+		}
+		return form.hasAttribute('data-confirm') ? { text: form.getAttribute('data-confirm') } : null;
+	}
+
+	// Asked once, for every form, before the form's own handler sees the submit. After a yes the form is
+	// sent again and let through.
+	document.addEventListener('submit', function (e) {
+		var form = e.target;
+		if (!form || !form.closest || !form.closest('.honeill-mdm-wrap')) {
+			return;
+		}
+		var question = questionFor(form);
+		if (!question) {
+			return;
+		}
+		if (form.honeillMdmAgreed) {
+			form.honeillMdmAgreed = false;
+			return;
+		}
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		var button = e.submitter || form.querySelector('[type="submit"]');
+		ask(question.text, button, question.statement).then(function (yes) {
+			if (!yes) {
+				return;
+			}
+			form.honeillMdmAgreed = true;
+			if (typeof form.requestSubmit === 'function') {
+				form.requestSubmit(button && button.form === form ? button : undefined);
+			} else {
+				plainSubmit(form);
+			}
+		});
+	}, true);
+
+	function humanBytes(bytes) {
+		var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+		var i = 0;
+		while (bytes >= 1024 && i < units.length - 1) {
+			bytes /= 1024;
+			i++;
+		}
+		return (i ? bytes.toFixed(1) : String(bytes)) + ' ' + units[i];
 	}
 
 	// Disabling the focused button would drop keyboard focus to the page; move it to the nearest status message.
@@ -159,6 +275,7 @@
 			var compare = card.querySelector('.honeill-mdm-compare-open');
 
 			card.classList.toggle('is-master', isMaster);
+			markCard(card, isMaster, del);
 			if (compare) {
 				compare.hidden = isMaster;
 			}
@@ -184,6 +301,23 @@
 		});
 	}
 
+	// In words, on the card: the master, a copy that will be merged, or one that stays as it is.
+	function markCard(card, isMaster, box) {
+		var role = card.querySelector('.honeill-mdm-card__role');
+		var merging = !isMaster && box && box.checked;
+		card.classList.toggle('is-merging', !!merging);
+		if (role) {
+			role.textContent = t(isMaster ? L.roleMaster : (merging ? L.roleMerge : L.roleStay));
+		}
+	}
+
+	function markCards(form) {
+		var master = masterCard(form);
+		form.querySelectorAll('.honeill-mdm-card').forEach(function (card) {
+			markCard(card, card === master, card.querySelector('input[name="merge_ids[]"]'));
+		});
+	}
+
 	function countTicked(form) {
 		return form.querySelectorAll('input[name="merge_ids[]"]:checked').length;
 	}
@@ -199,6 +333,7 @@
 		form.querySelectorAll('input[name="merge_ids[]"]').forEach(function (box) {
 			box.checked = !box.disabled;
 		});
+		markCards(form);
 	}
 
 	// The totals so far go back with the next request, so the final message covers the whole merge.
@@ -264,6 +399,7 @@
 		// A ticked card cannot also be the master.
 		form.querySelectorAll('input[name="merge_ids[]"]').forEach(function (box) {
 			box.addEventListener('change', function () {
+				markCards(form);
 				if (!box.checked) {
 					return;
 				}
@@ -290,6 +426,7 @@
 						box.checked = true;
 					}
 				});
+				markCards(form);
 			});
 		}
 
@@ -299,6 +436,7 @@
 				form.querySelectorAll('input[name="merge_ids[]"]').forEach(function (box) {
 					box.checked = false;
 				});
+				markCards(form);
 			});
 		}
 
@@ -318,7 +456,7 @@
 					return;
 				}
 				if (countTicked(form) < 1) {
-					window.alert(t(L.nothingPicked));
+					ask(t(L.nothingPicked), previewButton, true);
 					return;
 				}
 				var status = form.querySelector('.honeill-mdm-merge-status');
@@ -347,17 +485,6 @@
 		}
 
 		form.addEventListener('submit', function (e) {
-			var n = countTicked(form);
-			if (n < 1) {
-				e.preventDefault();
-				window.alert(t(L.nothingPicked));
-				return;
-			}
-			var msg = L.deleteMode === 'repoint' ? format(L.confirmRepoint, n) : format(L.confirmDelete, n, L.quarantineDays);
-			if (!window.confirm(msg)) {
-				e.preventDefault();
-				return;
-			}
 			if (!window.fetch || !window.FormData) {
 				return; // plain form post
 			}
@@ -392,10 +519,6 @@
 
 	function initDismissForm(form) {
 		form.addEventListener('submit', function (e) {
-			if (!window.confirm(t(L.confirmDismiss))) {
-				e.preventDefault();
-				return;
-			}
 			if (!window.fetch || !window.FormData) {
 				return;
 			}
@@ -421,13 +544,30 @@
 		});
 	}
 
+	// One item after another, with a Stop button beside the status line: what has been done stays done.
 	function runInSequence(items, step, status, label) {
 		var done = 0;
 		var failed = 0;
+		var freed = 0;
+		var stopped = false;
 		var total = items.length;
+		var stop = document.createElement('button');
+
+		stop.type = 'button';
+		stop.className = 'button';
+		stop.textContent = t(L.scanStop);
+		stop.addEventListener('click', function () {
+			stopped = true;
+			disable(stop);
+		});
+		status.insertAdjacentElement('beforebegin', stop);
+
 		return items.reduce(function (chain, item) {
 			return chain.then(function () {
-				status.textContent = format(label, done + failed + 1, total);
+				if (stopped) {
+					return null;
+				}
+				status.textContent = format(label, done + failed + 1, total) + (freed ? ' ' + t(L.freedSoFar).replace('%s', humanBytes(freed)) : '');
 				return step(item).then(
 					function (result) {
 						if (result && result.result && result.result.done === 0) {
@@ -435,6 +575,7 @@
 						} else {
 							done++;
 						}
+						freed += result && result.result && result.result.freed ? result.result.freed : 0;
 					},
 					function () {
 						failed++;
@@ -442,7 +583,8 @@
 				);
 			});
 		}, Promise.resolve()).then(function () {
-			return { done: done, failed: failed };
+			stop.remove();
+			return { done: done, failed: failed, stopped: stopped };
 		});
 	}
 
@@ -460,11 +602,11 @@
 			});
 		});
 
-		function noSelection(groups) {
+		function noSelection(groups, opener) {
 			if (groups.length) {
 				return false;
 			}
-			window.alert(t(L.selectGroups));
+			ask(t(L.selectGroups), opener, true);
 			return true;
 		}
 
@@ -472,256 +614,53 @@
 		if (merge) {
 			merge.addEventListener('click', function () {
 				var groups = selectedGroups();
-				if (noSelection(groups) || !window.confirm(format(L.deleteMode === 'repoint' ? L.confirmBulkRepoint : L.confirmBulkMerge, groups.length, L.quarantineDays))) {
+				if (noSelection(groups, merge)) {
 					return;
 				}
-				disable(merge);
-				var run = newRun();
-				runInSequence(groups, function (section) {
-					var form = section.querySelector('.honeill-mdm-merge-form');
-					useSuggested(form);
-					return mergeForm(form, run);
-				}, status, L.mergingGroup).then(function (totals) {
-					merge.disabled = false;
-					status.textContent = '';
-					notice(format(L.bulkMerged, totals.done, totals.failed), totals.failed ? 'warning' : 'success');
+				ask(format(L.deleteMode === 'repoint' ? L.confirmBulkRepoint : L.confirmBulkMerge, groups.length, L.quarantineDays), merge).then(function (yes) {
+					if (yes) {
+						go();
+					}
 				});
+
+				function go() {
+					disable(merge);
+					var run = newRun();
+					runInSequence(groups, function (section) {
+						var form = section.querySelector('.honeill-mdm-merge-form');
+						useSuggested(form);
+						return mergeForm(form, run);
+					}, status, L.mergingGroup).then(function (totals) {
+						merge.disabled = false;
+						status.textContent = '';
+						notice(format(L.bulkMerged, totals.done, totals.failed), totals.failed ? 'warning' : 'success');
+					});
+				}
 			});
 		}
 
 		var dismiss = bar.querySelector('.honeill-mdm-bulk-dismiss');
 		dismiss.addEventListener('click', function () {
 			var groups = selectedGroups();
-			if (noSelection(groups) || !window.confirm(format(L.confirmBulkDismiss, groups.length))) {
+			if (noSelection(groups, dismiss)) {
 				return;
 			}
-			disable(dismiss);
-			runInSequence(groups, function (section) {
-				return dismissForm(section.querySelector('.honeill-mdm-dismiss-form'));
-			}, status, L.keepingGroup).then(function (totals) {
-				dismiss.disabled = false;
-				status.textContent = '';
-				notice(format(L.bulkKept, totals.done, totals.failed), totals.failed ? 'warning' : 'success');
-			});
-		});
-
-		var mergeAll = bar.querySelector('.honeill-mdm-merge-all');
-		if (mergeAll) {
-			mergeAll.addEventListener('click', function () {
-				if (!window.confirm(L.deleteMode === 'repoint' ? t(L.confirmMergeAllRepoint) : format(L.confirmMergeAll, L.quarantineDays))) {
-					return;
+			ask(format(L.confirmBulkDismiss, groups.length), dismiss).then(function (yes) {
+				if (yes) {
+					go();
 				}
-				disable(mergeAll);
-				var run = newRun();
-				var handled = [];
-				var merged = 0;
-				var incomplete = 0;
-				var resume = null;
-
-				function next() {
-					var body = { _wpnonce: bar.getAttribute('data-merge-all-nonce'), skip: handled, run: run };
-					if (resume) {
-						body.resume_keep = resume.keep;
-						body.resume_ids = resume.ids;
-						body.resume_signature = resume.signature;
-						carryTotals(body, resume.result);
-					}
-					return post('honeill_mdm_merge_all', body).then(function (data) {
-						if (data.finished) {
-							return null;
-						}
-						if (data.resume) {
-							resume = data.resume;
-							resume.result = data.result || {};
-							status.textContent = format(L.mergeAllProgress, handled.length, data.remaining);
-							return next();
-						}
-						resume = null;
-						handled.push(data.signature);
-						merged += data.result ? data.result.done : 0;
-						if (data.type !== 'success') {
-							incomplete++;
-						}
-						document.querySelectorAll('.honeill-mdm-group').forEach(function (section) {
-							if (section.getAttribute('data-signature') === data.signature && data.result && data.result.done > 0) {
-								section.remove();
-							}
-						});
-						status.textContent = format(L.mergeAllProgress, handled.length, data.remaining);
-						return next();
-					});
-				}
-
-				next()
-					.then(function () {
-						status.textContent = format(L.mergeAllDone, merged, incomplete);
-						window.setTimeout(function () {
-							window.location.reload();
-						}, 2000);
-					})
-					.catch(function (error) {
-						mergeAll.disabled = false;
-						notice(error.message, 'error');
-					});
 			});
-		}
-	}
 
-	/* ------------------------------------------------------------------
-	 * Imported thumbnails
-	 * ---------------------------------------------------------------- */
-
-	// Family actions: sent in the background; the family disappears once its records are gone.
-	function initAjaxForm(form) {
-		form.addEventListener('submit', function (e) {
-			if (form.hasAttribute('data-confirm') && !window.confirm(form.getAttribute('data-confirm'))) {
-				e.preventDefault();
-				return;
-			}
-			if (!window.fetch || !window.FormData) {
-				return;
-			}
-			e.preventDefault();
-			var button = form.querySelector('[type="submit"]');
-			if (button) {
-				disable(button);
-			}
-			var send = function () {
-				return post(form.getAttribute('data-ajax-action'), new window.FormData(form)).then(function (result) {
-					// A big family is done over several requests.
-					return result.more ? send() : result;
+			function go() {
+				disable(dismiss);
+				runInSequence(groups, function (section) {
+					return dismissForm(section.querySelector('.honeill-mdm-dismiss-form'));
+				}, status, L.keepingGroup).then(function (totals) {
+					dismiss.disabled = false;
+					status.textContent = '';
+					notice(format(L.bulkKept, totals.done, totals.failed), totals.failed ? 'warning' : 'success');
 				});
-			};
-			send()
-				.then(function (result) {
-					notice(result.message, result.type);
-					var section = form.closest('.honeill-mdm-group');
-					if (result.remove) {
-						removeGroup(section);
-					} else if (form.querySelector('input[name="task"][value="regenerate"]')) {
-						var warning = section ? section.querySelector('.honeill-mdm-card__warning') : null;
-						if (warning) {
-							warning.remove();
-						}
-						form.remove();
-					}
-				})
-				.catch(function (error) {
-					notice(error.message, 'error');
-				})
-				.then(function () {
-					if (button && document.body.contains(button)) {
-						button.disabled = false;
-					}
-				});
-		});
-	}
-
-	function initThumbsBulk(bar) {
-		if (!window.fetch || !window.FormData) {
-			bar.hidden = true;
-			return;
-		}
-		var status = bar.querySelector('.honeill-mdm-bulk__status');
-		bar.querySelectorAll('.honeill-mdm-thumbs-all').forEach(function (button) {
-			button.addEventListener('click', function () {
-				var task = button.getAttribute('data-task');
-				var confirmText = { regenerate: L.confirmThumbsRegenerate, keep: L.confirmThumbsKeep, del: L.confirmThumbsDelete };
-				if (!window.confirm(t(confirmText[task === 'delete' ? 'del' : task]))) {
-					return;
-				}
-				bar.querySelectorAll('button').forEach(function (b) {
-					disable(b);
-				});
-				var handled = [];
-				var run = newRun();
-
-				function next() {
-					return post('honeill_mdm_thumbnails_next', { _wpnonce: bar.getAttribute('data-nonce'), task: task, skip: handled, run: run }).then(function (data) {
-						if (data.finished) {
-							return null;
-						}
-						if (!data.more) {
-							handled.push(data.parent);
-						}
-						if (data.remove) {
-							document.querySelectorAll('.honeill-mdm-family').forEach(function (section) {
-								if (section.getAttribute('data-parent') === data.parent) {
-									section.remove();
-								}
-							});
-						}
-						status.textContent = format(L.thumbsProgress, handled.length, data.remaining);
-						return next();
-					});
-				}
-
-				next()
-					.then(function () {
-						status.textContent = format(L.thumbsDone, handled.length);
-						window.setTimeout(function () {
-							window.location.reload();
-						}, 2000);
-					})
-					.catch(function (error) {
-						bar.querySelectorAll('button').forEach(function (b) {
-							b.disabled = false;
-						});
-						notice(error.message, 'error');
-					});
-			});
-		});
-	}
-
-	/* ------------------------------------------------------------------
-	 * Unused media
-	 * ---------------------------------------------------------------- */
-
-	function initUnused(form) {
-		var all = form.querySelector('.honeill-mdm-unused-all');
-		if (all) {
-			all.addEventListener('change', function () {
-				form.querySelectorAll('input[name="ids[]"]').forEach(function (box) {
-					box.checked = all.checked;
-				});
-			});
-		}
-		form.addEventListener('submit', function (e) {
-			var n = form.querySelectorAll('input[name="ids[]"]:checked').length;
-			if (n < 1) {
-				e.preventDefault();
-				window.alert(t(L.selectUnused));
-				return;
 			}
-			if (!window.confirm(format(L.confirmUnused, n, L.quarantineDays))) {
-				e.preventDefault();
-				return;
-			}
-			if (!window.fetch || !window.FormData) {
-				return;
-			}
-			e.preventDefault();
-			var button = form.querySelector('[type="submit"]');
-			disable(button);
-			post('honeill_mdm_delete_unused', new window.FormData(form))
-				.then(function (result) {
-					(result.deleted || []).forEach(function (id) {
-						var row = form.querySelector('tr[data-id="' + parseInt(id, 10) + '"]');
-						if (row) {
-							row.remove();
-						}
-					});
-					notice(result.message, result.type);
-				})
-				.catch(function (error) {
-					notice(error.message, 'error');
-				})
-				.then(function () {
-					button.disabled = false;
-					if (all) {
-						all.checked = false;
-					}
-				});
 		});
 	}
 
@@ -796,241 +735,13 @@
 		});
 	}
 
-	/* ------------------------------------------------------------------
-	 * Everything else
-	 * ---------------------------------------------------------------- */
-
-	function initAutoScan() {
-		var form = document.querySelector('form[data-honeill-mdm-autosubmit="1"]');
-		if (!form) {
-			return;
-		}
-		var all = form.querySelector('[type="submit"][name="scan_all"]');
-		if (window.fetch && all) {
-			// Arrived from "Start again": run the scan in the background straight away. The flag and
-			// the notice leave the address, so reloading the page doesn't start it a second time.
-			var url = new URL(window.location.href);
-			url.searchParams.delete('honeill_mdm_auto');
-			url.searchParams.delete('honeill_mdm_notice');
-			window.history.replaceState(null, '', url.toString());
-			runBackgroundScan(form, all);
-			return;
-		}
-		// Without fetch: continue the "Scan all remaining" loop after the page reloads.
-		window.setTimeout(function () {
-			if (typeof form.requestSubmit === 'function') {
-				form.requestSubmit();
-			} else {
-				form.submit();
-			}
-		}, 500);
-	}
-
-	function initConfirmForms() {
-		document.querySelectorAll('form[data-confirm]:not(.honeill-mdm-ajax-form):not(.honeill-mdm-step-form)').forEach(function (form) {
-			form.addEventListener('submit', function (e) {
-				if (!window.confirm(form.getAttribute('data-confirm'))) {
-					e.preventDefault();
-				}
-			});
-		});
-	}
-
-	// A job the server does in short steps (undo a run, empty the quarantine, clean up the disk): the
-	// form is sent again and again until nothing is left, then the page reloads to show the result.
-	// Without fetch the form posts normally and does one step each time its button is pressed.
-	function initStepForms() {
-		document.querySelectorAll('.honeill-mdm-step-form').forEach(function (form) {
-			form.addEventListener('submit', function (e) {
-				if (form.hasAttribute('data-confirm') && !window.confirm(form.getAttribute('data-confirm'))) {
-					e.preventDefault();
-					return;
-				}
-				if (!window.fetch || !window.FormData) {
-					return;
-				}
-				e.preventDefault();
-				var status = form.querySelector('.honeill-mdm-scan-status');
-				var button = form.querySelector('[type="submit"]');
-				var body = new window.FormData(form);
-				var done = 0;
-				if (button) {
-					disable(button);
-				}
-				form.setAttribute('aria-busy', 'true');
-				if (status) {
-					status.textContent = t(L.stepWorking);
-				}
-
-				function step() {
-					return post(form.getAttribute('data-ajax-action'), body).then(function (data) {
-						done += data.count || 0;
-						if (data.left > 0 && !data.stalled) {
-							if (status) {
-								status.textContent = format(L.stepProgress, done, data.left);
-							}
-							return step();
-						}
-						return data;
-					});
-				}
-
-				step()
-					.then(function (data) {
-						form.removeAttribute('aria-busy');
-						if (data.type && data.type !== 'success') {
-							notice(data.message, data.type);
-						}
-						if (status) {
-							status.textContent = (data.message ? data.message + ' ' : '') + t(L.stepDone);
-						}
-						window.setTimeout(function () {
-							window.location.reload();
-						}, data.type && data.type !== 'success' ? 6000 : 1500);
-					})
-					.catch(function (error) {
-						form.removeAttribute('aria-busy');
-						if (button) {
-							button.disabled = false;
-						}
-						if (status) {
-							status.textContent = '';
-						}
-						notice(error.message, 'error');
-					});
-			});
-		});
-	}
-
-	// "Scan all" without reloading the page: time-boxed slices over admin-ajax, the progress bar and
-	// count updated in place, and one reload at the end to show the results. Without fetch, the
-	// button submits the form as before.
-	function initBackgroundScans() {
-		if (!window.fetch) {
-			return;
-		}
-		document.querySelectorAll('form[data-honeill-mdm-scan]').forEach(function (form) {
-			var all = form.querySelector('[type="submit"][name="scan_all"]');
-			if (!all) {
-				return;
-			}
-			all.addEventListener('click', function (e) {
-				e.preventDefault();
-				runBackgroundScan(form, all);
-			});
-		});
-	}
-
-	function runBackgroundScan(form, all) {
-		var status = form.querySelector('.honeill-mdm-scan-status');
-		var count = form.querySelector('.honeill-mdm-scan-count');
-		var bar = form.querySelector('.honeill-mdm-progress span');
-		var left = form.querySelector('.honeill-mdm-scan-remaining');
-		var nonce = form.querySelector('[name="_wpnonce"]');
-		var buttons = form.querySelectorAll('[type="submit"]');
-		var stopped = false;
-		var stop = document.createElement('button');
-
-		stop.type = 'button';
-		stop.className = 'button';
-		stop.textContent = t(L.scanStop);
-		stop.addEventListener('click', function () {
-			stopped = true;
-			disable(stop);
-		});
-		all.insertAdjacentElement('afterend', stop);
-		buttons.forEach(function (b) {
-			disable(b);
-		});
-		form.setAttribute('aria-busy', 'true');
-		if (status) {
-			status.textContent = t(L.scanRunning);
-		}
-
-		function finish(message) {
-			if (status) {
-				status.textContent = message;
-			}
-			buttons.forEach(function (b) {
-				b.disabled = false;
-			});
-			stop.remove();
-			form.removeAttribute('aria-busy');
-		}
-
-		function step() {
-			post('honeill_mdm_scan_step', { scan: form.getAttribute('data-honeill-mdm-scan'), _wpnonce: nonce ? nonce.value : '' })
-				.then(function (d) {
-					if (bar) {
-						bar.style.width = (d.total ? Math.floor((d.done / d.total) * 100) : 100) + '%';
-					}
-					if (count && count.getAttribute('data-label')) {
-						count.textContent = count.getAttribute('data-label').replace('%1$s', d.done.toLocaleString()).replace('%2$s', d.total.toLocaleString());
-					}
-					if (left && left.getAttribute('data-label')) {
-						left.textContent = left.getAttribute('data-label').replace('%s', d.remaining.toLocaleString());
-					}
-					if (d.remaining <= 0) {
-						if (status) {
-							status.textContent = t(L.scanDone);
-						}
-						var url = new URL(window.location.href);
-						url.searchParams.delete('honeill_mdm_auto');
-						url.searchParams.set('honeill_mdm_notice', 'scan_complete');
-						window.location.href = url.toString();
-						return;
-					}
-					if (stopped) {
-						finish(t(L.scanStopped));
-						return;
-					}
-					step();
-				})
-				.catch(function (err) {
-					finish(err.message);
-				});
-		}
-
-		step();
-	}
-
-	function initCopyButtons() {
-		document.querySelectorAll('[data-honeill-mdm-copy]').forEach(function (button) {
-			button.addEventListener('click', function () {
-				var field = document.getElementById(button.getAttribute('data-honeill-mdm-copy'));
-				var status = button.parentNode.querySelector('.honeill-mdm-copied');
-				var fallback = function () {
-					field.select();
-					document.execCommand('copy');
-					if (status) {
-						status.textContent = L.copied;
-					}
-				};
-				if (navigator.clipboard) {
-					navigator.clipboard.writeText(field.value).then(function () {
-						if (status) {
-							status.textContent = L.copied;
-						}
-					}, fallback);
-				} else {
-					fallback();
-				}
-			});
-		});
-	}
+	// What assets/admin-runs.js shares with this file.
+	window.honeillMdmUi = { L: L, t: t, format: format, newRun: newRun, speak: speak, ask: ask, disable: disable, notice: notice, post: post, humanBytes: humanBytes, removeGroup: removeGroup };
 
 	document.addEventListener('DOMContentLoaded', function () {
 		document.querySelectorAll('.honeill-mdm-merge-form').forEach(initMergeForm);
 		document.querySelectorAll('.honeill-mdm-dismiss-form').forEach(initDismissForm);
 		document.querySelectorAll('.honeill-mdm-bulk:not(.honeill-mdm-thumbs-bulk)').forEach(initBulk);
-		document.querySelectorAll('.honeill-mdm-thumbs-bulk').forEach(initThumbsBulk);
-		document.querySelectorAll('.honeill-mdm-ajax-form').forEach(initAjaxForm);
-		document.querySelectorAll('.honeill-mdm-unused-form').forEach(initUnused);
 		initCompare();
-		initConfirmForms();
-		initStepForms();
-		initCopyButtons();
-		initBackgroundScans();
-		initAutoScan();
 	});
 })();

@@ -514,13 +514,13 @@ trait Honeill_MDM_Disk_Clean
             return;
         }
         echo '<section class="honeill-mdm-panel">';
-        echo '<h2>' . esc_html__('Remove what was found', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<h2>' . esc_html__('Delete what was found', 'honeill-media-duplicate-manager') . '</h2>';
         if (self::get_delete_mode() !== 'delete') {
-            echo '<p class="honeill-mdm-muted">' . esc_html__('Safe mode is on (Settings), so nothing can be removed from here.', 'honeill-media-duplicate-manager') . '</p></section>';
+            echo '<p class="honeill-mdm-muted">' . esc_html__('Safe mode is on (Settings), so nothing can be deleted from here.', 'honeill-media-duplicate-manager') . '</p></section>';
             return;
         }
         echo '<p>' . esc_html__('Each file is looked up in the site\'s content first. A link to one of an image\'s leftover files is repointed to the nearest size the image still has; a file with no image behind it is left alone if anything links to it. The files then go to quarantine.', 'honeill-media-duplicate-manager') . ' ' . esc_html(self::quarantine_note()) . '</p>';
-        echo '<p class="honeill-mdm-card__warning">' . esc_html__('Only the site\'s content is looked at. A theme file, a stylesheet, another website or an email can also use a file, and nothing here can see that: look for missing images afterwards, and keep a backup.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p class="honeill-mdm-card__warning">' . esc_html__('Only the site\'s content is looked at. A theme file, a stylesheet, another website or an email can also use a file, and nothing here can see that: look for missing images afterwards.', 'honeill-media-duplicate-manager') . '</p>';
 
         $job = self::disk_clean_job();
         $kinds = self::disk_clean_kinds();
@@ -547,7 +547,7 @@ trait Honeill_MDM_Disk_Clean
                 echo '<p class="honeill-mdm-muted">' . esc_html__('None found.', 'honeill-media-duplicate-manager') . '</p>';
             } else {
                 /* translators: 1: what is being removed, 2: number of files and their size. */
-                self::render_disk_clean_form($kind, sprintf(__('Move to quarantine: %s', 'honeill-media-duplicate-manager'), self::files_and_size($found[$kind][0], $found[$kind][1])), sprintf(__('Move these to quarantine: %1$s (%2$s)? Links to them in the site\'s content are checked first.', 'honeill-media-duplicate-manager'), $label, self::files_and_size($found[$kind][0], $found[$kind][1])));
+                self::render_disk_clean_form($kind, sprintf(__('Delete: %s', 'honeill-media-duplicate-manager'), self::files_and_size($found[$kind][0], $found[$kind][1])), sprintf(__('Move these to quarantine: %1$s (%2$s)? Links to them in the site\'s content are checked first.', 'honeill-media-duplicate-manager'), $label, self::files_and_size($found[$kind][0], $found[$kind][1])));
             }
         }
         echo '</section>';

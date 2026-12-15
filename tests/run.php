@@ -721,7 +721,12 @@ check('only the quarantine ever deletes an attachment for good', $direct, array(
 
 // --- Every action a form or the page's script sends has a handler. -----------------------------------
 $php = implode('', array_map('file_get_contents', glob(dirname(__DIR__) . '/includes/*.php')));
-$js = file_get_contents(__DIR__ . '/../assets/admin.js');
+$cli = (string) file_get_contents(__DIR__ . '/../includes/cli.php');
+check('WP-CLI: wp honeill-mdm has stats, diagnostics, scan, merge and report (Public API)', array_map(static function ($command) use ($cli) { return (bool) preg_match('/public function ' . $command . '\(\$args, \$assoc\): void/', $cli); }, array('stats', 'diagnostics', 'scan', 'merge', 'report')), array(true, true, true, true, true));
+check('WP-CLI: a merge needs --exact, and asks unless --yes', array(strpos($cli, "isset(\$assoc['exact'])") !== false, strpos($cli, "WP_CLI::confirm('Merge them?', \$assoc)") !== false), array(true, true));
+check('the browser\'s own pop-ups are only the fallback of the one dialog', array(substr_count((string) file_get_contents(__DIR__ . '/../assets/admin.js') . (string) file_get_contents(__DIR__ . '/../assets/admin-runs.js'), 'window.confirm('), substr_count((string) file_get_contents(__DIR__ . '/../assets/admin.js') . (string) file_get_contents(__DIR__ . '/../assets/admin-runs.js'), 'window.alert(')), array(1, 1));
+check('a merged copy\'s title is noted in the log, and never treated as a change to undo', array(strpos((string) file_get_contents(__DIR__ . '/../includes/merge.php'), "self::add_part(\$entry, 'note', 'kept', \$old_id, 'title'") !== false, strpos((string) file_get_contents(__DIR__ . '/../includes/log.php'), "'note'") === false), array(true, true));
+$js = file_get_contents(__DIR__ . '/../assets/admin.js') . file_get_contents(__DIR__ . '/../assets/admin-runs.js');
 preg_match_all("/add_action\('admin_post_([a-z0-9_]+)'/", $php, $m);
 $posted = $m[1];
 preg_match_all("/add_action\('wp_ajax_([a-z0-9_]+)'/", $php, $m);

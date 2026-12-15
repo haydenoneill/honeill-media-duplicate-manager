@@ -19,32 +19,26 @@ trait Honeill_MDM_Thumbnails
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Batched scan query; progress must reflect live data.
-        return array_map('absint', $wpdb->get_col($wpdb->prepare(
-            "SELECT p.ID FROM {$wpdb->posts} p
+        $sql = "SELECT p.ID FROM {$wpdb->posts} p
             INNER JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
             WHERE p.post_type = 'attachment' AND p.post_mime_type LIKE %s AND f.meta_value REGEXP %s
-                AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} v WHERE v.post_id = p.ID AND v.meta_key = %s)
-            ORDER BY p.ID ASC LIMIT %d",
-            'image/%',
-            self::SIZE_SUFFIX_REGEXP,
-            self::VARIANT_META,
-            $limit
-        )));
+                AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} v WHERE v.post_id = p.ID AND v.meta_key = %s)" . str_replace('%', '%%', self::exclusion_sql()) . '
+            ORDER BY p.ID ASC LIMIT %d';
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Batched scan query; the exclusions are cut down when saved and escaped in exclusion_sql().
+        return array_map('absint', $wpdb->get_col($wpdb->prepare($sql, 'image/%', self::SIZE_SUFFIX_REGEXP, self::VARIANT_META, $limit)));
     }
 
     private static function count_variant_candidates(): int
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live count for scan progress.
-        return (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(*) FROM {$wpdb->posts} p
+        $sql = "SELECT COUNT(*) FROM {$wpdb->posts} p
             INNER JOIN {$wpdb->postmeta} f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
-            WHERE p.post_type = 'attachment' AND p.post_mime_type LIKE %s AND f.meta_value REGEXP %s",
-            'image/%',
-            self::SIZE_SUFFIX_REGEXP
-        ));
+            WHERE p.post_type = 'attachment' AND p.post_mime_type LIKE %s AND f.meta_value REGEXP %s" . str_replace('%', '%%', self::exclusion_sql());
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Live count for scan progress; the exclusions are cut down when saved and escaped in exclusion_sql().
+        return (int) $wpdb->get_var($wpdb->prepare($sql, 'image/%', self::SIZE_SUFFIX_REGEXP));
     }
 
     public static function scan_thumbnails(): void
@@ -236,6 +230,9 @@ trait Honeill_MDM_Thumbnails
         }
         echo '<p class="honeill-mdm-scan-status" role="status"></p>';
         echo '</form>';
+        if ($remaining > 0) {
+            self::render_job_start('honeill_mdm_scan_thumbnails', 'thumbnails', __('Carry on in the background', 'honeill-media-duplicate-manager'));
+        }
 
         $totals = self::variant_totals();
         if ($totals['count'] > 0) {
@@ -256,29 +253,40 @@ trait Honeill_MDM_Thumbnails
             return;
         }
 
-        self::render_thumbnails_bulk_bar(count($families));
+        $filters = self::get_filters();
+        $filter_args = self::filter_args($filters);
+        self::render_filter_form('thumbnails', $filters, false);
+        if ($filter_args) {
+            $families = self::filter_groups($families, $filters);
+            if (empty($families)) {
+                echo '<section class="honeill-mdm-empty"><p>' . esc_html__('Nothing matches the filters.', 'honeill-media-duplicate-manager') . '</p></section>';
+                return;
+            }
+        } else {
+            self::render_thumbnails_bulk_bar(count($families));
+        }
 
         $count = count($families);
         $pages = (int) ceil($count / self::GROUPS_PER_PAGE);
         $page = max(1, min($pages, self::get_int('paged') ?: 1));
-        self::render_pagination('thumbnails', $page, $pages);
+        self::render_pagination('thumbnails', $page, $pages, $filter_args);
 
         foreach (array_slice($families, ($page - 1) * self::GROUPS_PER_PAGE, self::GROUPS_PER_PAGE, true) as $parent => $ids) {
             self::render_variant_family((string) $parent, $ids);
         }
 
-        self::render_pagination('thumbnails', $page, $pages);
+        self::render_pagination('thumbnails', $page, $pages, $filter_args);
     }
 
     private static function render_thumbnails_bulk_bar(int $families): void
     {
         echo '<div class="honeill-mdm-bulk honeill-mdm-thumbs-bulk" data-nonce="' . esc_attr(wp_create_nonce('honeill_mdm_thumbnails')) . '">';
         /* translators: %d: number of families of imported thumbnails. */
-        echo '<p class="honeill-mdm-bulk__intro">' . esc_html(sprintf(_n('%d original with imported thumbnails.', '%d originals with imported thumbnails.', $families, 'honeill-media-duplicate-manager'), $families)) . ' ' . esc_html__('Regenerate missing image details first, then remove the thumbnail records.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p class="honeill-mdm-bulk__intro">' . esc_html(sprintf(_n('%d original with imported thumbnails.', '%d originals with imported thumbnails.', $families, 'honeill-media-duplicate-manager'), $families)) . ' ' . esc_html__('Regenerate missing image details first, then delete the thumbnail records.', 'honeill-media-duplicate-manager') . '</p>';
         echo '<button type="button" class="button honeill-mdm-thumbs-all" data-task="regenerate">' . esc_html__('Regenerate missing image details for every original', 'honeill-media-duplicate-manager') . '</button>';
-        echo '<button type="button" class="button honeill-mdm-thumbs-all" data-task="keep">' . esc_html__('Remove every thumbnail record, keep the files', 'honeill-media-duplicate-manager') . '</button>';
+        echo '<button type="button" class="button honeill-mdm-thumbs-all" data-task="keep">' . esc_html__('Delete every thumbnail record, keep the files', 'honeill-media-duplicate-manager') . '</button>';
         if (self::get_delete_mode() === 'delete') {
-            echo '<button type="button" class="button honeill-mdm-thumbs-all" data-task="delete">' . esc_html__('Remove every thumbnail record and delete unneeded files', 'honeill-media-duplicate-manager') . '</button>';
+            echo '<button type="button" class="button honeill-mdm-thumbs-all" data-task="delete">' . esc_html__('Delete every thumbnail record and the files nothing needs', 'honeill-media-duplicate-manager') . '</button>';
         }
         echo '<p class="honeill-mdm-bulk__status" role="status" aria-live="polite"></p>';
         echo '</div>';
@@ -329,7 +337,7 @@ trait Honeill_MDM_Thumbnails
         echo '</ul></div>';
 
         if ($needs_meta) {
-            echo '<p class="honeill-mdm-card__warning">' . esc_html__('The original has no image details (metadata), so WordPress can\'t make or list its resized copies. Regenerate them before removing these records.', 'honeill-media-duplicate-manager') . '</p>';
+            echo '<p class="honeill-mdm-card__warning">' . esc_html__('The original has no image details (metadata), so WordPress can\'t make or list its resized copies. Regenerate them before deleting these records.', 'honeill-media-duplicate-manager') . '</p>';
         }
 
         echo '<div class="honeill-mdm-actions">';
@@ -337,12 +345,12 @@ trait Honeill_MDM_Thumbnails
             self::render_family_action($parent, 'regenerate', __('Regenerate the original\'s image details', 'honeill-media-duplicate-manager'), 'secondary');
         }
         if ($parent_id) {
-            self::render_family_action($parent, 'keep', __('Remove these records, keep the files', 'honeill-media-duplicate-manager'), 'primary');
+            self::render_family_action($parent, 'keep', __('Delete these records, keep the files', 'honeill-media-duplicate-manager'), 'primary');
             if (self::get_delete_mode() === 'delete') {
-                self::render_family_action($parent, 'delete', __('Remove these records and delete unneeded files', 'honeill-media-duplicate-manager'), 'secondary');
+                self::render_family_action($parent, 'delete', __('Delete these records and the files nothing needs', 'honeill-media-duplicate-manager'), 'secondary');
             }
         } else {
-            self::render_family_action($parent, 'keep', __('Remove the records that aren\'t used anywhere, keep the files', 'honeill-media-duplicate-manager'), 'secondary');
+            self::render_family_action($parent, 'keep', __('Delete the records that aren\'t used anywhere, keep the files', 'honeill-media-duplicate-manager'), 'secondary');
         }
         echo '</div></section>';
     }
@@ -351,8 +359,8 @@ trait Honeill_MDM_Thumbnails
     {
         $confirm = array(
             'regenerate' => __('Regenerate the image details and resized copies of this original?', 'honeill-media-duplicate-manager'),
-            'keep' => __('Remove these attachment records? References to them are moved to the original first, and their files stay on disk.', 'honeill-media-duplicate-manager'),
-            'delete' => __('Remove these attachment records and delete their files? References are moved to the original first. Files that the original still uses as its own resized copies are kept. This cannot be undone.', 'honeill-media-duplicate-manager'),
+            'keep' => __('Delete these attachment records? References to them are moved to the original first, and their files stay on disk.', 'honeill-media-duplicate-manager'),
+            'delete' => __('Delete these attachment records and their files? References are moved to the original first. Files that the original still uses as its own resized copies are kept. This cannot be undone.', 'honeill-media-duplicate-manager'),
         );
 
         echo '<form class="honeill-mdm-ajax-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-ajax-action="honeill_mdm_thumbnails" data-confirm="' . esc_attr($confirm[$task]) . '">';
@@ -475,7 +483,7 @@ trait Honeill_MDM_Thumbnails
         self::flush_elementor_css();
 
         /* translators: %d: number of attachment records removed. */
-        $parts = array(sprintf(_n('%d thumbnail record was removed.', '%d thumbnail records were removed.', $removed, 'honeill-media-duplicate-manager'), $removed));
+        $parts = array(sprintf(_n('%d thumbnail record was deleted.', '%d thumbnail records were deleted.', $removed, 'honeill-media-duplicate-manager'), $removed));
         if ($delete_files) {
             /* translators: 1: number of files moved, 2: the disk space they use. */
             $parts[] = sprintf(_n('%1$d file was moved to quarantine (%2$s).', '%1$d files were moved to quarantine (%2$s).', $deleted_files, 'honeill-media-duplicate-manager'), $deleted_files, size_format($freed, 1) ?: '0 B');

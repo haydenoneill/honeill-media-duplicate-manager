@@ -26,6 +26,8 @@ trait Honeill_MDM_Screen
         echo '<h1>' . esc_html__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
         echo '<p class="honeill-mdm-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. Use entirely at your own risk — no liability is accepted for any data loss.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_notices();
+        self::render_copy_note($tab);
+        self::render_job_panel($tab);
         self::render_live_note($tab);
         if (in_array($tab, array('overview', 'exact', 'similar', 'thumbnails', 'unused'), true)) {
             self::render_undo_panel();
@@ -53,8 +55,22 @@ trait Honeill_MDM_Screen
         } else {
             self::render_exact_tab();
         }
-
+        self::render_confirm_dialog();
         echo '</div>';
+    }
+
+    /**
+     * The one dialog every question is asked in (ask() in assets/admin.js), in place of the browser's own
+     * pop-ups. It names itself, focus moves into it and back to the button that opened it, and Escape closes it.
+     */
+    private static function render_confirm_dialog(): void
+    {
+        echo '<dialog class="honeill-mdm-confirm" aria-labelledby="honeill-mdm-confirm-title" aria-describedby="honeill-mdm-confirm-text">';
+        echo '<h2 id="honeill-mdm-confirm-title">' . esc_html__('Please confirm', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p id="honeill-mdm-confirm-text" class="honeill-mdm-confirm__text"></p>';
+        echo '<p class="honeill-mdm-confirm__actions"><button type="button" class="button button-primary honeill-mdm-confirm__yes">' . esc_html__('Yes, go ahead', 'honeill-media-duplicate-manager') . '</button> ';
+        echo '<button type="button" class="button honeill-mdm-confirm__no" data-cancel="' . esc_attr__('Cancel', 'honeill-media-duplicate-manager') . '" data-ok="' . esc_attr__('OK', 'honeill-media-duplicate-manager') . '">' . esc_html__('Cancel', 'honeill-media-duplicate-manager') . '</button></p>';
+        echo '</dialog>';
     }
 
     /**
@@ -121,9 +137,9 @@ trait Honeill_MDM_Screen
             'survey_batch' => __('Batch complete.', 'honeill-media-duplicate-manager'),
             'scan_complete' => __('Finished. Everything has been checked.', 'honeill-media-duplicate-manager'),
             'settings_saved' => __('Settings saved.', 'honeill-media-duplicate-manager'),
-            'nothing_selected' => __('Nothing was selected to remove.', 'honeill-media-duplicate-manager'),
-            'group_dismissed' => __('Group marked as "not duplicates".', 'honeill-media-duplicate-manager'),
-            'ignored_reset' => __('Dismissed groups have been cleared.', 'honeill-media-duplicate-manager'),
+            'nothing_selected' => __('Nothing was selected.', 'honeill-media-duplicate-manager'),
+            'group_dismissed' => __('Group ignored: it is marked "not duplicates" and won\'t be shown again.', 'honeill-media-duplicate-manager'),
+            'ignored_reset' => __('Ignored groups will be shown again.', 'honeill-media-duplicate-manager'),
             'skips_cleared' => __('Skipped images will be tried again on the next scan.', 'honeill-media-duplicate-manager'),
             'rescan' => __('Earlier results cleared. Scanning everything again from the start.', 'honeill-media-duplicate-manager'),
         );
@@ -202,6 +218,9 @@ trait Honeill_MDM_Screen
             case 'later':
                 /* translators: %d: number of copies not merged yet. */
                 return sprintf(_n('%d copy wasn\'t reached before the server\'s time limit. Press the button again to carry on.', '%d copies weren\'t reached before the server\'s time limit. Press the button again to carry on.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'excluded':
+                /* translators: %d: number of copies skipped. */
+                return sprintf(_n('%d copy was left alone because Settings says to leave it out.', '%d copies were left alone because Settings says to leave them out.', $n, 'honeill-media-duplicate-manager'), $n);
             case 'nolog':
                 /* translators: %d: number of copies left untouched. */
                 return sprintf(_n('%d copy was left untouched because the clean-up log couldn\'t be written, and nothing is changed that couldn\'t be undone. See the Diagnostics tab.', '%d copies were left untouched because the clean-up log couldn\'t be written, and nothing is changed that couldn\'t be undone. See the Diagnostics tab.', $n, 'honeill-media-duplicate-manager'), $n);
@@ -268,7 +287,7 @@ trait Honeill_MDM_Screen
 
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Similar Image Scan', 'honeill-media-duplicate-manager') . '</h2>';
-        echo '<p>' . esc_html__('Similar images are matched by visual hash distance. Always review these manually before deleting — different crops or edits can look alike.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p>' . esc_html__('Similar images are matched by visual hash distance. Always review these by eye before merging: different crops or edits can look alike.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_scan_form('honeill_mdm_scan_visual', self::VISUAL_META, self::VISUAL_SKIP_META);
 
         self::render_rescan_form(
@@ -309,67 +328,84 @@ trait Honeill_MDM_Screen
         $deep = self::is_deep_usage();
         $delete_mode = self::get_delete_mode();
         $ignored = array_merge(array_keys(self::get_ignored_signatures()), self::get_dismissed_sets());
+        $exclusions = self::get_exclusions();
 
-        echo '<section class="honeill-mdm-panel">';
-        echo '<h2>' . esc_html__('Settings', 'honeill-media-duplicate-manager') . '</h2>';
         echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
         self::nonce_field('honeill_mdm_save_settings');
         echo '<input type="hidden" name="action" value="honeill_mdm_save_settings">';
-        echo '<table class="form-table" role="presentation">';
 
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('Scanning', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<table class="form-table" role="presentation">';
         echo '<tr><th scope="row"><label for="honeill-mdm-visual-distance">' . esc_html__('Visual match strictness', 'honeill-media-duplicate-manager') . '</label></th><td>';
         echo '<input id="honeill-mdm-visual-distance" type="number" min="1" max="20" name="visual_distance" value="' . esc_attr((string) $distance) . '">';
         echo '<p class="description">' . esc_html__('Lower is stricter. Start at 6. Increase only if too few similar images are found.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
-
         echo '<tr><th scope="row"><label for="honeill-mdm-batch-size">' . esc_html__('Scan batch size', 'honeill-media-duplicate-manager') . '</label></th><td>';
         echo '<input id="honeill-mdm-batch-size" type="number" min="10" max="300" name="batch_size" value="' . esc_attr((string) $batch) . '">';
         echo '<p class="description">' . esc_html__('Images processed per request. Lower this if scans time out on large images or slow hosting.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
-
-        echo '<tr><th scope="row">' . esc_html__('When merging duplicates', 'honeill-media-duplicate-manager') . '</th><td>';
-        echo '<fieldset><legend class="screen-reader-text">' . esc_html__('When merging duplicates', 'honeill-media-duplicate-manager') . '</legend>';
-        echo '<label><input type="radio" name="delete_mode" value="delete"' . checked($delete_mode, 'delete', false) . '> ' . esc_html__('Repoint references, then move the duplicates to quarantine. They are deleted for good after the number of days below.', 'honeill-media-duplicate-manager') . '</label><br>';
-        echo '<label><input type="radio" name="delete_mode" value="repoint"' . checked($delete_mode, 'repoint', false) . '> ' . esc_html__('Safe mode: repoint references only and leave the duplicates in the library (remove them yourself later). The default for new installs.', 'honeill-media-duplicate-manager') . '</label>';
-        echo '</fieldset>';
-        echo '</td></tr>';
-
-        echo '<tr><th scope="row"><label for="honeill-mdm-quarantine-days">' . esc_html__('Keep removed files in quarantine for', 'honeill-media-duplicate-manager') . '</label></th><td>';
-        echo '<input id="honeill-mdm-quarantine-days" type="number" min="1" max="365" name="quarantine_days" value="' . esc_attr((string) self::get_quarantine_days()) . '" aria-describedby="honeill-mdm-quarantine-days-help"> ' . esc_html__('days', 'honeill-media-duplicate-manager');
-        echo '<p class="description" id="honeill-mdm-quarantine-days-help">' . esc_html__('Duplicates, unused media and imported thumbnails that are removed wait in a private folder for this long before they are deleted for good. Until then a clean-up can be undone from the Clean-up Log, in either mode. A change here applies to clean-ups from now on.', 'honeill-media-duplicate-manager') . '</p>';
-        echo '</td></tr>';
-
         echo '<tr><th scope="row">' . esc_html__('Deep usage scan', 'honeill-media-duplicate-manager') . '</th><td>';
         echo '<label><input type="checkbox" name="deep_usage" value="1"' . checked($deep, true, false) . '> ' . esc_html__('Also scan term meta and user meta when counting usage (for example category images and author fields). Post content, post meta and options, including ACF fields inside repeaters, flexible content and options pages, are always counted. Slower on big sites.', 'honeill-media-duplicate-manager') . '</label>';
         echo '</td></tr>';
-
+        echo '<tr><th scope="row"><label for="honeill-mdm-exclude-folders">' . esc_html__('Folders to leave out', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<textarea id="honeill-mdm-exclude-folders" name="exclude_folders" rows="3" cols="40" class="code" aria-describedby="honeill-mdm-exclude-help">' . esc_textarea(implode("\n", $exclusions['folders'])) . '</textarea>';
+        echo '<p class="description" id="honeill-mdm-exclude-help">' . esc_html__('One folder a line, inside the uploads folder: 2019, 2019/03 or woocommerce_uploads. Attachments in these folders, of the file types below, or with the IDs below are left out of the duplicate scans, Imported Thumbnails and Unused Media, and are never merged or deleted. Saving clears the scan results of anything newly left out.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '</td></tr>';
+        echo '<tr><th scope="row"><label for="honeill-mdm-exclude-types">' . esc_html__('File types to leave out', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<input id="honeill-mdm-exclude-types" type="text" name="exclude_types" class="regular-text code" value="' . esc_attr(implode(', ', $exclusions['types'])) . '" aria-describedby="honeill-mdm-exclude-types-help">';
+        echo '<p class="description" id="honeill-mdm-exclude-types-help">' . esc_html__('File extensions with commas between them, such as gif, svg.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '</td></tr>';
+        echo '<tr><th scope="row"><label for="honeill-mdm-exclude-ids">' . esc_html__('Attachments to leave out', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<input id="honeill-mdm-exclude-ids" type="text" name="exclude_ids" class="regular-text code" value="' . esc_attr(implode(', ', $exclusions['ids'])) . '" aria-describedby="honeill-mdm-exclude-ids-help">';
+        echo '<p class="description" id="honeill-mdm-exclude-ids-help">' . esc_html__('Attachment IDs with commas between them. An image\'s ID is on its card and in its edit link.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '</td></tr>';
         echo '<tr><th scope="row"><label for="honeill-mdm-large-video">' . esc_html__('Point out videos larger than', 'honeill-media-duplicate-manager') . '</label></th><td>';
         echo '<input id="honeill-mdm-large-video" type="number" min="1" max="100000" name="large_video" value="' . esc_attr((string) self::get_large_video_mb()) . '" aria-describedby="honeill-mdm-large-video-help"> ' . esc_html__('MB', 'honeill-media-duplicate-manager');
         echo '<p class="description" id="honeill-mdm-large-video-help">' . esc_html__('On the Disk Usage tab, videos over this size get a note suggesting they are compressed or hosted elsewhere. Nothing is done to them.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
-
         echo '</table>';
-        submit_button(__('Save Settings', 'honeill-media-duplicate-manager'), 'primary', 'submit', true, array('id' => ''));
-        echo '</form>';
         echo '</section>';
 
         echo '<section class="honeill-mdm-panel">';
-        echo '<h2>' . esc_html__('Usage statistics', 'honeill-media-duplicate-manager') . '</h2>';
-        Honeill_MDM_Telemetry::render_setting();
+        echo '<h2>' . esc_html__('Merging', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<table class="form-table" role="presentation">';
+        echo '<tr><th scope="row">' . esc_html__('When merging duplicates', 'honeill-media-duplicate-manager') . '</th><td>';
+        echo '<fieldset><legend class="screen-reader-text">' . esc_html__('When merging duplicates', 'honeill-media-duplicate-manager') . '</legend>';
+        echo '<label><input type="radio" name="delete_mode" value="delete"' . checked($delete_mode, 'delete', false) . '> ' . esc_html__('Repoint references, then move the duplicates to quarantine. They are deleted for good after the number of days below.', 'honeill-media-duplicate-manager') . '</label><br>';
+        echo '<label><input type="radio" name="delete_mode" value="repoint"' . checked($delete_mode, 'repoint', false) . '> ' . esc_html__('Safe mode: repoint references only and leave the duplicates in the library. The default for new installs.', 'honeill-media-duplicate-manager') . '</label>';
+        echo '</fieldset>';
+        echo '</td></tr>';
+        echo '<tr><th scope="row"><label for="honeill-mdm-quarantine-days">' . esc_html__('Keep removed files in quarantine for', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<input id="honeill-mdm-quarantine-days" type="number" min="1" max="365" name="quarantine_days" value="' . esc_attr((string) self::get_quarantine_days()) . '" aria-describedby="honeill-mdm-quarantine-days-help"> ' . esc_html__('days', 'honeill-media-duplicate-manager');
+        echo '<p class="description" id="honeill-mdm-quarantine-days-help">' . esc_html__('Duplicates, unused media and imported thumbnails that are removed wait in a private folder for this long before they are deleted for good. Until then a clean-up can be undone from the Clean-up Log, in either mode. A change here applies to clean-ups from now on.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '</td></tr>';
+        echo '<tr><th scope="row"><label for="honeill-mdm-other-hosts">' . esc_html__('Other addresses this site has had', 'honeill-media-duplicate-manager') . '</label></th><td>';
+        echo '<textarea id="honeill-mdm-other-hosts" name="other_hosts" rows="3" cols="40" class="code" aria-describedby="honeill-mdm-other-hosts-help">' . esc_textarea(implode("\n", self::get_other_hosts())) . '</textarea>';
+        echo '<p class="description" id="honeill-mdm-other-hosts-help">' . esc_html__('One a line, such as example.sg-host.com or staging.example.com: a staging or temporary address whose links are still in the content. A link to the uploads folder on one of these is then treated as this site\'s own: it counts as a use, and a merge repoints it (keeping the address it was written with). Leave empty if the site has only ever had one address. Links to any other website are never touched.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '</td></tr>';
+        echo '</table>';
         echo '</section>';
 
+        submit_button(__('Save Settings', 'honeill-media-duplicate-manager'), 'primary', 'submit', true, array('id' => ''));
+        echo '</form>';
+
+        echo '<section class="honeill-mdm-panel">';
+        echo '<h2>' . esc_html__('Data', 'honeill-media-duplicate-manager') . '</h2>';
+        echo '<p>' . esc_html__('What the plugin keeps: scan results beside each attachment, these settings, the Clean-up Log, the quarantine folder and the diagnostics. Deleting the plugin removes all of it, including whatever is still in quarantine.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<h3>' . esc_html__('Usage statistics', 'honeill-media-duplicate-manager') . '</h3>';
+        Honeill_MDM_Telemetry::render_setting();
         if (!empty($ignored)) {
-            echo '<section class="honeill-mdm-panel">';
-            echo '<h2>' . esc_html__('Dismissed groups', 'honeill-media-duplicate-manager') . '</h2>';
+            echo '<h3>' . esc_html__('Ignored groups', 'honeill-media-duplicate-manager') . '</h3>';
             /* translators: %d: number of duplicate groups currently hidden. */
-            echo '<p>' . esc_html(sprintf(_n('%d group is hidden as "not duplicates".', '%d groups are hidden as "not duplicates".', count($ignored), 'honeill-media-duplicate-manager'), count($ignored))) . '</p>';
+            echo '<p>' . esc_html(sprintf(_n('%d group is ignored: marked "not duplicates" and hidden.', '%d groups are ignored: marked "not duplicates" and hidden.', count($ignored), 'honeill-media-duplicate-manager'), count($ignored))) . '</p>';
             echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
             self::nonce_field('honeill_mdm_reset_ignored');
             echo '<input type="hidden" name="action" value="honeill_mdm_reset_ignored">';
-            submit_button(__('Show dismissed groups again', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false, array('id' => ''));
+            submit_button(__('Show ignored groups again', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false, array('id' => ''));
             echo '</form>';
-            echo '</section>';
         }
+        echo '</section>';
     }
 
     private static function render_scan_form(string $action, string $done_meta, string $skip_meta = ''): void
@@ -378,7 +414,8 @@ trait Honeill_MDM_Screen
         $done = self::count_meta_rows($done_meta);
         $skipped = $skip_meta ? self::count_meta_rows($skip_meta) : 0;
         $remaining = max(0, $total - $done - $skipped);
-        $auto = self::get_flag('honeill_mdm_auto') && $remaining > 0;
+        $checking = self::freshness_active();
+        $auto = self::get_flag('honeill_mdm_auto') && ($remaining > 0 || $checking);
 
         $pct = $total > 0 ? (int) floor((($done + $skipped) / $total) * 100) : 100;
 
@@ -398,15 +435,25 @@ trait Honeill_MDM_Screen
         $remaining_label = __('Remaining: %s', 'honeill-media-duplicate-manager');
         echo '<p class="honeill-mdm-scan-remaining" data-label="' . esc_attr($remaining_label) . '">' . esc_html(sprintf($remaining_label, number_format_i18n($remaining))) . '</p>';
 
-        if ($remaining > 0) {
+        if ($remaining > 0 || $checking) {
             submit_button(__('Scan next batch', 'honeill-media-duplicate-manager'), 'secondary', 'submit', false, array('id' => ''));
             echo ' ';
             submit_button(__('Scan all remaining', 'honeill-media-duplicate-manager'), 'primary', 'scan_all', false, array('id' => ''));
         } else {
-            echo '<p class="honeill-mdm-muted">' . esc_html__('Nothing left to scan. Re-run after uploading new images.', 'honeill-media-duplicate-manager') . '</p>';
+            echo '<p class="honeill-mdm-muted">' . esc_html__('Nothing left to scan.', 'honeill-media-duplicate-manager') . '</p>';
         }
         echo '<p class="honeill-mdm-scan-status" role="status"></p>';
         echo '</form>';
+        $tab = self::RESCANS[$action][0];
+        if ($remaining > 0) {
+            self::render_job_start($action, $tab, __('Carry on in the background', 'honeill-media-duplicate-manager'));
+        } elseif (!$checking) {
+            echo '<form class="honeill-mdm-inline-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+            self::nonce_field('honeill_mdm_recheck');
+            echo '<input type="hidden" name="action" value="honeill_mdm_recheck"><input type="hidden" name="tab" value="' . esc_attr($tab) . '">';
+            echo '<button type="submit" class="button">' . esc_html__('Check for new or changed files', 'honeill-media-duplicate-manager') . '</button>';
+            echo ' <span class="honeill-mdm-muted">' . esc_html__('New uploads are picked up, and a file whose size or date has changed since it was scanned is scanned again.', 'honeill-media-duplicate-manager') . '</span></form>';
+        }
 
         if ($skipped > 0) {
             self::render_skip_breakdown($skipped);

@@ -57,6 +57,7 @@ trait Honeill_MDM_Merge
     private static function merge_group(string $mode, int $keep_id, array $merge_ids, float $deadline = 0.0, bool $continuing = false): array
     {
         $result = array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0, 'remaining' => array());
+        $started = microtime(true);
         $skip = static function (string $reason, int $n = 1) use (&$result): void {
             $result['skipped'][$reason] = ($result['skipped'][$reason] ?? 0) + $n;
         };
@@ -90,6 +91,10 @@ trait Honeill_MDM_Merge
             }
             if (get_post_type($old_id) !== 'attachment' || get_post_status($old_id) === 'trash') {
                 $skip('notattachment');
+                continue;
+            }
+            if (self::is_excluded($old_id)) {
+                $skip('excluded');
                 continue;
             }
 
@@ -154,6 +159,11 @@ trait Honeill_MDM_Merge
                 self::bump_entry($entry, 1, count($files), $refs, $bytes);
                 $result['freed'] += $bytes;
             }
+            // The master keeps its own title; the copy's is kept here.
+            $title = wp_check_invalid_utf8(mb_substr((string) get_post_field('post_title', $old_id, 'raw'), 0, 300), true);
+            if ($title !== '') {
+                self::add_part($entry, 'note', 'kept', $old_id, 'title', 0, $title, array());
+            }
             $result['done']++;
             $merged[] = $old_id;
         }
@@ -181,6 +191,7 @@ trait Honeill_MDM_Merge
             do_action('honeill_mdm_merged', $keep_id, $merged, $result['refs']);
         }
         self::note_cleanup($result['freed'], $type, $result['done'], $continuing);
+        self::note_timing('merge', microtime(true) - $started, !$continuing && $result['done'] > 0);
 
         return $result;
     }
