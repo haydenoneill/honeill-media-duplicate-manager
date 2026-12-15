@@ -305,11 +305,34 @@ trait Honeill_MDM_Replace
         }
     }
 
+    /**
+     * Inside a batch merge: the SQL that limits a search to the rows the batch read found for this copy, ''
+     * when the whole table is searched, or null when the copy can't be in this table at all.
+     */
+    private static function only_rows(string $table, string $id_column): ?string
+    {
+        if (self::$only_rows === null) {
+            return '';
+        }
+        $rows = self::$only_rows[$table] ?? array();
+        if ($rows === false) {
+            return '';
+        }
+        if (!$rows) {
+            return null;
+        }
+        return " AND {$id_column} IN (" . implode(',', array_map('intval', (array) $rows)) . ')';
+    }
+
     private static function replace_in_posts(int $old_id, int $new_id, array $url_map, string $path_seed, bool $dry_run = false): int
     {
         global $wpdb;
 
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bulk content rewrite during a one-off merge; values are prepared and post caches are cleared.
+        $only = self::only_rows($wpdb->posts, 'ID');
+        if ($only === null) {
+            return 0;
+        }
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Bulk content rewrite during a one-off merge; values are prepared, $only is whole numbers only, and post caches are cleared.
         $like_path = $path_seed !== '' ? '%' . $wpdb->esc_like($path_seed) . '%' : '\0never\0';
         $like_path_esc = $path_seed !== '' ? '%' . $wpdb->esc_like(str_replace('/', '\\/', $path_seed)) . '%' : '\0never\0';
         $like_class = '%' . $wpdb->esc_like('wp-image-' . $old_id) . '%';
@@ -328,7 +351,7 @@ trait Honeill_MDM_Replace
                 WHERE post_type <> 'revision'
                     AND (CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s
                         OR ((CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s)
-                            AND (CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s)))",
+                            AND (CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s OR CAST(post_content AS BINARY) LIKE %s))){$only}",
                 $like_path,
                 $like_path_esc,
                 $like_class,
@@ -363,7 +386,7 @@ trait Honeill_MDM_Replace
                 clean_post_cache((int) $row->ID);
             }
         }
-        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
         return $count;
     }
@@ -377,6 +400,10 @@ trait Honeill_MDM_Replace
             return 0;
         }
 
+        $only = self::only_rows($table, $id_column);
+        if ($only === null) {
+            return 0;
+        }
         $like_path = $path_seed !== '' ? '%' . $wpdb->esc_like($path_seed) . '%' : '\0never\0';
         $like_path_esc = $path_seed !== '' ? '%' . $wpdb->esc_like(str_replace('/', '\\/', $path_seed)) . '%' : '\0never\0';
         $owner_select = $owner_column !== '' ? "{$owner_column} AS owner_id" : 'NULL AS owner_id';
@@ -396,7 +423,7 @@ trait Honeill_MDM_Replace
                         OR CAST({$value_column} AS BINARY) LIKE %s
                         OR CAST({$value_column} AS BINARY) LIKE %s
                         OR ({$key_column} = '_product_image_gallery' AND {$value_column} LIKE %s)
-                    )",
+                    ){$only}",
                 $wpdb->esc_like('_honeill_') . '%',
                 (string) $old_id,
                 '%i:' . $old_id . ';%',

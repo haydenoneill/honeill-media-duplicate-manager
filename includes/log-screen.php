@@ -246,6 +246,14 @@ trait Honeill_MDM_Log_Screen
         /* translators: %s: number of clean-ups. */
         echo '<p class="honeill-mdm-muted">' . esc_html(sprintf(_n('%s clean-up.', '%s clean-ups.', $total, 'honeill-media-duplicate-manager'), number_format_i18n($total))) . '</p>';
         echo '<div class="honeill-mdm-scroll" role="region" tabindex="0" aria-label="' . esc_attr__('Clean-ups', 'honeill-media-duplicate-manager') . '"><table class="widefat striped honeill-mdm-log"><caption class="screen-reader-text">' . esc_html__('Clean-ups, newest first', 'honeill-media-duplicate-manager') . '</caption><thead><tr>';
+        $tickable = count(array_filter($entries, static function ($entry): bool {
+            return in_array($entry->state, array('active', 'stuck'), true);
+        }));
+        echo '<td class="check-column">';
+        if ($tickable > 0) {
+            echo '<input type="checkbox" class="honeill-mdm-log-all" id="honeill-mdm-log-all" form="honeill-mdm-log-bulk"><label for="honeill-mdm-log-all" class="screen-reader-text">' . esc_html__('Tick every clean-up on this page', 'honeill-media-duplicate-manager') . '</label>';
+        }
+        echo '</td>';
         foreach (array(__('When', 'honeill-media-duplicate-manager'), __('What', 'honeill-media-duplicate-manager'), __('References moved', 'honeill-media-duplicate-manager'), __('Files', 'honeill-media-duplicate-manager'), __('Space', 'honeill-media-duplicate-manager'), __('State', 'honeill-media-duplicate-manager'), __('By', 'honeill-media-duplicate-manager'), __('Actions', 'honeill-media-duplicate-manager')) as $heading) {
             echo '<th scope="col">' . esc_html($heading) . '</th>';
         }
@@ -257,7 +265,12 @@ trait Honeill_MDM_Log_Screen
                 $user = $user_id ? get_userdata($user_id) : false;
                 $users[$user_id] = $user ? $user->display_name : '—';
             }
-            echo '<tr><td>' . esc_html(self::log_date((string) $entry->created)) . '</td>';
+            echo '<tr><td class="check-column">';
+            if (in_array($entry->state, array('active', 'stuck'), true)) {
+                /* translators: %s: what the clean-up did. */
+                echo '<input type="checkbox" name="entries[]" value="' . esc_attr((string) (int) $entry->id) . '" id="honeill-mdm-log-' . esc_attr((string) (int) $entry->id) . '" form="honeill-mdm-log-bulk"><label class="screen-reader-text" for="honeill-mdm-log-' . esc_attr((string) (int) $entry->id) . '">' . esc_html(sprintf(__('Tick: %s', 'honeill-media-duplicate-manager'), self::log_entry_text($entry))) . '</label>';
+            }
+            echo '</td><td>' . esc_html(self::log_date((string) $entry->created)) . '</td>';
             echo '<th scope="row"><a href="' . esc_url(self::admin_url('log', array('entry' => (int) $entry->id))) . '">' . esc_html(self::log_entry_text($entry)) . '</a>';
             if ((string) $entry->run !== '' && $run === '') {
                 echo '<br><a class="honeill-mdm-muted" href="' . esc_url(self::admin_url('log', array('run' => (string) $entry->run))) . '">' . esc_html__('Part of a bulk action: show its run', 'honeill-media-duplicate-manager') . '</a>';
@@ -273,6 +286,9 @@ trait Honeill_MDM_Log_Screen
             echo '</td></tr>';
         }
         echo '</tbody></table></div>';
+        if ($tickable > 0) {
+            self::render_log_bulk();
+        }
         self::render_pagination('log', $page, $pages, $filters);
 
         echo '<form class="honeill-mdm-reset-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
@@ -482,6 +498,63 @@ trait Honeill_MDM_Log_Screen
         }
 
         return array('left' => $left, 'undone' => $undone, 'failed' => $failed, 'type' => $failed ? 'warning' : 'success', 'text' => $text);
+    }
+
+    /** What can be done to the ticked clean-ups: undo them, or delete what they put in quarantine for good. */
+    private static function render_log_bulk(): void
+    {
+        echo '<form id="honeill-mdm-log-bulk" class="honeill-mdm-log-bulk" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Do this to every ticked clean-up? Deleting for good cannot be undone.', 'honeill-media-duplicate-manager') . '">';
+        self::nonce_field('honeill_mdm_log_bulk');
+        echo '<input type="hidden" name="action" value="honeill_mdm_log_bulk">';
+        echo '<label for="honeill-mdm-log-do" class="screen-reader-text">' . esc_html__('What to do with the ticked clean-ups', 'honeill-media-duplicate-manager') . '</label>';
+        echo '<select name="do" id="honeill-mdm-log-do">';
+        echo '<option value="undo">' . esc_html__('Undo the ticked clean-ups', 'honeill-media-duplicate-manager') . '</option>';
+        echo '<option value="purge">' . esc_html__('Delete what the ticked clean-ups put in quarantine, for good', 'honeill-media-duplicate-manager') . '</option>';
+        echo '</select>';
+        echo '<button type="submit" class="button">' . esc_html__('Apply', 'honeill-media-duplicate-manager') . '</button>';
+        echo '</form>';
+    }
+
+    /** The ticked clean-ups, undone newest first or deleted for good, as far as the time allows. */
+    public static function log_bulk_action(): void
+    {
+        self::verify_action('honeill_mdm_log_bulk');
+
+        $ids = array_values(array_unique(array_filter(self::post_int_array('entries'))));
+        rsort($ids);
+        $purge = self::post_key('do') === 'purge';
+        $deadline = microtime(true) + self::SCAN_TIME_BUDGET;
+        $done = 0;
+        $left = 0;
+        foreach ($ids as $index => $id) {
+            if ($index > 0 && microtime(true) >= $deadline) {
+                $left = count($ids) - $index;
+                break;
+            }
+            if ($purge) {
+                $done += self::purge_entries((string) $id, $deadline)['closed'];
+            } else {
+                $done += self::undo_entry($id)['done'] ? 1 : 0;
+            }
+        }
+        if (!$ids) {
+            self::flash('warning', __('Nothing was ticked.', 'honeill-media-duplicate-manager'));
+        } else {
+            $text = $purge
+                /* translators: %d: number of clean-ups. */
+                ? sprintf(_n('What %d clean-up put in quarantine was deleted for good.', 'What %d clean-ups put in quarantine was deleted for good.', $done, 'honeill-media-duplicate-manager'), $done)
+                /* translators: %d: number of clean-ups. */
+                : sprintf(_n('%d clean-up was undone.', '%d clean-ups were undone.', $done, 'honeill-media-duplicate-manager'), $done);
+            if ($left > 0) {
+                /* translators: %d: number of clean-ups not reached. */
+                $text .= ' ' . sprintf(_n('%d was not reached in time: tick it and apply again.', '%d were not reached in time: tick them and apply again.', $left, 'honeill-media-duplicate-manager'), $left);
+            } elseif ($done < count($ids)) {
+                $text .= ' ' . __('The others had already been dealt with, or were made in the last minute and are left alone for now.', 'honeill-media-duplicate-manager');
+            }
+            self::flash($done > 0 ? 'success' : 'warning', $text);
+        }
+        wp_safe_redirect(self::admin_url('log', array('honeill_mdm_notice' => 'message')));
+        exit;
     }
 
     /** "Undo" for one clean-up, for a whole run, or (from a page loaded before 0.16.0) for the newest one. */

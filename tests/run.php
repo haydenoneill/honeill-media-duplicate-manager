@@ -782,6 +782,8 @@ $failures += $old_names_failed ? 1 : 0;
 // The quarantine, the clean-up log and the disk clean-up need real files and a database (SQLite stands in)
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/quarantine.php'), $quarantine_failed);
 $failures += $quarantine_failed ? 1 : 0;
+passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/batch-merge.php'), $batch_failed);
+$failures += $batch_failed ? 1 : 0;
 
 echo $failures ? "\n{$failures} check(s) failed.\n" : "\nAll checks passed.\n";
 exit($failures ? 1 : 0);

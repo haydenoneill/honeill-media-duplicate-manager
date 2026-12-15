@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.18.0
+Stable tag: 1.0.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -191,6 +191,14 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 1.0.0 =
+* Faster: "Merge all" now works through about 1,000 copies at a time. One read of the site finds where every copy in the batch is used, and one more checks that nothing still uses them before they go to quarantine, where before each copy took two reads of its own. On a big site that is minutes where it was hours. Merging one group from its own card works the same way, so a group of many copies no longer takes a read per copy.
+* Nothing about what a merge changes is different: each copy is still checked just before it is merged, every change is written to the Clean-up Log first, a copy anything may still show is kept, and Undo works as before.
+* New: "Merge all similar images" on the Similar Images tab, as a background run. Choose how alike a copy must be to its group's suggested master (each copy already shows its similarity as a percentage, and 90% is suggested); copies at least that similar are merged, the rest are left alone. Similar images are not the same file, so check a few groups by eye first.
+* New: tick boxes on the Clean-up Log, with "Undo the ticked clean-ups" and "Delete what the ticked clean-ups put in quarantine, for good", beside the existing buttons for one clean-up or everything.
+* Tidier screens: text beside a button now sits level with it, buttons have room under the text above them, sections have room above their headings, and boxes have the same space inside at the top and the bottom.
+* 1.0.0: the plugin is now stable. The code names from before 0.14.0 still work; they will only go in a later major release, once the usage statistics show nothing uses them.
 
 = 0.18.0 =
 * New, and only with its own yes: one more feature count, whether anything on the site still uses the code names from before 0.14.0 (yes or no only). It tells the author when the old names can safely be retired. Sites that already share feature counts are asked once more and send it only if they agree; nothing changes for anyone else.
@@ -396,6 +404,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 1.0.0 =
+"Merge all" is much faster on big sites: copies are merged in batches, with the same checks and the same Undo. Screens are tidier.
 
 = 0.18.0 =
 One optional addition to the usage statistics, asked as its own question: whether code names from before 0.14.0 are still in use. Nothing changes unless you say yes.

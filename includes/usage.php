@@ -134,6 +134,76 @@ trait Honeill_MDM_Usage
         return (int) $state['table'] >= count($tables);
     }
 
+    /** @param int[] $ids */
+    private static function new_find_pass(array $ids): array
+    {
+        return array('ids' => array_values(array_map('intval', $ids)), 'table' => 0, 'cursor' => 0, 'rows' => array());
+    }
+
+    /**
+     * Where each attachment in a batch might be referred to, for a merge: one read of every table a merge
+     * searches, keeping the rows whose numbers or file names point at one of them (row_candidates(), the test
+     * the usage count relies on). Every row a merge would change is among them, so a merge limited to them
+     * changes exactly what a search of the whole site would. A copy with more than FIND_ROWS_MAX rows in a
+     * table gets false there: its merge searches that table in full. With a deadline the read stops between
+     * chunks and carries on from $state next time.
+     *
+     * @param array{ids:int[],table:int,cursor:int,rows:array<int,array<string,int[]|false>>} $state
+     * @return bool True once every table has been read.
+     */
+    private static function run_find_pass(array &$state, float $deadline = 0.0): bool
+    {
+        global $wpdb;
+
+        $ids = array_map('intval', (array) $state['ids']);
+        if (!$ids) {
+            return true;
+        }
+        update_meta_cache('post', $ids);
+
+        $numbers = array_flip($ids);
+        $stems = array();
+        foreach ($ids as $id) {
+            foreach (self::file_stems($id) as $stem) {
+                $stems[$stem][] = $id;
+            }
+        }
+
+        $tables = array_merge(array(array($wpdb->posts, 'ID', '', 'post_content')), self::meta_tables());
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column names come from meta_tables(), a fixed list; values are prepared.
+        for ($t = (int) $state['table']; $t < count($tables); $t++, $state['table'] = $t, $state['cursor'] = 0) {
+            list($table, $id_column, $key_column, $value_column) = $tables[$t];
+            if ($t === 0) {
+                $sql = "SELECT ID AS row_id, post_content AS row_value FROM {$wpdb->posts} WHERE ID > %d AND post_type <> 'revision' AND post_content <> '' ORDER BY ID ASC LIMIT %d";
+                $limit = (int) (self::PASS_ROWS / 4);
+            } else {
+                $sql = "SELECT {$id_column} AS row_id, {$value_column} AS row_value FROM {$table} WHERE {$id_column} > %d AND {$key_column} NOT LIKE '\\_honeill\\_%' ORDER BY {$id_column} ASC LIMIT %d";
+                $limit = self::PASS_ROWS;
+            }
+
+            do {
+                $rows = $wpdb->get_results($wpdb->prepare($sql, (int) $state['cursor'], $limit));
+                foreach ($rows as $row) {
+                    foreach (self::row_candidates((string) $row->row_value, $numbers, $stems) as $id) {
+                        $found = $state['rows'][$id][$table] ?? array();
+                        if ($found === false) {
+                            continue;
+                        }
+                        $found[] = (int) $row->row_id;
+                        $state['rows'][$id][$table] = count($found) > self::FIND_ROWS_MAX ? false : $found;
+                    }
+                    $state['cursor'] = (int) $row->row_id;
+                }
+                if ($deadline > 0 && microtime(true) >= $deadline && count($rows) === $limit) {
+                    break 2;
+                }
+            } while (count($rows) === $limit);
+        }
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        return (int) $state['table'] >= count($tables);
+    }
+
     /**
      * The attachments in a batch that a stored value might refer to: those whose ID appears in it as a
      * whole number, and those whose file name starts a file name in it (sizes, "-scaled" and edited copies

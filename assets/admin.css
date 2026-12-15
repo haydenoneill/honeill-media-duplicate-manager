@@ -660,6 +660,91 @@
     margin: 12px 0 8px 1.5em;
 }
 
+/* Clean-up Log: what to do with the ticked clean-ups, and "Merge all similar images" */
+.honeill-mdm-log-bulk {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin: 12px 0 0;
+}
+
+.honeill-mdm-bulk .honeill-mdm-job-start {
+    align-items: center;
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.honeill-mdm-log .check-column {
+    width: 2.2em;
+}
+
+.honeill-mdm-similar-min input {
+    width: 5em;
+}
+
+/* Spacing, this plugin's boxes: no margin above the first thing inside or below the last, and text beside a scan's buttons sits level with them. */
+.honeill-mdm-panel > :first-child,
+.honeill-mdm-empty > :first-child,
+.honeill-mdm-group > :first-child,
+.honeill-mdm-panel details > :first-child {
+    margin-top: 0;
+}
+
+.honeill-mdm-panel > :last-child,
+.honeill-mdm-panel > form:last-child > :last-child,
+.honeill-mdm-panel > details[open] > :last-child,
+.honeill-mdm-empty > :last-child,
+.honeill-mdm-group > :last-child {
+    margin-bottom: 0;
+}
+
+.honeill-mdm-scan-form + .honeill-mdm-inline-form,
+.honeill-mdm-scan-form + .honeill-mdm-job-start {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    margin: 16px 0 0;
+}
+
+.honeill-mdm-scan-form + .honeill-mdm-inline-form .honeill-mdm-muted {
+    flex: 1 1 20em;
+}
+
+/* Spacing: the same rules in each Honeill plugin with screens of its own, apart from the prefix. A button has
+   room under what is above it, and a new section has room above its heading. */
+.honeill-mdm-wrap .form-table + .button,
+.honeill-mdm-wrap .form-table + input[type="submit"] {
+    margin-top: 16px;
+}
+
+.honeill-mdm-wrap p + .button,
+.honeill-mdm-wrap p + input[type="submit"] {
+    margin-top: 4px;
+}
+
+.honeill-mdm-wrap .description + .button,
+.honeill-mdm-wrap .description + input[type="submit"] {
+    margin-top: 8px;
+}
+
+.honeill-mdm-wrap form + h2,
+.honeill-mdm-wrap p + h2,
+.honeill-mdm-wrap table + h2,
+.honeill-mdm-wrap div + h2,
+.honeill-mdm-wrap .button + h2,
+.honeill-mdm-wrap input[type="submit"] + h2,
+.honeill-mdm-wrap form + h3,
+.honeill-mdm-wrap p + h3,
+.honeill-mdm-wrap table + h3,
+.honeill-mdm-wrap div + h3,
+.honeill-mdm-wrap .button + h3,
+.honeill-mdm-wrap input[type="submit"] + h3 {
+    margin-top: 32px;
+}
+
 /* Help tab: the same rules in every Honeill plugin apart from the prefix. */
 .honeill-mdm-help {
     max-width: 52rem;

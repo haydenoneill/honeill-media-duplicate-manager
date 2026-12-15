@@ -40,6 +40,10 @@ trait Honeill_MDM_Jobs
 
     private static function job_label(array $job): string
     {
+        if ($job['kind'] === 'merge' && ($job['mode'] ?? 'exact') === 'similar') {
+            /* translators: %d: the lowest similarity merged, as a percentage. */
+            return sprintf(__('Merging every similar image at %d%% or above', 'honeill-media-duplicate-manager'), (int) $job['min']);
+        }
         if ($job['kind'] === 'merge') {
             return __('Merging every exact duplicate group', 'honeill-media-duplicate-manager');
         }
@@ -60,17 +64,20 @@ trait Honeill_MDM_Jobs
      *
      * @return bool False when another run is still going, or $what isn't something that can run.
      */
-    private static function start_job(string $what): bool
+    private static function start_job(string $what, int $min = 0): bool
     {
-        if ($what !== 'merge_all' && !in_array($what, self::STEP_SCANS, true)) {
+        $merge = in_array($what, array('merge_all', 'merge_similar'), true);
+        if (!$merge && !in_array($what, self::STEP_SCANS, true)) {
             return false;
         }
         if (self::job_active(self::fresh_job())) {
             return false;
         }
         self::save_job(array(
-            'kind' => $what === 'merge_all' ? 'merge' : 'scan',
-            'scan' => $what === 'merge_all' ? '' : $what,
+            'kind' => $merge ? 'merge' : 'scan',
+            'scan' => $merge ? '' : $what,
+            'mode' => $what === 'merge_similar' ? 'similar' : 'exact',
+            'min' => $what === 'merge_similar' ? max(self::lowest_similarity(), min(100, $min)) : 0,
             'state' => 'running',
             'user' => get_current_user_id(),
             'started' => time(),
@@ -90,6 +97,7 @@ trait Honeill_MDM_Jobs
             'skipped' => array(),
             'skip' => array(),
             'resume' => null,
+            'batch' => null,
             'run' => substr(md5(uniqid((string) wp_rand(), true)), 0, 16),
         ));
         wp_clear_scheduled_hook(self::JOB_HOOK);
@@ -244,19 +252,21 @@ trait Honeill_MDM_Jobs
         }
 
         self::$run = (string) $job['run'];
-        $state = array('skip' => (array) $job['skip'], 'resume' => $job['resume'], 'current' => '');
+        $state = array('skip' => (array) $job['skip'], 'resume' => $job['resume'], 'current' => '', 'batch' => $job['batch'] ?? null, 'mode' => $job['mode'] ?? 'exact', 'min' => (int) ($job['min'] ?? 0));
         $deadline = microtime(true) + $budget;
         do {
             try {
                 $step = self::merge_all_step($state, $deadline);
             } catch (Throwable $e) {
                 // One group that can't be merged doesn't stop the rest: it is passed over, and said so.
-                if ($state['current'] !== '') {
-                    $state['skip'][$state['current']] = true;
+                foreach (array_filter(explode(',', (string) $state['current'])) as $key) {
+                    $state['skip'][$key] = true;
                 }
                 $state['resume'] = null;
+                $state['batch'] = null;
                 $job['skip'] = $state['skip'];
                 $job['resume'] = null;
+                $job['batch'] = null;
                 self::$run = '';
                 throw $e;
             }
@@ -272,73 +282,200 @@ trait Honeill_MDM_Jobs
             foreach ((array) $result['skipped'] as $reason => $n) {
                 $job['skipped'][$reason] = (int) ($job['skipped'][$reason] ?? 0) + (int) $n;
             }
-            $job['groups'] = (int) $job['groups'] + (empty($result['remaining']) ? 1 : 0);
+            $job['groups'] = (int) $job['groups'] + (int) $result['groups'];
             $job['remaining'] = $step['left'];
             $job['stalls'] = 0;
         } while (microtime(true) < $deadline);
         self::$run = '';
         $job['skip'] = $state['skip'];
         $job['resume'] = $state['resume'];
+        $job['batch'] = $state['batch'];
     }
 
     /**
-     * Merge the next exact group into its suggested master (or carry on with a big one). $state holds what
-     * has to last between calls: the groups already dealt with, so one that couldn't be fully merged (or
-     * any group in Safe mode, where the copies stay) is never picked twice, and a group to carry on with.
+     * "Merge all", one step at a time. Exact groups are merged in batches of about MERGE_BATCH_COPIES copies:
+     * one read of the site finds where every copy in the batch might be used, each copy's references are
+     * moved in those rows alone, one more read checks that nothing still uses them, and then they go to
+     * quarantine. One copy at a time took those two reads for every copy. Every phase stops at the deadline
+     * and carries on from $state next time. $state also holds the groups already dealt with, so a group that
+     * couldn't be fully merged (or any group in Safe mode, where the copies stay) is never picked twice.
      *
-     * @param array{skip:array<string,bool>,resume:?array,current:string} $state
-     * @return array{finished:bool,result:?array,left:int}
+     * @param array{skip:array<string,bool>,resume:?array,current:string,batch?:?array} $state
+     * @return array{finished:bool,result:array,left:int}
      */
     private static function merge_all_step(array &$state, float $deadline): array
     {
-        $groups = array();
-        foreach (self::get_exact_duplicate_groups() as $signature => $ids) {
-            $key = substr(md5((string) $signature), 0, 12);
-            if (empty($state['skip'][$key])) {
-                $groups[$key] = $ids;
+        $started = microtime(true);
+        $result = array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0, 'remaining' => array(), 'groups' => 0);
+        if (empty($state['batch'])) {
+            $state['batch'] = self::new_merge_batch($state);
+            if ($state['batch'] === null) {
+                return array('finished' => true, 'result' => $result, 'left' => 0);
+            }
+        }
+        $batch = &$state['batch'];
+        $state['current'] = implode(',', array_keys($batch['groups']));
+
+        if ($batch['phase'] === 'find') {
+            if (!self::run_find_pass($batch['find'], $deadline)) {
+                return self::merge_all_progress($state, $result, $started);
+            }
+            $batch['rows'] = $batch['find']['rows'];
+            $batch['find'] = null;
+            $batch['phase'] = 'repoint';
+        }
+        if ($batch['phase'] === 'repoint') {
+            foreach ($batch['groups'] as &$group) {
+                if (!self::merge_repoint($group, (array) $batch['rows'], $deadline)) {
+                    return self::merge_all_progress($state, $result, $started);
+                }
+            }
+            unset($group);
+            $batch['rows'] = null;
+            $ids = array();
+            foreach ($batch['groups'] as $group) {
+                if ($group['delete_mode'] === 'delete') {
+                    $ids = array_merge($ids, array_column($group['repointed'], 'id'));
+                }
+            }
+            $batch['check'] = $ids ? self::new_usage_pass($ids, true) : null;
+            $batch['phase'] = 'check';
+        }
+        if ($batch['phase'] === 'check') {
+            if ($batch['check'] !== null) {
+                if (!self::run_usage_pass($batch['check'], $deadline)) {
+                    return self::merge_all_progress($state, $result, $started);
+                }
+                $batch['left'] = $batch['check']['counts'];
+            }
+            $batch['check'] = null;
+            $batch['phase'] = 'finish';
+        }
+        foreach ($batch['groups'] as $key => &$group) {
+            if (!self::merge_finish($group, (array) $batch['left'], $deadline)) {
+                unset($group);
+                return self::merge_all_progress($state, $result, $started);
+            }
+            $done = self::merge_end($group);
+            foreach (array('done', 'refs', 'freed') as $field) {
+                $result[$field] += (int) $done[$field];
+            }
+            foreach ($done['skipped'] as $reason => $n) {
+                $result['skipped'][$reason] = ($result['skipped'][$reason] ?? 0) + (int) $n;
+            }
+            $result['groups']++;
+            $state['skip'][$key] = true;
+            unset($batch['groups'][$key]);
+            self::note_timing('merge', 0.0, $done['done'] > 0);
+        }
+        unset($group, $batch);
+        $state['batch'] = null;
+
+        return self::merge_all_progress($state, $result, $started);
+    }
+
+    /**
+     * The groups "Merge all" works through: the exact duplicate groups, or for similar images the groups the
+     * Similar Images tab shows.
+     *
+     * @return array<string,int[]>
+     */
+    private static function merge_all_groups(array $state): array
+    {
+        if (($state['mode'] ?? 'exact') === 'similar') {
+            return self::get_similar_groups(self::get_visual_distance());
+        }
+        return self::get_exact_duplicate_groups();
+    }
+
+    /**
+     * The lowest similarity "Merge all similar" can be asked for: what "Visual match strictness" lets into a
+     * group at all. Lower would merge nothing more.
+     */
+    private static function lowest_similarity(): int
+    {
+        return (int) ceil((64 - self::get_visual_distance()) / 64 * 100);
+    }
+
+    /** Where "Merge all" has got to: how long this step took is added to the merge timings. */
+    private static function merge_all_progress(array &$state, array $result, float $started): array
+    {
+        self::note_timing('merge', microtime(true) - $started, false);
+        $left = 0;
+        foreach (array_keys(self::merge_all_groups($state)) as $signature) {
+            if (empty($state['skip'][substr(md5((string) $signature), 0, 12)])) {
+                $left++;
             }
         }
 
-        $result = null;
-        $key = '';
+        return array('finished' => false, 'result' => $result, 'left' => $left);
+    }
+
+    /**
+     * The next batch for "Merge all": exact groups not yet dealt with, in order, until about
+     * MERGE_BATCH_COPIES copies, each merged into its suggested master. A group "Merge all" was in the middle
+     * of when the plugin was updated is carried on with first. Null when nothing is left.
+     */
+    private static function new_merge_batch(array &$state): ?array
+    {
+        $pending = array();
         if (!empty($state['resume']['key']) && !empty($state['resume']['ids'])) {
-            $key = (string) $state['resume']['key'];
-            $state['current'] = $key;
-            $result = self::merge_group('exact', (int) $state['resume']['keep'], array_map('absint', (array) $state['resume']['ids']), $deadline, true);
-            $keep_id = (int) $state['resume']['keep'];
-        } else {
-            foreach ($groups as $key => $ids) {
-                $key = (string) $key;
-                update_meta_cache('post', $ids);
-                self::prime_usage_counts($ids);
-                $items = self::build_group_items($ids);
-                if (count($items) < 2) {
-                    $state['skip'][$key] = true;
-                    unset($groups[$key]);
-                    continue;
-                }
-                usort($items, array(__CLASS__, 'sort_items_by_keep_priority'));
-                $keep_id = (int) $items[0]['id'];
-                $state['current'] = $key;
-                $result = self::merge_group('exact', $keep_id, array_slice(wp_list_pluck($items, 'id'), 1), $deadline);
+            $pending[(string) $state['resume']['key']] = array('keep' => (int) $state['resume']['keep'], 'copies' => array_map('absint', (array) $state['resume']['ids']), 'continuing' => true);
+        }
+        $state['resume'] = null;
+
+        $copies = 0;
+        $chosen = array();
+        foreach (self::merge_all_groups($state) as $signature => $ids) {
+            $key = substr(md5((string) $signature), 0, 12);
+            if (!empty($state['skip'][$key]) || isset($pending[$key])) {
+                continue;
+            }
+            $chosen[$key] = array_map('absint', (array) $ids);
+            $copies += count($ids) - 1;
+            if ($copies + array_sum(array_map(static function ($g) { return count($g['copies']); }, $pending)) >= self::MERGE_BATCH_COPIES) {
                 break;
             }
         }
-        $state['current'] = '';
-        if ($result === null) {
-            $state['resume'] = null;
-            return array('finished' => true, 'result' => null, 'left' => 0);
+        if ($chosen) {
+            $all = array_merge(...array_values($chosen));
+            update_meta_cache('post', $all);
+            // How much each image is used decides which one is kept: counted for the whole batch in one read.
+            self::prime_usage_counts($all);
+        }
+        foreach ($chosen as $key => $ids) {
+            $items = self::build_group_items($ids);
+            if (count($items) < 2) {
+                $state['skip'][$key] = true;
+                continue;
+            }
+            usort($items, array(__CLASS__, 'sort_items_by_keep_priority'));
+            $copies = array_slice($items, 1);
+            if (($state['mode'] ?? 'exact') === 'similar') {
+                // Only the copies at least as similar to the master as was asked for.
+                $master = (string) $items[0]['hash'];
+                $copies = array_filter($copies, static function (array $item) use ($master, $state): bool {
+                    return $master !== '' && $item['hash'] !== '' && self::similarity_percent($item['hash'], $master) >= (int) $state['min'];
+                });
+            }
+            if (!$copies) {
+                $state['skip'][$key] = true;
+                continue;
+            }
+            $pending[$key] = array('keep' => (int) $items[0]['id'], 'copies' => array_values(array_map('intval', wp_list_pluck($copies, 'id'))), 'continuing' => false);
+        }
+        if (!$pending) {
+            return null;
         }
 
-        if (!empty($result['remaining'])) {
-            $state['resume'] = array('key' => $key, 'keep' => $keep_id, 'ids' => $result['remaining']);
-        } else {
-            $state['resume'] = null;
-            $state['skip'][$key] = true;
-            unset($groups[$key]);
+        $groups = array();
+        $ids = array();
+        foreach ($pending as $key => $plan) {
+            $groups[$key] = self::merge_plan(($state['mode'] ?? 'exact') === 'similar' ? 'similar' : 'exact', $plan['keep'], $plan['copies'], $plan['continuing']);
+            $ids = array_merge($ids, $groups[$key]['ids']);
         }
 
-        return array('finished' => false, 'result' => $result, 'left' => count($groups));
+        return array('phase' => 'find', 'groups' => $groups, 'find' => self::new_find_pass($ids), 'rows' => null, 'check' => null, 'left' => array());
     }
 
     /**
@@ -470,7 +607,7 @@ trait Honeill_MDM_Jobs
         self::verify_action('honeill_mdm_job_start');
 
         $tab = in_array(self::post_key('tab'), self::TABS, true) ? self::post_key('tab') : 'overview';
-        if (!self::start_job(self::post_key('what'))) {
+        if (!self::start_job(self::post_key('what'), self::post_int('min'))) {
             self::flash('warning', __('Another background run is still going. Wait for it to finish, or cancel it, then try again.', 'honeill-media-duplicate-manager'));
             wp_safe_redirect(self::admin_url($tab, array('honeill_mdm_notice' => 'message')));
             exit;
@@ -507,7 +644,7 @@ trait Honeill_MDM_Jobs
     }
 
     /** A button that starts a background run, shown where the same thing can be run in the page. */
-    private static function render_job_start(string $what, string $tab, string $label, string $confirm = '', string $class = 'button'): void
+    private static function render_job_start(string $what, string $tab, string $label, string $confirm = '', string $class = 'button', string $fields = ''): void
     {
         if (self::job_active(self::get_job())) {
             return;
@@ -515,6 +652,7 @@ trait Honeill_MDM_Jobs
         echo '<form class="honeill-mdm-inline-form honeill-mdm-job-start" method="post" action="' . esc_url(admin_url('admin-post.php')) . '"' . ($confirm !== '' ? ' data-confirm="' . esc_attr($confirm) . '"' : '') . '>';
         self::nonce_field('honeill_mdm_job_start');
         echo '<input type="hidden" name="action" value="honeill_mdm_job_start"><input type="hidden" name="what" value="' . esc_attr($what) . '"><input type="hidden" name="tab" value="' . esc_attr($tab) . '">';
+        echo wp_kses($fields, array('label' => array('class' => true), 'input' => array('type' => true, 'name' => true, 'min' => true, 'max' => true, 'step' => true, 'value' => true, 'aria-describedby' => true)));
         echo '<button type="submit" class="' . esc_attr($class) . '">' . esc_html($label) . '</button>';
         echo '</form>';
     }
@@ -562,7 +700,7 @@ trait Honeill_MDM_Jobs
      */
     public static function cli_merge_step(array &$state): array
     {
-        $state += array('skip' => array(), 'resume' => null, 'current' => '', 'run' => substr(md5(uniqid((string) wp_rand(), true)), 0, 16));
+        $state += array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => null, 'run' => substr(md5(uniqid((string) wp_rand(), true)), 0, 16));
         self::$run = (string) $state['run'];
         try {
             $step = self::merge_all_step($state, microtime(true) + self::MERGE_TIME_BUDGET);
