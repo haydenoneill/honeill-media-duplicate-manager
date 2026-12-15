@@ -242,6 +242,12 @@ trait Honeill_MDM_Thumbnails
             /* translators: 1: number of attachments, 2: disk space they use (e.g. "2.1 GB"). */
             echo '<p class="honeill-mdm-scale"><strong>' . esc_html(sprintf(_n('%1$s attachment looks like an imported thumbnail, using %2$s.', '%1$s attachments look like imported thumbnails, using %2$s.', $totals['count'], 'honeill-media-duplicate-manager'), number_format_i18n($totals['count']), size_format($totals['bytes'], 1) ?: '0 B')) . '</strong></p>';
         }
+        self::render_rescan_form(
+            'honeill_mdm_scan_thumbnails',
+            __('Results are kept until you check again. Start again after restoring a backup or copying this site from another one.', 'honeill-media-duplicate-manager'),
+            __('Check for imported thumbnails again', 'honeill-media-duplicate-manager'),
+            __('Forget which attachments were found to be imported thumbnails and check them all again?', 'honeill-media-duplicate-manager')
+        );
         echo '</section>';
 
         $families = self::get_variant_families();

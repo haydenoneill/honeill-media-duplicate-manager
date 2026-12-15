@@ -162,6 +162,35 @@ trait Honeill_MDM_Scan
         return $fingerprinted + array_sum($skips);
     }
 
+    /**
+     * "Start again": forget what one scan has stored and set it running from the beginning. For when
+     * the stored results describe files that have since changed: a restored backup, or a site copied
+     * from another one (scan results are kept with the site's content, so a copy brings them along).
+     */
+    public static function rescan(): void
+    {
+        self::verify_action('honeill_mdm_rescan');
+
+        $scan = self::post_key('scan');
+        if (!isset(self::RESCANS[$scan])) {
+            wp_safe_redirect(self::admin_url('overview'));
+            exit;
+        }
+
+        list($tab, $meta_keys) = self::RESCANS[$scan];
+        foreach ($meta_keys as $meta_key) {
+            delete_post_meta_by_key($meta_key);
+        }
+        if ($scan === 'honeill_mdm_scan_usage') {
+            delete_option(self::OPT_USAGE_PASS);
+        }
+        delete_transient('honeill_mdm_overview');
+        Honeill_MDM_Logger::info('rescan', __('Stored results cleared so a scan can start again.', 'honeill-media-duplicate-manager'), array('scan' => $scan));
+
+        wp_safe_redirect(self::admin_url($tab, array('honeill_mdm_notice' => 'rescan', 'honeill_mdm_auto' => 1)));
+        exit;
+    }
+
     private static function redirect_after_scan(string $tab, string $done_meta, string $skip_meta): void
     {
         $total = self::count_image_attachments();

@@ -591,6 +591,15 @@ preg_match_all("/(?:render_scan_form|render_survey_form|data-ajax-action=\"|post
 $sent = array_unique($m[1]);
 check('every form action has an admin-post handler', array_values(array_diff($forms, $posted)), array());
 check('every background request has an AJAX handler', array_values(array_diff($sent, $ajax, $posted)), array());
+// "Start again" covers every scan the background loop can drive, and nothing is left posting to a handler that has gone.
+$class = new ReflectionClass('Honeill_MDM');
+$rescans = $class->getConstant('RESCANS');
+check('every scan can be started again', array_keys($rescans), $class->getConstant('STEP_SCANS'));
+check('each one lands on a real tab and clears only the plugin\'s own scan results', array_values(array_filter($rescans, function ($r) use ($class) {
+    return !in_array($r[0], $class->getConstant('TABS'), true) || !$r[1] || array_filter($r[1], function ($key) { return strpos($key, '_honeill_mdm_') !== 0; });
+})), array());
+check('the two earlier "clear only" handlers are gone from the forms and the hooks', preg_match('/honeill_mdm_reset_(visual|usage)/', $php), 0);
+check('"start again" lands with the scan already running', (bool) preg_match("/'honeill_mdm_notice' => 'rescan', 'honeill_mdm_auto' => 1/", $php) && strpos($js, 'runBackgroundScan(form, all);') !== false, true);
 check('every handler uses the plugin\'s own prefix', array_values(array_filter(array_merge($posted, $ajax), function ($a) { return strpos($a, 'honeill_mdm_') !== 0; })), array());
 
 // --- Privacy tools: the clean-up history names who ran each one. ------------------------------------

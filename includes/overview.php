@@ -226,16 +226,6 @@ trait Honeill_MDM_Overview
         exit;
     }
 
-    /** Forget stored usage counts, so the usage check starts again. */
-    public static function reset_usage(): void
-    {
-        self::verify_action('honeill_mdm_reset_usage');
-        delete_post_meta_by_key(self::USAGE_META);
-        delete_option(self::OPT_USAGE_PASS);
-        wp_safe_redirect(self::admin_url('unused', array('honeill_mdm_notice' => 'usage_reset')));
-        exit;
-    }
-
     /** A survey's progress bar and buttons (shared by disk usage and usage checks). */
     private static function render_survey_form(string $action, string $meta_key, string $label_done, string $button_next, string $button_all): bool
     {
@@ -288,7 +278,14 @@ trait Honeill_MDM_Overview
         self::render_stat(__('Attachments', 'honeill-media-duplicate-manager'), number_format_i18n(self::count_attachments()), '');
         self::render_stat(__('Disk used by attachments', 'honeill-media-duplicate-manager'), size_format($total_bytes, 1) ?: '0 B', $measured ? '' : __('so far — measuring isn\'t finished', 'honeill-media-duplicate-manager'));
         self::render_stat(__('Freed by this plugin', 'honeill-media-duplicate-manager'), size_format((int) get_option(self::OPT_FREED, 0), 1) ?: '0 B', __('running total', 'honeill-media-duplicate-manager'));
-        echo '</div></section>';
+        echo '</div>';
+        self::render_rescan_form(
+            'honeill_mdm_scan_bytes',
+            __('"Disk used by attachments" adds up the files WordPress has on record for each attachment: the original, its resized copies and any backups from image edits. Other files in the uploads folder are not counted, so your host\'s figure for the folder can be higher. Sizes are kept once measured: measure again after restoring a backup, copying this site from another one, or regenerating or optimising images.', 'honeill-media-duplicate-manager'),
+            __('Measure disk usage again', 'honeill-media-duplicate-manager'),
+            __('Clear every stored size and measure all attachments again?', 'honeill-media-duplicate-manager')
+        );
+        echo '</section>';
 
         // Grouping a big library takes a few seconds, so the estimates are kept until something changes.
         $state = md5(implode('|', array(self::count_meta_rows(self::SHA_META), self::count_meta_rows(self::VISUAL_META), count(self::get_dismissed_sets()), (int) get_option(self::OPT_FREED, 0), self::count_attachments(), self::get_visual_distance())));

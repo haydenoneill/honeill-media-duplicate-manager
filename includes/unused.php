@@ -20,12 +20,12 @@ trait Honeill_MDM_Unused
         /* translators: 1: attachments checked, 2: total attachments. */
         $complete = self::render_survey_form('honeill_mdm_scan_usage', self::USAGE_META, __('Usage checked for %1$s of %2$s attachments', 'honeill-media-duplicate-manager'), __('Check next batch', 'honeill-media-duplicate-manager'), __('Check all remaining', 'honeill-media-duplicate-manager'));
 
-        echo '<form class="honeill-mdm-reset-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Forget every stored usage count and check all attachments again?', 'honeill-media-duplicate-manager') . '">';
-        self::nonce_field('honeill_mdm_reset_usage');
-        echo '<input type="hidden" name="action" value="honeill_mdm_reset_usage">';
-        echo '<p class="honeill-mdm-muted">' . esc_html__('Usage counts are kept until you check again, and refreshed for images you merge or delete here. After editing a lot of content, start again.', 'honeill-media-duplicate-manager') . ' ';
-        submit_button(__('Check usage again from the start', 'honeill-media-duplicate-manager'), 'link', 'submit', false, array('id' => ''));
-        echo '</p></form>';
+        self::render_rescan_form(
+            'honeill_mdm_scan_usage',
+            __('Usage counts are kept until you check again, and refreshed for images you merge or delete here. After editing a lot of content, restoring a backup or copying this site from another one, start again.', 'honeill-media-duplicate-manager'),
+            __('Check usage again from the start', 'honeill-media-duplicate-manager'),
+            __('Forget every stored usage count and check all attachments again?', 'honeill-media-duplicate-manager')
+        );
         echo '</section>';
 
         $per_page = 50;

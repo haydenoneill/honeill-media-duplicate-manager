@@ -740,7 +740,18 @@
 		if (!form) {
 			return;
 		}
-		// Continue the "Scan all remaining" loop after the page reloads.
+		var all = form.querySelector('[type="submit"][name="scan_all"]');
+		if (window.fetch && all) {
+			// Arrived from "Start again": run the scan in the background straight away. The flag and
+			// the notice leave the address, so reloading the page doesn't start it a second time.
+			var url = new URL(window.location.href);
+			url.searchParams.delete('honeill_mdm_auto');
+			url.searchParams.delete('honeill_mdm_notice');
+			window.history.replaceState(null, '', url.toString());
+			runBackgroundScan(form, all);
+			return;
+		}
+		// Without fetch: continue the "Scan all remaining" loop after the page reloads.
 		window.setTimeout(function () {
 			if (typeof form.requestSubmit === 'function') {
 				form.requestSubmit();

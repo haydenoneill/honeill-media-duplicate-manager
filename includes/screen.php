@@ -87,14 +87,13 @@ trait Honeill_MDM_Screen
             'visual_batch' => __('Similar image scan batch complete.', 'honeill-media-duplicate-manager'),
             'thumbs_batch' => __('Imported thumbnail check: batch complete.', 'honeill-media-duplicate-manager'),
             'survey_batch' => __('Batch complete.', 'honeill-media-duplicate-manager'),
-            'usage_reset' => __('Stored usage counts cleared. Run the usage check to count them again.', 'honeill-media-duplicate-manager'),
             'scan_complete' => __('Finished. Everything has been checked.', 'honeill-media-duplicate-manager'),
             'settings_saved' => __('Settings saved.', 'honeill-media-duplicate-manager'),
             'nothing_selected' => __('Nothing was selected to delete.', 'honeill-media-duplicate-manager'),
             'group_dismissed' => __('Group marked as "not duplicates".', 'honeill-media-duplicate-manager'),
             'ignored_reset' => __('Dismissed groups have been cleared.', 'honeill-media-duplicate-manager'),
             'skips_cleared' => __('Skipped images will be tried again on the next scan.', 'honeill-media-duplicate-manager'),
-            'visual_reset' => __('Visual fingerprints cleared. Run the similar image scan to fingerprint every image again.', 'honeill-media-duplicate-manager'),
+            'rescan' => __('Earlier results cleared. Scanning everything again from the start.', 'honeill-media-duplicate-manager'),
         );
 
         if (!isset($messages[$notice])) {
@@ -209,6 +208,12 @@ trait Honeill_MDM_Screen
         echo '<h2>' . esc_html__('Exact Duplicate Scan', 'honeill-media-duplicate-manager') . '</h2>';
         echo '<p>' . esc_html__('Exact duplicates are files with the same SHA-256 hash — byte-for-byte identical files. Their WordPress attachment IDs may still be used in different places, so references are repointed before deleting.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_scan_form('honeill_mdm_scan_exact', self::SHA_META);
+        self::render_rescan_form(
+            'honeill_mdm_scan_exact',
+            __('Results are kept until you scan again. Start again after restoring a backup or copying this site from another one, so every file is checked afresh.', 'honeill-media-duplicate-manager'),
+            __('Start the exact scan again', 'honeill-media-duplicate-manager'),
+            __('Clear every stored file hash and scan all images again? Duplicate groups will be empty until the scan has run.', 'honeill-media-duplicate-manager')
+        );
         echo '</section>';
 
         self::render_groups(self::get_exact_duplicate_groups(), 'exact');
@@ -223,12 +228,12 @@ trait Honeill_MDM_Screen
         echo '<p>' . esc_html__('Similar images are matched by visual hash distance. Always review these manually before deleting — different crops or edits can look alike.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_scan_form('honeill_mdm_scan_visual', self::VISUAL_META, self::VISUAL_SKIP_META);
 
-        echo '<form class="honeill-mdm-reset-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Clear every visual fingerprint and scan all images again? Duplicate groups will be empty until the scan has run.', 'honeill-media-duplicate-manager') . '">';
-        self::nonce_field('honeill_mdm_reset_visual');
-        echo '<input type="hidden" name="action" value="honeill_mdm_reset_visual">';
-        echo '<p class="honeill-mdm-muted">' . esc_html__('Images scanned by version 0.5 or earlier have no detail or colour information, which helps keep logos and icons apart. Start again to fingerprint everything with the current method.', 'honeill-media-duplicate-manager') . ' ';
-        submit_button(__('Start the similar scan again', 'honeill-media-duplicate-manager'), 'link', 'submit', false, array('id' => ''));
-        echo '</p></form>';
+        self::render_rescan_form(
+            'honeill_mdm_scan_visual',
+            __('Fingerprints are kept until you scan again. Start again after restoring a backup or copying this site from another one, or if some images were fingerprinted by version 0.5 or earlier (they have no detail or colour information, which helps keep logos and icons apart).', 'honeill-media-duplicate-manager'),
+            __('Start the similar scan again', 'honeill-media-duplicate-manager'),
+            __('Clear every visual fingerprint and scan all images again? Duplicate groups will be empty until the scan has run.', 'honeill-media-duplicate-manager')
+        );
         echo '</section>';
 
         $skipped_reason = self::get_key('skipped');
@@ -353,6 +358,21 @@ trait Honeill_MDM_Screen
         if ($skipped > 0) {
             self::render_skip_breakdown($skipped);
         }
+    }
+
+    /**
+     * "Start again", under a scan's own form: one button that clears what the scan stored and sets it
+     * running from the beginning (rescan() in includes/scan.php).
+     */
+    private static function render_rescan_form(string $scan, string $text, string $button, string $confirm): void
+    {
+        echo '<form class="honeill-mdm-reset-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr($confirm) . '">';
+        self::nonce_field('honeill_mdm_rescan');
+        echo '<input type="hidden" name="action" value="honeill_mdm_rescan">';
+        echo '<input type="hidden" name="scan" value="' . esc_attr($scan) . '">';
+        echo '<p class="honeill-mdm-muted">' . esc_html($text) . '</p>';
+        submit_button($button, 'secondary', 'submit', false, array('id' => ''));
+        echo '</form>';
     }
 
     /** @return array<string,string> */
@@ -514,19 +534,6 @@ trait Honeill_MDM_Screen
         }
 
         wp_safe_redirect(self::admin_url('similar', array('honeill_mdm_notice' => 'skips_cleared')));
-        exit;
-    }
-
-    /** Forget every visual fingerprint, so the similar scan starts again with the current method. */
-    public static function reset_visual(): void
-    {
-        self::verify_action('honeill_mdm_reset_visual');
-
-        delete_post_meta_by_key(self::VISUAL_META);
-        delete_post_meta_by_key(self::VISUAL_INFO_META);
-        delete_post_meta_by_key(self::VISUAL_SKIP_META);
-
-        wp_safe_redirect(self::admin_url('similar', array('honeill_mdm_notice' => 'visual_reset')));
         exit;
     }
 }
