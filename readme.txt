@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -191,6 +191,15 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 1.1.0 =
+* Fixed: cancelling "Merge all" part-way left empty "0 copies merged" entries in the Clean-up Log, with Undo and Delete buttons that did nothing. Entries with nothing in them are now removed when a run is cancelled or stops; an entry that already moved references stays, and can be undone.
+* Better: "Merge all" shows what it is doing ("Finding where this batch's copies are used (table 2 of 5)", "Checking nothing still uses the copies…") and its bar moves within each batch, instead of sitting at 0% for minutes on a big site.
+* Better: batches size themselves to take under a minute each, starting at 100 copies, so groups count as done often.
+* Better: the run says when its last step finished, and if the site's scheduled tasks (WP-Cron) haven't run it for five minutes, that it only moves while the page is open.
+* Better: Cancel on "Merge all" asks first and says what it drops; Pause keeps everything to carry on later. A cancelled run is noted in Diagnostics.
+* Better: when a copy can't go to quarantine, Diagnostics says why (for example, two of its files share a name, a file couldn't be moved, or the bin refused it).
+* Better: when a copy is kept because something still uses it, Diagnostics says where (the post or field). A copy whose file is the master's own file is now checked by its ID alone, so links to the master no longer keep it.
 
 = 1.0.1 =
 * Fixed: buttons that should be hidden were showing: Pause, Carry on and Cancel beside a finished background run, "Compare with master" on the master image itself, and "Yes, go ahead" beside OK on the message that nothing was picked.
@@ -407,6 +416,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 1.1.0 =
+"Merge all" shows real progress, cancels cleanly and says why a copy was kept. Recommended for large libraries.
 
 = 1.0.1 =
 Hides buttons that were showing when they shouldn't.

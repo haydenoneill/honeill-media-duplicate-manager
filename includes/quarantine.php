@@ -172,12 +172,27 @@ trait Honeill_MDM_Quarantine
         $base = self::uploads_basedir();
         $moves = array();
         $bytes = 0;
+        self::$hold_problem = '';
         foreach (array_unique(array_map('wp_normalize_path', $files)) as $file) {
             if (!is_file($file)) {
                 continue;
             }
             // A link, a file kept outside the uploads folder, or two files that would need one name: too unusual to move about.
-            if (is_link($file) || $base === '' || strpos($file, $base . '/') !== 0 || isset($moves[wp_basename($file)])) {
+            $problem = '';
+            if ($base === '') {
+                $problem = __('The uploads folder couldn\'t be found.', 'honeill-media-duplicate-manager');
+            } elseif (strpos($file, $base . '/') !== 0) {
+                /* translators: %s: file name. */
+                $problem = sprintf(__('%s is outside the uploads folder, so it was left alone.', 'honeill-media-duplicate-manager'), wp_basename($file));
+            } elseif (is_link($file)) {
+                /* translators: %s: file name. */
+                $problem = sprintf(__('%s is a link to another file, so it was left alone.', 'honeill-media-duplicate-manager'), substr($file, strlen($base) + 1));
+            } elseif (isset($moves[wp_basename($file)])) {
+                /* translators: %s: file name. */
+                $problem = sprintf(__('Two of its files are both called %s (in different folders), so they can\'t share the quarantine folder.', 'honeill-media-duplicate-manager'), wp_basename($file));
+            }
+            if ($problem !== '') {
+                self::$hold_problem = $problem;
                 return null;
             }
             $size = (int) filesize($file);
@@ -186,11 +201,13 @@ trait Honeill_MDM_Quarantine
         }
         $moves = array_values($moves);
         if (!$entry || (!$moves && $kind === 'file')) {
+            self::$hold_problem = $entry ? __('None of its files are on disk.', 'honeill-media-duplicate-manager') : __('The Clean-up Log couldn\'t be written to.', 'honeill-media-duplicate-manager');
             return null;
         }
 
         $dir = $moves ? self::quarantine_dir() : '';
         if ($moves && $dir === '') {
+            self::$hold_problem = __('The quarantine folder couldn\'t be made in the uploads folder. Check that the uploads folder can be written to.', 'honeill-media-duplicate-manager');
             return null;
         }
         $data['dir'] = $dir === '' ? '' : wp_basename($dir);
@@ -203,14 +220,20 @@ trait Honeill_MDM_Quarantine
 
         $part = self::add_part($entry, $kind, 'held', $object, $place, $bytes, wp_check_invalid_utf8(implode("\n", $lines), true), $data);
         if (!$part) {
+            self::$hold_problem = __('The Clean-up Log couldn\'t be written to.', 'honeill-media-duplicate-manager');
             return null;
         }
 
         $target = $dir . '/' . $data['token'];
         $ok = !$moves || wp_mkdir_p($target);
+        if (!$ok) {
+            self::$hold_problem = __('A folder couldn\'t be made in the quarantine folder. Check that the uploads folder can be written to.', 'honeill-media-duplicate-manager');
+        }
         foreach ($ok ? $moves : array() as $move) {
             if (!self::move_file($base . '/' . $move['from'], $target . '/' . $move['name'])) {
                 $ok = false;
+                /* translators: %s: file path inside the uploads folder. */
+                self::$hold_problem = sprintf(__('%s couldn\'t be moved. Check that the uploads folder can be written to.', 'honeill-media-duplicate-manager'), $move['from']);
                 break;
             }
         }
@@ -251,6 +274,8 @@ trait Honeill_MDM_Quarantine
     {
         $post = get_post($id);
         if (!$entry || !$post || $post->post_type !== 'attachment' || $post->post_status === 'trash') {
+            self::$hold_problem = $entry ? __('It is no longer an attachment in the library, or is already in the bin.', 'honeill-media-duplicate-manager') : __('The Clean-up Log couldn\'t be written to.', 'honeill-media-duplicate-manager');
+            Honeill_MDM_Logger::warning('quarantine_failed', __('A copy wasn\'t moved to quarantine. The reason is below.', 'honeill-media-duplicate-manager'), array('attachment' => $id, 'reason' => self::$hold_problem));
             return -1;
         }
 
@@ -272,8 +297,9 @@ trait Honeill_MDM_Quarantine
             }
             self::reattach($id, $held[2]);
             self::release_files($held[0], $held[2]);
+            self::$hold_problem = __('Its record couldn\'t be put in the bin: another plugin may stop attachments going to the bin.', 'honeill-media-duplicate-manager');
         }
-        Honeill_MDM_Logger::error('quarantine_failed', __('A copy couldn\'t be moved to quarantine, so it was left where it is. Check that the uploads folder can be written to, and that no other plugin stops attachments going to the bin.', 'honeill-media-duplicate-manager'), array('attachment' => $id));
+        Honeill_MDM_Logger::error('quarantine_failed', __('A copy couldn\'t be moved to quarantine, so it was left where it is, with nothing changed. The reason is below.', 'honeill-media-duplicate-manager'), array('attachment' => $id, 'reason' => self::$hold_problem));
 
         return -1;
     }
