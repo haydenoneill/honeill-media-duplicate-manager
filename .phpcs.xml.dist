@@ -1,0 +1,51 @@
+<?xml version="1.0"?>
+<ruleset name="honeill-media-duplicate-manager">
+    <description>WordPress's checks for security, the database, translations and WordPress APIs, without its layout and comment rules: this plugin keeps its own style (.editorconfig, CLAUDE.md).</description>
+
+    <file>.</file>
+    <exclude-pattern>/vendor/*</exclude-pattern>
+    <exclude-pattern>/vendor-prefixed/*</exclude-pattern>
+    <exclude-pattern>/node_modules/*</exclude-pattern>
+    <exclude-pattern>/tests/*</exclude-pattern>
+    <arg name="extensions" value="php"/>
+
+    <config name="minimum_wp_version" value="5.6"/>
+
+    <rule ref="WordPress">
+        <exclude name="Generic.WhiteSpace"/>
+        <exclude name="WordPress.WhiteSpace"/>
+        <exclude name="Universal.WhiteSpace"/>
+        <exclude name="PEAR.Functions.FunctionCallSignature"/>
+        <exclude name="Squiz.Functions.FunctionDeclarationArgumentSpacing"/>
+        <exclude name="Squiz.Functions.MultiLineFunctionDeclaration"/>
+        <exclude name="Generic.Functions.OpeningFunctionBraceKernighanRitchie"/>
+        <exclude name="Generic.Classes.OpeningBraceSameLine"/>
+        <exclude name="NormalizedArrays.Arrays.ArrayBraceSpacing"/>
+        <exclude name="WordPress.Arrays"/>
+        <exclude name="Generic.Formatting.MultipleStatementAlignment"/>
+        <exclude name="PSR2.Files.EndFileNewline"/>
+        <exclude name="Squiz.Strings.DoubleQuoteUsage"/>
+        <exclude name="Universal.Operators.DisallowShortTernary"/>
+        <exclude name="Universal.Operators.DisallowStandalonePostIncrementDecrement"/>
+        <exclude name="Squiz.Operators.IncrementDecrementUsage"/>
+        <exclude name="Squiz.PHP.DisallowMultipleAssignments"/>
+        <exclude name="Generic.CodeAnalysis.AssignmentInCondition"/>
+        <exclude name="Generic.CodeAnalysis.UnusedFunctionParameter"/>
+        <exclude name="Generic.CodeAnalysis.ForLoopWithTestFunctionCall"/>
+        <exclude name="Squiz.PHP.DisallowSizeFunctionsInLoops"/>
+        <exclude name="WordPress.PHP.YodaConditions"/>
+        <exclude name="Squiz.Commenting"/>
+        <exclude name="Generic.Commenting"/>
+        <exclude name="WordPress.Files.FileName"/>
+        <exclude name="Universal.NamingConventions.NoReservedKeywordParameterNames"/>
+        <exclude name="Squiz.PHP.CommentedOutCode"/>
+    </rule>
+
+    <rule ref="WordPress.WP.I18n">
+        <properties>
+            <property name="text_domain" type="array">
+                <element value="honeill-media-duplicate-manager"/>
+            </property>
+        </properties>
+    </rule>
+</ruleset>

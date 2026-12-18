@@ -23,7 +23,7 @@ trait Honeill_MDM_Replace_Values
                 $list = array();
                 foreach ($value as $item) {
                     $item = self::is_id($item, $old_id) ? (is_int($item) ? $new_id : (string) $new_id) : $item;
-                    if (!in_array($item, $list, false)) {
+                    if (!in_array($item, $list, false)) { // phpcs:ignore WordPress.PHP.StrictInArray.FoundNonStrictFalse -- an ID stored as 12 and as "12" is the same image.
                         $list[] = $item; // a gallery holding both copies keeps the master once
                     }
                 }
