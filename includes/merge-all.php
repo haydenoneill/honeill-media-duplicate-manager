@@ -21,7 +21,7 @@ trait Honeill_MDM_Merge_All
         if ($job['kind'] !== 'merge') {
             return;
         }
-        $dropped = $job['batch'] ? count((array) $job['batch']['groups']) : 0;
+        $dropped = $job['batch'] ? count((array) $job['batch']['groups'] ?: (array) ($job['batch']['chosen'] ?? array())) : 0;
         self::merge_batch_drop($job['batch']);
         $job['batch'] = null;
         $job['phase'] = '';
@@ -67,10 +67,14 @@ trait Honeill_MDM_Merge_All
         $groups = (array) $batch['groups'];
         $size = max(1, (int) $batch['size']);
         switch ($batch['phase']) {
+            case 'prime':
+                list($n, $of, $done) = $read($batch['prime']);
+                /* translators: 1: table number, 2: number of tables. */
+                return array(sprintf(__('Working out which image to keep in each group of this batch (table %1$d of %2$d).', 'honeill-media-duplicate-manager'), $n, $of), 0.1 * ($batch['prime'] ? $done : 1));
             case 'find':
                 list($n, $of, $done) = $read($batch['find']);
                 /* translators: 1: table number, 2: number of tables. */
-                return array(sprintf(__('Finding where this batch\'s copies are used (table %1$d of %2$d).', 'honeill-media-duplicate-manager'), $n, $of), 0.4 * $done);
+                return array(sprintf(__('Finding where this batch\'s copies are used (table %1$d of %2$d).', 'honeill-media-duplicate-manager'), $n, $of), 0.1 + 0.3 * $done);
             case 'repoint':
                 $moved = count(array_filter($groups, static function (array $group): bool {
                     return (int) $group['next'] >= count((array) $group['ids']);
@@ -101,6 +105,7 @@ trait Honeill_MDM_Merge_All
     {
         $started = microtime(true);
         $result = array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0, 'remaining' => array(), 'groups' => 0);
+        unset($state['groups_now']);
         if (empty($state['batch'])) {
             $state['batch'] = self::new_merge_batch($state);
             if ($state['batch'] === null) {
@@ -108,6 +113,25 @@ trait Honeill_MDM_Merge_All
             }
         }
         $batch = &$state['batch'];
+        if ($batch['phase'] === 'prime') {
+            $state['current'] = implode(',', array_keys((array) $batch['chosen']));
+            if ($batch['prime'] !== null) {
+                if (!self::run_usage_pass($batch['prime'], $deadline)) {
+                    return self::merge_all_progress($state, $result, $started);
+                }
+                foreach ($batch['prime']['counts'] as $id => $usage) {
+                    self::$usage_memo[(int) $id] = (int) $usage;
+                    set_transient('honeill_mdm_usage_' . $id, (int) $usage, HOUR_IN_SECONDS);
+                }
+                $batch['prime'] = null;
+            }
+            if (!self::plan_merge_batch($state, $batch)) {
+                // Nothing in this batch to merge: on to the next one, not the end of the run.
+                unset($batch);
+                $state['batch'] = null;
+                return self::merge_all_progress($state, $result, $started);
+            }
+        }
         $state['current'] = implode(',', array_keys($batch['groups']));
 
         if ($batch['phase'] === 'find') {
@@ -175,12 +199,15 @@ trait Honeill_MDM_Merge_All
      *
      * @return array<string,int[]>
      */
-    private static function merge_all_groups(array $state): array
+    private static function merge_all_groups(array &$state): array
     {
-        if (($state['mode'] ?? 'exact') === 'similar') {
-            return self::get_similar_groups(self::get_visual_distance());
+        // Worked out once per step (a step asks when it starts a batch and again for its progress), as the
+        // similar groups of a large library take seconds to work out.
+        if (!isset($state['groups_now'])) {
+            $state['groups_now'] = ($state['mode'] ?? 'exact') === 'similar' ? self::get_similar_groups(self::get_visual_distance()) : self::get_exact_duplicate_groups();
         }
-        return self::get_exact_duplicate_groups();
+
+        return $state['groups_now'];
     }
 
     /**
@@ -205,43 +232,69 @@ trait Honeill_MDM_Merge_All
                 $left++;
             }
         }
+        unset($state['groups_now']);
 
         return array('finished' => false, 'result' => $result, 'left' => $left);
     }
 
     /**
-     * The next batch for "Merge all": groups not yet dealt with, in order, until about $state['size']
-     * copies, each merged into its suggested master. A group "Merge all" was in the middle
-     * of when the plugin was updated is carried on with first. Null when nothing is left.
+     * The next batch for "Merge all": groups not yet dealt with, in order, until about $state['size'] copies.
+     * A group "Merge all" was in the middle of when the plugin was updated is carried on with first. The
+     * batch starts in the "prime" phase: how much each image is used decides which one is kept, and that is
+     * counted for the whole batch in one read of the site, which stops at a step's deadline like every other
+     * read. Null when nothing is left.
      */
     private static function new_merge_batch(array &$state): ?array
     {
-        $pending = array();
+        $resume = null;
         if (!empty($state['resume']['key']) && !empty($state['resume']['ids'])) {
-            $pending[(string) $state['resume']['key']] = array('keep' => (int) $state['resume']['keep'], 'copies' => array_map('absint', (array) $state['resume']['ids']), 'continuing' => true);
+            $resume = array('key' => (string) $state['resume']['key'], 'keep' => (int) $state['resume']['keep'], 'copies' => array_map('absint', (array) $state['resume']['ids']));
         }
         $state['resume'] = null;
 
-        $copies = 0;
+        $copies = $resume ? count($resume['copies']) : 0;
         $chosen = array();
         foreach (self::merge_all_groups($state) as $signature => $ids) {
             $key = substr(md5((string) $signature), 0, 12);
-            if (!empty($state['skip'][$key]) || isset($pending[$key])) {
+            if (!empty($state['skip'][$key]) || ($resume && $resume['key'] === $key)) {
                 continue;
             }
             $chosen[$key] = array_map('absint', (array) $ids);
             $copies += count($ids) - 1;
-            if ($copies + array_sum(array_map(static function ($g) { return count($g['copies']); }, $pending)) >= (int) ($state['size'] ?? self::MERGE_BATCH_START)) {
+            if ($copies >= (int) ($state['size'] ?? self::MERGE_BATCH_START)) {
                 break;
             }
         }
+        if (!$chosen && !$resume) {
+            return null;
+        }
+
+        $todo = array();
         if ($chosen) {
             $all = array_merge(...array_values($chosen));
             update_meta_cache('post', $all);
-            // How much each image is used decides which one is kept: counted for the whole batch in one read.
-            self::prime_usage_counts($all);
+            foreach (array_unique($all) as $id) {
+                if (!isset(self::$usage_memo[$id]) && get_transient('honeill_mdm_usage_' . $id) === false) {
+                    $todo[] = $id;
+                }
+            }
         }
-        foreach ($chosen as $key => $ids) {
+
+        return array('phase' => 'prime', 'chosen' => $chosen, 'resume' => $resume, 'prime' => count($todo) > 1 ? self::new_usage_pass($todo, self::is_deep_usage()) : null, 'groups' => array(), 'size' => count($chosen) + ($resume ? 1 : 0), 'copies' => 0, 'seconds' => 0.0);
+    }
+
+    /**
+     * Once a batch's usage is counted: each group's master, its copies (for similar images, only those at
+     * least as similar as was asked for) and the read that finds where they are used. False when none of
+     * the batch's groups has anything to merge; they are all marked as dealt with.
+     */
+    private static function plan_merge_batch(array &$state, array &$batch): bool
+    {
+        $pending = array();
+        if ($batch['resume']) {
+            $pending[$batch['resume']['key']] = array('keep' => $batch['resume']['keep'], 'copies' => $batch['resume']['copies'], 'continuing' => true);
+        }
+        foreach ((array) $batch['chosen'] as $key => $ids) {
             $items = self::build_group_items($ids);
             if (count($items) < 2) {
                 $state['skip'][$key] = true;
@@ -263,16 +316,24 @@ trait Honeill_MDM_Merge_All
             $pending[$key] = array('keep' => (int) $items[0]['id'], 'copies' => array_values(array_map('intval', wp_list_pluck($copies, 'id'))), 'continuing' => false);
         }
         if (!$pending) {
-            return null;
+            return false;
         }
 
-        $groups = array();
         $ids = array();
         foreach ($pending as $key => $plan) {
-            $groups[$key] = self::merge_plan(($state['mode'] ?? 'exact') === 'similar' ? 'similar' : 'exact', $plan['keep'], $plan['copies'], $plan['continuing']);
-            $ids = array_merge($ids, $groups[$key]['ids']);
+            $batch['groups'][$key] = self::merge_plan(($state['mode'] ?? 'exact') === 'similar' ? 'similar' : 'exact', $plan['keep'], $plan['copies'], $plan['continuing']);
+            $ids = array_merge($ids, $batch['groups'][$key]['ids']);
         }
+        $batch['phase'] = 'find';
+        $batch['find'] = self::new_find_pass($ids);
+        $batch['rows'] = null;
+        $batch['check'] = null;
+        $batch['left'] = array();
+        $batch['size'] = count($batch['groups']);
+        $batch['copies'] = count($ids);
+        $batch['chosen'] = null;
+        $batch['resume'] = null;
 
-        return array('phase' => 'find', 'groups' => $groups, 'find' => self::new_find_pass($ids), 'rows' => null, 'check' => null, 'left' => array(), 'size' => count($groups), 'copies' => count($ids), 'seconds' => 0.0);
+        return true;
     }
 }

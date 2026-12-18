@@ -305,5 +305,43 @@ check('while running, the panel shows the phase, counts the batch done so far, a
 $job['last_cron'] = time() - 30;
 check('and says nothing about WP-Cron while it is running steps', strpos(call('job_view', $job)['text'], 'WP-Cron') === false, true);
 
+// --- Choosing each group's master stops at the deadline, and an empty batch doesn't end the run (1.1.1) ---
+reset_site();
+update_option('honeill_mdm_delete_mode', 'delete');
+build_site();
+$state = array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => null);
+call_ref('merge_all_step', $state, microtime(true));
+check('a new batch first works out which image to keep, and that read stops at the deadline like the others', array($state['batch']['phase'], $state['batch']['prime'] !== null, (int) $state['batch']['prime']['table'] === 0 && (int) $state['batch']['prime']['cursor'] > 0), array('prime', true, true));
+$steps = 0;
+do {
+    $step = call_ref('merge_all_step', $state, microtime(true));
+} while (!$step['finished'] && ++$steps < 500);
+$stopped = (int) $wpdb->get_var("SELECT COUNT(*) FROM wp_posts WHERE post_type = 'attachment' AND post_status = 'trash'");
+reset_site();
+update_option('honeill_mdm_delete_mode', 'delete');
+build_site();
+merge_all(false);
+check('and the run still merges everything a run without stops does', $stopped, (int) $wpdb->get_var("SELECT COUNT(*) FROM wp_posts WHERE post_type = 'attachment' AND post_status = 'trash'"));
+
+reset_site();
+update_option('honeill_mdm_delete_mode', 'delete');
+update_option('honeill_mdm_visual_distance', 20);
+$near = array();
+foreach (array('ffffffffffffffff', 'fffffffffffffff0') as $n => $hash) {
+    $near[] = $id = make_attachment("2024/05/near-{$n}.jpg", "near, take {$n}");
+    update_post_meta($id, '_honeill_mdm_visual_hash', $hash);
+}
+$same = array();
+foreach (array(0, 1) as $n) {
+    $same[] = $id = make_attachment("2024/05/same-{$n}.jpg", "the same view, take {$n}");
+    update_post_meta($id, '_honeill_mdm_visual_hash', '00000000ffffffff');
+}
+$state = array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => null, 'mode' => 'similar', 'min' => 100, 'size' => 1);
+$steps = 0;
+do {
+    $step = call_ref('merge_all_step', $state, microtime(true) + 60);
+} while (!$step['finished'] && ++$steps < 20);
+check('a batch with nothing at the chosen similarity doesn\'t end the run: the next group is still merged', array(get_post_status($near[1]), get_post_status($same[0]) === 'trash' || get_post_status($same[1]) === 'trash'), array('inherit', true));
+
 echo $failures ? "\n{$failures} batch merge check(s) failed.\n" : "\nAll batch merge checks passed.\n";
 exit($failures ? 1 : 0);

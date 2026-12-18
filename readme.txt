@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -191,6 +191,11 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 1.1.1 =
+* Fixed: on a very big site, the first step of each "Merge all" batch (working out which image to keep in each group) could run far past its time limit, so the server could stop it part-way, every time. It now stops on time and carries on in the next step, with its own line in the progress ("Working out which image to keep…").
+* Fixed: "Merge all similar" said "Finished" too early when a whole batch had nothing close enough to merge; it now carries on with the next groups.
+* Better: each "Merge all" step works out the list of groups once instead of twice.
 
 = 1.1.0 =
 * Fixed: cancelling "Merge all" part-way left empty "0 copies merged" entries in the Clean-up Log, with Undo and Delete buttons that did nothing. Entries with nothing in them are now removed when a run is cancelled or stops; an entry that already moved references stays, and can be undone.
@@ -416,6 +421,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 1.1.1 =
+Makes "Merge all" safe on very large libraries: no step runs past its time limit. Recommended.
 
 = 1.1.0 =
 "Merge all" shows real progress, cancels cleanly and says why a copy was kept. Recommended for large libraries.
