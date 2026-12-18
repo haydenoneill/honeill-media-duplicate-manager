@@ -75,10 +75,8 @@ jobs:
         run: |
           ~/.composer/vendor/bin/phpcs --standard=PHPCompatibilityWP --runtime-set testVersion 7.4- \
             --extensions=php --ignore=vendor/ --report=checkstyle . | cs2pr
-      - name: WordPress Coding Standards (report only, shown as warnings)
-        run: |
-          ~/.composer/vendor/bin/phpcs --standard=WordPress --extensions=php --ignore=vendor/ \
-            --report=checkstyle . | cs2pr --errors-as-warnings --graceful-warnings || true
+      - name: WordPress security, database and translation checks (.phpcs.xml.dist)
+        run: ~/.composer/vendor/bin/phpcs --standard=.phpcs.xml.dist --report=checkstyle | cs2pr
 
   plugin-check:
     name: WordPress Plugin Check
