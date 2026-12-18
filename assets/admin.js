@@ -75,9 +75,12 @@
 		window.HTMLFormElement.prototype.submit.call(form);
 	}
 
-	// What a form asks before it is sent: null for nothing.
-	function questionFor(form) {
+	// What a form asks before it is sent: null for nothing. A button can ask its own question.
+	function questionFor(form, button) {
 		var n;
+		if (button && button.hasAttribute('data-confirm')) {
+			return { text: button.getAttribute('data-confirm') };
+		}
 		if (form.classList.contains('honeill-mdm-merge-form')) {
 			n = countTicked(form);
 			if (n < 1) {
@@ -105,7 +108,7 @@
 		if (!form || !form.closest || !form.closest('.honeill-mdm-wrap')) {
 			return;
 		}
-		var question = questionFor(form);
+		var question = questionFor(form, e.submitter);
 		if (!question) {
 			return;
 		}

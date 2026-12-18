@@ -38,10 +38,13 @@ trait Honeill_MDM_Usage
         return $state['counts'];
     }
 
-    /** @param int[] $ids */
-    private static function new_usage_pass(array $ids, bool $deep): array
+    /**
+     * @param int[] $ids
+     * @param int[] $ids_only Attachments whose file is another one's (the master's): only their ID counts as a use, since a link to the file is a link to that other attachment too.
+     */
+    private static function new_usage_pass(array $ids, bool $deep, array $ids_only = array()): array
     {
-        return array('ids' => array_values($ids), 'deep' => $deep, 'table' => 0, 'cursor' => 0, 'counts' => array_fill_keys($ids, 0));
+        return array('ids' => array_values($ids), 'deep' => $deep, 'table' => 0, 'cursor' => 0, 'counts' => array_fill_keys($ids, 0), 'ids_only' => array_fill_keys(array_map('intval', $ids_only), true), 'where' => array());
     }
 
     /**
@@ -66,9 +69,10 @@ trait Honeill_MDM_Usage
         _prime_post_caches($ids, false, false);
 
         $numbers = array_flip($ids);
+        $ids_only = (array) ($state['ids_only'] ?? array());
         $stems = array();
         foreach ($ids as $id) {
-            foreach (self::file_stems($id) as $stem) {
+            foreach (isset($ids_only[$id]) ? array() : self::file_stems($id) as $stem) {
                 $stems[$stem][] = $id;
             }
         }
@@ -103,8 +107,9 @@ trait Honeill_MDM_Usage
                     $value = (string) $row->row_value;
                     foreach (self::row_candidates($value, $numbers, $stems) as $id) {
                         if (!isset($targets[$id])) {
-                            self::$seed = self::path_seed($id);
-                            $targets[$id] = array(self::build_url_map($id, 0), self::build_resized_context($id, 0), self::$seed);
+                            $only = isset($ids_only[$id]);
+                            self::$seed = $only ? '' : self::path_seed($id);
+                            $targets[$id] = array($only ? array() : self::build_url_map($id, 0), $only ? null : self::build_resized_context($id, 0), self::$seed);
                         }
                         $url_map = $targets[$id][0];
                         self::$resized = $targets[$id][1];
@@ -116,6 +121,9 @@ trait Honeill_MDM_Usage
                         }
                         if ($uses) {
                             $state['counts'][$id] = (int) ($state['counts'][$id] ?? 0) + 1;
+                            if (count($state['where'][$id] ?? array()) < 5) {
+                                $state['where'][$id][] = self::usage_place($table, $row);
+                            }
                         }
                     }
                     $state['cursor'] = (int) $row->row_id;
@@ -132,6 +140,24 @@ trait Honeill_MDM_Usage
         self::$counting = $was_counting;
 
         return (int) $state['table'] >= count($tables);
+    }
+
+    /** Where a use was found, for the log: "post 12", "post 12, field _thumbnail_id", "option site_logo". */
+    private static function usage_place(string $table, object $row): string
+    {
+        global $wpdb;
+
+        $key = (string) $row->row_key;
+        $owner = $row->owner_id !== null ? (int) $row->owner_id : 0;
+        $kinds = array($wpdb->postmeta => 'post', $wpdb->termmeta => 'term', $wpdb->usermeta => 'user');
+        if ($table === $wpdb->posts) {
+            return 'post ' . (int) $row->row_id;
+        }
+        if (isset($kinds[$table])) {
+            return $kinds[$table] . ' ' . $owner . ', field ' . $key;
+        }
+
+        return 'option ' . $key;
     }
 
     /** @param int[] $ids */

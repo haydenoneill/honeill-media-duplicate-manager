@@ -34,6 +34,7 @@ final class Honeill_MDM
     use Honeill_MDM_Log_Screen;
     use Honeill_MDM_Preview;
     use Honeill_MDM_Jobs;
+    use Honeill_MDM_Merge_All;
     use Honeill_MDM_Visual;
     use Honeill_MDM_Library;
     use Honeill_MDM_Helpers;
@@ -115,8 +116,15 @@ final class Honeill_MDM
     private const PASS_ROWS = 2000;
     /** Seconds per merge request: well inside a 30-second PHP limit. A bigger group carries on in the next request. */
     private const MERGE_TIME_BUDGET = 10;
-    /** Copies merged together by "Merge all": one read of the site finds them all, one more checks them all. */
+    /** Copies in "Merge all"'s first batch. Each later batch is sized from how long the last one took. */
+    private const MERGE_BATCH_START = 100;
+    /** The fewest and the most copies in one "Merge all" batch: one read of the site finds them all, one more checks them all. */
+    private const MERGE_BATCH_MIN = 20;
     private const MERGE_BATCH_COPIES = 1000;
+    /** Seconds of work a "Merge all" batch is sized to take, so its groups count as done often. */
+    private const MERGE_BATCH_SECONDS = 45;
+    /** A running background run with no step from WP-Cron for this long is said to be moving only while a page is open. */
+    private const JOB_CRON_QUIET = 300;
     /** More rows than this that might refer to one copy, and its merge searches the whole site as before. */
     private const FIND_ROWS_MAX = 5000;
     /** Names used before 0.13, moved to the ones above on upgrade. */
@@ -216,6 +224,9 @@ final class Honeill_MDM
 
     /** @var string Entries made by one bulk action share this, so the whole run can be undone together. */
     private static $run = '';
+
+    /** @var string Why the last attempt to hold files in quarantine failed, for the log. */
+    private static $hold_problem = '';
 
     /** @var array<int,array>|null What a preview has found so far (null when not previewing). */
     private static $preview = null;
