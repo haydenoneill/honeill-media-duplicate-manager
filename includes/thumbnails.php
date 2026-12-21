@@ -149,9 +149,11 @@ trait Honeill_MDM_Thumbnails
     {
         global $wpdb;
 
+        // MIN() rather than ORDER BY ... LIMIT 1: with the sort, MySQL walks the post_id index over the whole table
+        // (half a second a lookup on a large site); without it, it reads only the attachments' rows by meta_key.
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Indexed lookup during a batched scan.
         return (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value = %s AND post_id <> %d ORDER BY post_id ASC LIMIT 1",
+            "SELECT MIN(post_id) FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value = %s AND post_id <> %d",
             $relative,
             $not_id
         ));

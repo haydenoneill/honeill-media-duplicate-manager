@@ -416,6 +416,9 @@
 			e.preventDefault();
 			window.clearTimeout(timer);
 			disable(button);
+			if (button.value === 'cancel') {
+				text.textContent = L.cancelling;
+			}
 			call(button.value).catch(function (error) {
 				button.disabled = false;
 				notice(error.message, 'error');

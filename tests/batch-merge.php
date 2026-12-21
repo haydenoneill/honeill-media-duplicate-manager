@@ -148,7 +148,7 @@ function merge_all(bool $tight): array
         $totals['done'] += (int) $step['result']['done'];
         $totals['groups'] += (int) $step['result']['groups'];
         $totals['steps']++;
-    } while (!$step['finished'] && $totals['steps'] < 500);
+    } while (!$step['finished'] && $totals['steps'] < 50000);
     $totals['queries'] = $wpdb->queries;
     $wpdb->queries = null;
     return $totals;
@@ -239,7 +239,7 @@ $state = array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => 
 $steps = 0;
 do {
     $step = call_ref('merge_all_step', $state, microtime(true));
-} while (!$step['finished'] && ($state['batch']['phase'] ?? '') !== 'check' && ++$steps < 500);
+} while (!$step['finished'] && ($state['batch']['phase'] ?? '') !== 'check' && ++$steps < 50000);
 $progress = call('merge_batch_progress', $state['batch']);
 check('part-way through a batch the run says which phase it is in and how far through the batch it is', array(strpos($progress[0], 'Checking nothing still uses the copies') === 0, $progress[1] >= 0.6 && $progress[1] <= 0.9), array(true, true));
 $empty_entries = static function (): int {
@@ -315,7 +315,7 @@ check('a new batch first works out which image to keep, and that read stops at t
 $steps = 0;
 do {
     $step = call_ref('merge_all_step', $state, microtime(true));
-} while (!$step['finished'] && ++$steps < 500);
+} while (!$step['finished'] && ++$steps < 50000);
 $stopped = (int) $wpdb->get_var("SELECT COUNT(*) FROM wp_posts WHERE post_type = 'attachment' AND post_status = 'trash'");
 reset_site();
 update_option('honeill_mdm_delete_mode', 'delete');
@@ -343,5 +343,106 @@ do {
 } while (!$step['finished'] && ++$steps < 20);
 check('a batch with nothing at the chosen similarity doesn\'t end the run: the next group is still merged', array(get_post_status($near[1]), get_post_status($same[0]) === 'trash' || get_post_status($same[1]) === 'trash'), array('inherit', true));
 
+// --- 1.1.2: a step stops on time however the batch is divided, and a step that dies is picked up cleanly ---
+/** Thirty groups of one master and one copy, each copy shown on its own page: a batch of many one-copy groups. */
+function many_pairs(int $n): array
+{
+    global $wpdb;
+    $pairs = array();
+    for ($g = 0; $g < $n; $g++) {
+        $ids = array();
+        foreach (array(0, 1) as $i) {
+            $ids[] = $id = make_attachment("2024/05/pair-{$g}-{$i}.jpg", "pair {$g}");
+            update_post_meta($id, '_honeill_mdm_sha256', hash('sha256', "pair {$g}"));
+        }
+        add_page('<img class="wp-image-' . $ids[1] . '" src="https://example.test/wp-content/uploads/2024/05/pair-' . $g . '-1.jpg">');
+        $pairs[] = $ids;
+    }
+    return $pairs;
+}
+$repointed = static function (array $state): int {
+    return array_sum(array_map(static function (array $group): int { return count($group['repointed']); }, (array) ($state['batch']['groups'] ?? array())));
+};
+$binned = static function (): int {
+    global $wpdb;
+    return (int) $wpdb->get_var("SELECT COUNT(*) FROM wp_posts WHERE post_type = 'attachment' AND post_status = 'trash'");
+};
+reset_site();
+update_option('honeill_mdm_delete_mode', 'delete');
+many_pairs(30);
+$state = array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => null);
+$steps = 0;
+do {
+    $step = call_ref('merge_all_step', $state, microtime(true));
+} while (($state['batch']['phase'] ?? '') !== 'repoint' && ++$steps < 50000);
+$before = $repointed($state);
+call_ref('merge_all_step', $state, microtime(true));
+check('with its time up, a step moves the references of one copy, not one copy in each of 30 groups', $repointed($state) - $before, 1);
+do {
+    $step = call_ref('merge_all_step', $state, microtime(true));
+} while (($state['batch']['phase'] ?? '') !== 'finish' && ++$steps < 50000);
+$before = $binned();
+call_ref('merge_all_step', $state, microtime(true));
+check('and moves one copy to quarantine, not one from each group', $binned() - $before, 1);
+
+reset_site();
+$lone = make_attachment('2024/05/lone.jpg', 'nothing shows this');
+update_option('honeill_mdm_job', array('batch' => array('ids' => array($lone), 'file' => 'https://example.test/wp-content/uploads/2024/05/lone.jpg')));
+$pass = call('new_usage_pass', array($lone), true);
+call_ref('run_usage_pass', $pass);
+$find = call('new_find_pass', array($lone));
+call_ref('run_find_pass', $find);
+check('the plugin\'s own run state, which lists every copy in a batch, is never counted or searched as a use', array((int) ($pass['counts'][$lone] ?? 0), isset($find['rows'][$lone]['wp_options'])), array(0, false));
+
+prop('run', 'stopped-steps');
+foreach (array('finish' => 'moving copies to quarantine', 'repoint' => 'moving references', 'half' => 'half-way through moving a copy', 'safe' => 'finishing in Safe mode') as $phase => $doing) {
+    $mode = $phase === 'safe' ? 'repoint' : 'delete';
+    reset_site();
+    update_option('honeill_mdm_delete_mode', $mode);
+    build_site();
+    $before = snapshot();
+    merge_all(false);
+    $expected = snapshot();
+    reset_site();
+    update_option('honeill_mdm_delete_mode', $mode);
+    build_site();
+    $state = array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => null);
+    $steps = 0;
+    $skipped = array();
+    do {
+        $step = call_ref('merge_all_step', $state, microtime(true));
+    } while (($state['batch']['phase'] ?? '') !== (in_array($phase, array('half', 'safe'), true) ? 'finish' : $phase) && ++$steps < 50000);
+    // One step does its work and then dies before its state is saved: the next starts from the state before it.
+    $saved = unserialize(serialize($state));
+    if ($phase === 'half') {
+        // Stopped after the copy's files went to quarantine and its details came off, before its record reached the bin.
+        $group = reset($state['batch']['groups']);
+        $copy = (int) $group['repointed'][0]['id'];
+        $held = call('hold_files', (int) $group['entry'], 'attachment', $copy, (string) get_post_meta($copy, '_wp_attached_file', true), array_values(array_filter(call('removable_files', $copy), 'is_file')), array('status' => 'inherit', 'meta' => array('_wp_attached_file' => get_post_meta($copy, '_wp_attached_file', true), '_wp_attachment_metadata' => get_post_meta($copy, '_wp_attachment_metadata', true))));
+        call('detach_files', $copy);
+        check('(the half-way copy is held, its file moved, its record not in the bin)', array($held !== null, get_post_status($copy)), array(true, 'inherit'));
+    } else {
+        call_ref('merge_all_step', $state, microtime(true));
+    }
+    $state = $saved;
+    do {
+        $step = call_ref('merge_all_step', $state, microtime(true));
+        foreach ($step['result']['skipped'] as $reason => $n) {
+            $skipped[$reason] = ($skipped[$reason] ?? 0) + $n;
+        }
+    } while (!$step['finished'] && ++$steps < 50000);
+    $got = snapshot();
+    // A copy put back from half-way leaves its first try in the log as restored.
+    $got['parts'] = array_values(array_filter($got['parts'], static function (string $p): bool { return strpos($p, 'attachment | restored |') !== 0; }));
+    check("a step that died while {$doing} is picked up: the posts, fields, files and Clean-up Log end up as in a run that didn't", array($got['posts'], $got['meta'], $got['files'], $got['parts'], $got['entries']), array($expected['posts'], $expected['meta'], $expected['files'], $expected['parts'], $expected['entries']));
+    check("and no copy is reported as one that couldn't go to quarantine ({$doing})", $skipped['noquarantine'] ?? 0, 0);
+    foreach ($wpdb->get_col('SELECT id FROM wp_honeill_mdm_cleanups ORDER BY id DESC') as $entry) {
+        call('undo_entry', (int) $entry);
+    }
+    $undone = snapshot();
+    check("and undoing it puts everything back ({$doing})", array($undone['posts'], $own($undone['meta']), array_values(array_filter($undone['files'], static function (string $f): bool { return strpos($f, 'quarantine/') !== 0; }))), array($before['posts'], $own($before['meta']), $before['files']));
+}
+
+prop('run', '');
 echo $failures ? "\n{$failures} batch merge check(s) failed.\n" : "\nAll batch merge checks passed.\n";
 exit($failures ? 1 : 0);

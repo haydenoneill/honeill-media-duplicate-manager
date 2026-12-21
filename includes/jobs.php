@@ -138,13 +138,18 @@ trait Honeill_MDM_Jobs
         global $wpdb;
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock has to be read from and written to the database itself.
-        $made = $wpdb->query($wpdb->prepare("INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::JOB_LOCK, (string) time()));
+        // "time:token": the time says when a lock left behind can be taken over, the token whose lock it is.
+        $mine = time() . ':' . wp_generate_password(12, false, false);
+        $made = $wpdb->query($wpdb->prepare("INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::JOB_LOCK, $mine));
         if (!$made) {
-            $at = (int) $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::JOB_LOCK));
-            if ($at > time() - 2 * MINUTE_IN_SECONDS) {
+            $held = (string) $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::JOB_LOCK));
+            if ((int) $held > time() - 2 * MINUTE_IN_SECONDS) {
                 return false;
             }
-            $made = $wpdb->query($wpdb->prepare("UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", (string) time(), self::JOB_LOCK, (string) $at));
+            $made = $wpdb->query($wpdb->prepare("UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $mine, self::JOB_LOCK, $held));
+        }
+        if ($made) {
+            self::$lock = $mine;
         }
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
@@ -155,8 +160,10 @@ trait Honeill_MDM_Jobs
     {
         global $wpdb;
 
+        // Only this request's own lock: one that was taken over (after two minutes) belongs to another step now.
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the lock row, written the same way.
-        $wpdb->delete($wpdb->options, array('option_name' => self::JOB_LOCK));
+        $wpdb->delete($wpdb->options, array('option_name' => self::JOB_LOCK, 'option_value' => self::$lock));
+        self::$lock = '';
     }
 
     /**
@@ -206,6 +213,16 @@ trait Honeill_MDM_Jobs
         }
         // The next step is booked before this one starts, so a step that dies doesn't end the run.
         self::job_schedule(wp_doing_cron() ? 0 : MINUTE_IN_SECONDS);
+        // A closed tab doesn't stop a step half-way, and a step PHP stops (out of time or memory) unlocks
+        // the run straight away with a smaller batch, rather than leaving it stuck for two minutes. Every
+        // part of a step can be done again safely, so the next one just picks up from the last saved state.
+        ignore_user_abort(true);
+        $ended = false;
+        register_shutdown_function(static function () use (&$ended): void {
+            if (!$ended) {
+                self::job_died();
+            }
+        });
 
         $started = microtime(true);
         try {
@@ -243,8 +260,36 @@ trait Honeill_MDM_Jobs
         }
         self::save_job($job);
         self::job_unlock();
+        $ended = true;
 
         return $job['state'] === 'running';
+    }
+
+    /** A step that PHP stopped part-way: noted, the batch made smaller, and the run unlocked. */
+    private static function job_died(): void
+    {
+        $job = self::fresh_job();
+        if ($job) {
+            $error = error_get_last();
+            $error = $error && in_array($error['type'], array(E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR), true) ? $error : null;
+            $job['failed'] = (int) $job['failed'] + 1;
+            $job['stalls'] = (int) $job['stalls'] + 1;
+            $job['error'] = substr($error ? (string) $error['message'] : __('A step was stopped before it finished.', 'honeill-media-duplicate-manager'), 0, 300);
+            $job['size'] = max(self::MERGE_BATCH_MIN, intdiv((int) ($job['size'] ?? self::MERGE_BATCH_START), 2));
+            if (!empty($job['batch'])) {
+                // The next batch is sized from how long this one took, and the step that died isn't timed: count it as a
+                // minute, so the next batch comes out smaller. ponytail: a guess; time the step itself if it proves off.
+                $job['batch']['seconds'] = (float) ($job['batch']['seconds'] ?? 0) + MINUTE_IN_SECONDS;
+            }
+            if ($job['state'] === 'running' && (int) $job['stalls'] >= self::JOB_MAX_STALLS) {
+                $job['state'] = 'stalled';
+                $job['finished'] = time();
+                wp_clear_scheduled_hook(self::JOB_HOOK);
+            }
+            self::save_job($job);
+            Honeill_MDM_Logger::error('job_step', __('A step of a background run was stopped before it finished; the run carries on with a smaller batch.', 'honeill-media-duplicate-manager'), array('kind' => $job['kind'], 'scan' => $job['scan'], 'error' => $job['error']));
+        }
+        self::job_unlock();
     }
 
     /** One slice of the run's work. Marks the run done when nothing is left. */
@@ -339,10 +384,10 @@ trait Honeill_MDM_Jobs
                     $parts[] = (string) $job['phase'];
                 }
             }
-            $skipped = array_sum(array_map('intval', (array) $job['skipped']));
-            if ($skipped > 0) {
-                /* translators: %s: number of copies. */
-                $parts[] = sprintf(__('Copies left where they are: %s (the Diagnostics tab says why).', 'honeill-media-duplicate-manager'), number_format_i18n($skipped));
+            foreach ((array) $job['skipped'] as $reason => $n) {
+                if ((int) $n > 0) {
+                    $parts[] = self::skip_reason_text((string) $reason, (int) $n);
+                }
             }
             // The batch being worked on counts for as much of itself as is done, so the bar moves within a batch.
             $total = (int) $job['groups'] + (int) $job['remaining'];
@@ -436,6 +481,14 @@ trait Honeill_MDM_Jobs
                 self::job_run((float) ($job['kind'] === 'merge' ? self::MERGE_TIME_BUDGET : self::STEP_TIME_BUDGET));
                 $job = self::fresh_job();
                 $ran = $job && (int) $job['steps'] > $before;
+            } elseif ($job && in_array($job['state'], array('cancelled', 'stalled'), true) && !empty($job['batch']) && self::job_lock()) {
+                // Ended while a step was stopped part-way: its batch is closed now.
+                $job = self::fresh_job();
+                if ($job && !empty($job['batch'])) {
+                    self::merge_job_close($job);
+                    self::save_job($job);
+                }
+                self::job_unlock();
             }
         } else {
             $job = self::job_control($do);

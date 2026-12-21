@@ -295,7 +295,15 @@ check('with no other address, only this site\'s links are', count(array_filter(a
 // --- Background runs ----------------------------------------------------------------------------------------------------
 check('a background run starts, and a second one is refused while it runs', array(call('start_job', 'honeill_mdm_scan_exact'), call('start_job', 'merge_all'), call('get_job')['state']), array(true, false, 'running'));
 check('only one request at a time can run a step', array(call('job_lock'), call('job_lock')), array(true, false));
+call('job_died');
+$job = call('get_job');
+check('a step PHP stops part-way unlocks the run at once, halves the batch and says why', array(call('job_lock'), $job['state'], $job['failed'], $job['size'], $job['error'] !== ''), array(true, 'running', 1, 50, true));
 call('job_unlock');
+call('job_lock');
+$wpdb->update('wp_options', array('option_value' => time() . ':someoneelse'), array('option_name' => 'honeill_mdm_job_lock'));
+call('job_unlock');
+check('a step whose lock was taken over leaves the new lock alone when it ends', array(call('job_lock'), (string) $wpdb->get_var("SELECT option_value FROM wp_options WHERE option_name = 'honeill_mdm_job_lock'")), array(false, time() . ':someoneelse'));
+$wpdb->db->exec("DELETE FROM wp_options WHERE option_name = 'honeill_mdm_job_lock'");
 check('it can be paused, carried on with and cancelled', array(call('job_control', 'pause')['state'], call('job_control', 'resume')['state'], call('job_control', 'cancel')['state']), array('paused', 'running', 'cancelled'));
 check('the page is told what it needs', array(array_keys(call('job_view', call('get_job'))), call('job_view', call('get_job'))['can']), array(array('state', 'label', 'text', 'percent', 'can', 'ran'), array('dismiss')));
 check('once over it can be hidden', array(call('job_control', 'dismiss'), call('get_job')), array(null, null));
