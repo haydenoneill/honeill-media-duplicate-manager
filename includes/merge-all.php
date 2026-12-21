@@ -104,6 +104,9 @@ trait Honeill_MDM_Merge_All
     private static function merge_all_step(array &$state, float $deadline): array
     {
         $started = microtime(true);
+        // Whether this step has done some work yet: from then on every loop stops at the deadline, however
+        // the work is divided into groups. Until then it carries on, so every step gets something done.
+        $worked = false;
         $result = array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0, 'remaining' => array(), 'groups' => 0);
         unset($state['groups_now']);
         if (empty($state['batch'])) {
@@ -116,7 +119,9 @@ trait Honeill_MDM_Merge_All
         if ($batch['phase'] === 'prime') {
             $state['current'] = implode(',', array_keys((array) $batch['chosen']));
             if ($batch['prime'] !== null) {
-                if (!self::run_usage_pass($batch['prime'], $deadline)) {
+                $passed = self::run_usage_pass($batch['prime'], $deadline);
+                $worked = true;
+                if (!$passed) {
                     return self::merge_all_progress($state, $result, $started);
                 }
                 foreach ($batch['prime']['counts'] as $id => $usage) {
@@ -135,7 +140,9 @@ trait Honeill_MDM_Merge_All
         $state['current'] = implode(',', array_keys($batch['groups']));
 
         if ($batch['phase'] === 'find') {
-            if (!self::run_find_pass($batch['find'], $deadline)) {
+            $passed = self::run_find_pass($batch['find'], $deadline);
+            $worked = true;
+            if (!$passed) {
                 return self::merge_all_progress($state, $result, $started);
             }
             $batch['rows'] = $batch['find']['rows'];
@@ -144,7 +151,8 @@ trait Honeill_MDM_Merge_All
         }
         if ($batch['phase'] === 'repoint') {
             foreach ($batch['groups'] as &$group) {
-                if (!self::merge_repoint($group, (array) $batch['rows'], $deadline)) {
+                if (!self::merge_repoint($group, (array) $batch['rows'], $deadline, $worked)) {
+                    unset($group);
                     return self::merge_all_progress($state, $result, $started);
                 }
             }
@@ -154,8 +162,15 @@ trait Honeill_MDM_Merge_All
             $batch['phase'] = 'check';
         }
         if ($batch['phase'] === 'check') {
-            if ($batch['check'] !== null && !self::run_usage_pass($batch['check'], $deadline)) {
-                return self::merge_all_progress($state, $result, $started);
+            if ($batch['check'] !== null) {
+                if ($worked && microtime(true) >= $deadline) {
+                    return self::merge_all_progress($state, $result, $started);
+                }
+                $passed = self::run_usage_pass($batch['check'], $deadline);
+                $worked = true;
+                if (!$passed) {
+                    return self::merge_all_progress($state, $result, $started);
+                }
             }
             $batch['left'] = self::merge_check_result($batch['check']);
             $batch['check'] = null;
@@ -166,7 +181,7 @@ trait Honeill_MDM_Merge_All
             $batch['left'] = array('counts' => (array) $batch['left'], 'where' => array());
         }
         foreach ($batch['groups'] as $key => &$group) {
-            if (!self::merge_finish($group, (array) $batch['left'], $deadline)) {
+            if (!self::merge_finish($group, (array) $batch['left'], $deadline, $worked)) {
                 unset($group);
                 return self::merge_all_progress($state, $result, $started);
             }

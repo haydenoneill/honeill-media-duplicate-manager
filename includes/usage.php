@@ -95,7 +95,8 @@ trait Honeill_MDM_Usage
                 $owner_select = $owner_column !== '' ? "{$owner_column} AS owner_id" : 'NULL AS owner_id';
                 $skip_keys = $table === $wpdb->postmeta ? " AND {$key_column} NOT IN ('_wp_attached_file', '_wp_attachment_metadata', '_wp_attachment_backup_sizes')" : '';
                 if ($table === $wpdb->options) {
-                    $skip_keys = " AND {$key_column} NOT LIKE '\\_transient\\_%' AND {$key_column} NOT LIKE '\\_site\\_transient\\_%'";
+                    // The plugin's own settings and run state (which lists every ID in a batch) are never uses.
+                    $skip_keys = " AND {$key_column} NOT LIKE '\\_transient\\_%' AND {$key_column} NOT LIKE '\\_site\\_transient\\_%' AND {$key_column} NOT LIKE 'honeill\\_mdm\\_%'";
                 }
                 $sql = "SELECT {$id_column} AS row_id, {$key_column} AS row_key, {$value_column} AS row_value, {$owner_select} FROM {$table} WHERE {$id_column} > %d AND {$key_column} NOT LIKE '\\_honeill\\_%'{$skip_keys} ORDER BY {$id_column} ASC LIMIT %d";
                 $limit = self::PASS_ROWS;
@@ -127,9 +128,10 @@ trait Honeill_MDM_Usage
                         }
                     }
                     $state['cursor'] = (int) $row->row_id;
-                }
-                if ($deadline > 0 && microtime(true) >= $deadline && count($rows) === $limit) {
-                    break 2;
+                    // Between rows, not chunks: a chunk of long posts or many matches can take longer than a step.
+                    if ($deadline > 0 && microtime(true) >= $deadline) {
+                        break 3;
+                    }
                 }
             } while (count($rows) === $limit);
         }
@@ -203,7 +205,8 @@ trait Honeill_MDM_Usage
                 $sql = "SELECT ID AS row_id, post_content AS row_value FROM {$wpdb->posts} WHERE ID > %d AND post_type <> 'revision' AND post_content <> '' ORDER BY ID ASC LIMIT %d";
                 $limit = (int) (self::PASS_ROWS / 4);
             } else {
-                $sql = "SELECT {$id_column} AS row_id, {$value_column} AS row_value FROM {$table} WHERE {$id_column} > %d AND {$key_column} NOT LIKE '\\_honeill\\_%' ORDER BY {$id_column} ASC LIMIT %d";
+                $own = $table === $wpdb->options ? " AND {$key_column} NOT LIKE 'honeill\\_mdm\\_%'" : '';
+                $sql = "SELECT {$id_column} AS row_id, {$value_column} AS row_value FROM {$table} WHERE {$id_column} > %d AND {$key_column} NOT LIKE '\\_honeill\\_%'{$own} ORDER BY {$id_column} ASC LIMIT %d";
                 $limit = self::PASS_ROWS;
             }
 
@@ -219,9 +222,10 @@ trait Honeill_MDM_Usage
                         $state['rows'][$id][$table] = count($found) > self::FIND_ROWS_MAX ? false : $found;
                     }
                     $state['cursor'] = (int) $row->row_id;
-                }
-                if ($deadline > 0 && microtime(true) >= $deadline && count($rows) === $limit) {
-                    break 2;
+                    // Between rows, not chunks: a chunk of long posts or many matches can take longer than a step.
+                    if ($deadline > 0 && microtime(true) >= $deadline) {
+                        break 3;
+                    }
                 }
             } while (count($rows) === $limit);
         }

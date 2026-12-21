@@ -128,14 +128,15 @@ trait Honeill_MDM_Merge
     /**
      * Repoint every reference to each copy in turn, from $group['next'] on. $rows says where each copy might
      * be referred to (run_find_pass()). With a deadline it stops between copies and says where it got to.
+     * $worked says whether the request has already done some work: then it stops before this group's first
+     * copy too, so a batch of many one-copy groups still stops on time.
      *
      * @return bool True once every copy has been dealt with.
      */
-    private static function merge_repoint(array &$group, array $rows, float $deadline = 0.0): bool
+    private static function merge_repoint(array &$group, array $rows, float $deadline = 0.0, bool &$worked = false): bool
     {
-        $touched = 0;
         for ($index = (int) $group['next']; $index < count($group['ids']); $index++, $group['next'] = $index) {
-            if ($deadline > 0 && $touched && microtime(true) >= $deadline) {
+            if ($deadline > 0 && $worked && microtime(true) >= $deadline) {
                 return false;
             }
             $old_id = (int) $group['ids'][$index];
@@ -159,7 +160,8 @@ trait Honeill_MDM_Merge
             }
 
             if (!$group['entry']) {
-                $entry = $group['continuing'] ? self::continuing_entry((string) $group['type'], (int) $group['keep']) : 0;
+                // A step cut short after opening the entry left it behind: carry on with it rather than open another.
+                $entry = self::continuing_entry((string) $group['type'], (int) $group['keep'], !$group['continuing']);
                 $group['entry'] = $entry ?: self::open_entry((string) $group['type'], (int) $group['keep'], wp_basename((string) $group['keep_file']));
                 if (!$group['entry']) {
                     // Nothing is changed that can't be written down first.
@@ -169,7 +171,7 @@ trait Honeill_MDM_Merge
                 }
             }
 
-            $touched++;
+            $worked = true;
             self::$entry = (int) $group['entry'];
             self::$copy = $old_id;
             self::$only_rows = $rows[$old_id] ?? array();
@@ -238,23 +240,47 @@ trait Honeill_MDM_Merge
 
     /**
      * Move each repointed copy that nothing uses any more to quarantine, from $group['finished'] on, and note
-     * the rest in the log as kept. With a deadline it stops between copies.
+     * the rest in the log as kept. With a deadline it stops between copies; $worked as for merge_repoint().
      *
      * @param array{counts:array<int,int>,where:array<int,string[]>} $left What merge_left() found.
      * @return bool True once every repointed copy has been dealt with.
      */
-    private static function merge_finish(array &$group, array $left, float $deadline = 0.0): bool
+    private static function merge_finish(array &$group, array $left, float $deadline = 0.0, bool &$worked = false): bool
     {
         $entry = (int) $group['entry'];
         $delete_mode = (string) $group['delete_mode'];
         $first = (int) $group['finished'];
         for ($index = $first; $index < count($group['repointed']); $index++, $group['finished'] = $index) {
-            if ($deadline > 0 && $index > $first && microtime(true) >= $deadline) {
+            if ($deadline > 0 && ($index > $first || $worked) && microtime(true) >= $deadline) {
                 return false;
             }
+            $worked = true;
             $copy = $group['repointed'][$index];
             $old_id = (int) $copy['id'];
             $refs = (int) $copy['refs'];
+            $part = self::copy_part($entry, $old_id);
+            if ($part && $part->state === 'held') {
+                if (get_post_status($old_id) === 'trash') {
+                    // Moved to quarantine by a step that was cut short before it could say so: done.
+                    if (self::entry_short($entry)) {
+                        self::bump_entry($entry, 1, count((array) (self::part_data($part)['files'] ?? array())), $refs, (int) $part->bytes);
+                    }
+                    $group['result']['freed'] += (int) $part->bytes;
+                    $group['result']['done']++;
+                    $group['merged'][] = $old_id;
+                    continue;
+                }
+                // A step was cut short while moving it: put it back as it was, then move it again.
+                $problem = self::restore_item($part, false);
+                if ($problem !== '') {
+                    self::merge_skip($group, 'noquarantine');
+                    $group['not_moved'][$old_id] = self::restore_problem_text($problem, (string) $part->place);
+                    continue;
+                }
+                $part = null;
+            }
+            // Already noted as kept by a step that was cut short: not noted twice.
+            $redone = $part && $part->state === 'kept';
             $still = $delete_mode === 'delete' ? (int) ($left['counts'][$old_id] ?? 0) : 0;
             $bytes = -1;
             $files = array();
@@ -278,8 +304,10 @@ trait Honeill_MDM_Merge
 
             if ($bytes < 0) {
                 // Still in the library: noted in the entry, so its details and undo know about it.
-                self::add_part($entry, 'attachment', 'kept', $old_id, (string) get_post_meta($old_id, '_wp_attached_file', true), 0, '', array());
-                self::bump_entry($entry, $delete_mode === 'delete' ? 0 : 1, 0, $refs, 0);
+                if (!$redone) {
+                    self::add_part($entry, 'attachment', 'kept', $old_id, (string) get_post_meta($old_id, '_wp_attached_file', true), 0, '', array());
+                    self::bump_entry($entry, $delete_mode === 'delete' ? 0 : 1, 0, $refs, 0);
+                }
                 if ($delete_mode === 'delete') {
                     continue;
                 }
@@ -289,7 +317,7 @@ trait Honeill_MDM_Merge
             }
             // The master keeps its own title; the copy's is kept here.
             $title = wp_check_invalid_utf8(mb_substr((string) get_post_field('post_title', $old_id, 'raw'), 0, 300), true);
-            if ($title !== '') {
+            if ($title !== '' && !$redone) {
                 self::add_part($entry, 'note', 'kept', $old_id, 'title', 0, $title, array());
             }
             $group['result']['done']++;

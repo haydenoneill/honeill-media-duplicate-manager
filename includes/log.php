@@ -131,8 +131,11 @@ trait Honeill_MDM_Log
         self::$run = $run !== '' || !$make ? $run : substr(md5(uniqid((string) wp_rand(), true)), 0, 16);
     }
 
-    /** The entry that the rest of a clean-up, carried on from this person's last request, is added to. */
-    private static function continuing_entry(string $type, int $keep_id): int
+    /**
+     * The entry that the rest of a clean-up, carried on from this person's last request, is added to. With
+     * $unfinished, only one no copy has been added to yet: left by a step that was cut short.
+     */
+    private static function continuing_entry(string $type, int $keep_id, bool $unfinished = false): int
     {
         global $wpdb;
 
@@ -140,8 +143,15 @@ trait Honeill_MDM_Log
             return 0;
         }
         $table = self::log_table();
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
-        return (int) $wpdb->get_var($wpdb->prepare("SELECT id FROM {$table} WHERE type = %s AND keep_id = %d AND user_id = %d AND state = 'active' AND created >= %s ORDER BY id DESC LIMIT 1", $type, $keep_id, get_current_user_id(), self::log_time(time() - 10 * MINUTE_IN_SECONDS)));
+        $parts = self::parts_table();
+        $where = $unfinished ? " AND NOT EXISTS (SELECT 1 FROM {$parts} p WHERE p.cleanup_id = c.id AND p.kind = 'attachment')" : '';
+        if ($unfinished && self::$run === '') {
+            return 0;
+        }
+        // A run's steps can run as whoever has the page open, so an unfinished entry is found by its run.
+        $who = $unfinished ? $wpdb->prepare('c.run = %s', self::$run) : $wpdb->prepare('c.user_id = %d', get_current_user_id());
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; values are prepared.
+        return (int) $wpdb->get_var($wpdb->prepare("SELECT c.id FROM {$table} c WHERE c.type = %s AND c.keep_id = %d AND {$who} AND c.state = 'active' AND c.created >= %s{$where} ORDER BY c.id DESC LIMIT 1", $type, $keep_id, self::log_time(time() - 10 * MINUTE_IN_SECONDS)));
     }
 
     /**
@@ -201,6 +211,18 @@ trait Honeill_MDM_Log
         $wpdb->update(self::log_table(), array('state' => $state), array('id' => $entry));
     }
 
+    /** The newest row this entry has about a copy, or null: a step cut short may have got that far. */
+    private static function copy_part(int $entry, int $id): ?object
+    {
+        global $wpdb;
+
+        $table = self::parts_table();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
+        $part = $entry ? $wpdb->get_row($wpdb->prepare("SELECT * FROM {$table} WHERE cleanup_id = %d AND kind = 'attachment' AND object_id = %d ORDER BY id DESC LIMIT 1", $entry, $id)) : null;
+
+        return $part ?: null;
+    }
+
     /** Add to an entry's totals as each copy is finished, so they are right even if the request is cut short. */
     private static function bump_entry(int $entry, int $copies, int $files, int $refs, int $bytes): void
     {
@@ -209,6 +231,17 @@ trait Honeill_MDM_Log
         $table = self::log_table();
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
         $wpdb->query($wpdb->prepare("UPDATE {$table} SET copies = copies + %d, files = files + %d, refs = refs + %d, bytes = bytes + %d WHERE id = %d", $copies, $files, $refs, $bytes, $entry));
+    }
+
+    /** Whether an entry counts fewer copies than it holds: a step was cut short between holding a copy and counting it. */
+    private static function entry_short(int $entry): bool
+    {
+        global $wpdb;
+
+        $table = self::log_table();
+        $parts = self::parts_table();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; values are prepared.
+        return (bool) $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$table} c WHERE c.id = %d AND c.copies < (SELECT COUNT(*) FROM {$parts} p WHERE p.cleanup_id = c.id AND p.kind = 'attachment' AND p.state = 'held')", $entry));
     }
 
     /** An entry with nothing to undo (copies left in the library with no reference moved) isn't worth keeping. */

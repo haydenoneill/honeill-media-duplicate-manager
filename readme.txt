@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -191,6 +191,13 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 1.1.2 =
+* Fixed: on a big site, "Merge all" moved copies to quarantine at about one every two seconds, so its bar barely moved for hours. Finding whether another image shares a copy's file now reads only the attachments, not the whole table: about fifteen times faster.
+* Fixed: a "Merge all" step could still run well past its time limit (20 seconds or more) when a batch held many small groups or a long post: it now stops between copies and between rows. Steps also no longer search the plugin's own run state (which lists thousands of IDs) as if it were content.
+* Fixed: a step the server stopped part-way locked the run for two minutes (the bar froze) and, picked up again, reported copies already in quarantine as ones it "couldn't quarantine". The run now unlocks at once, carries on with a smaller batch, counts those copies as done and doesn't log anything twice.
+* Better: Cancel says "Cancelling…" straight away, and the run stops within one step (usually 10 seconds, at most about half a minute).
+* Better: the run's panel says why copies were left where they are (still used, couldn't be moved…), not just how many.
 
 = 1.1.1 =
 * Fixed: on a very big site, the first step of each "Merge all" batch (working out which image to keep in each group) could run far past its time limit, so the server could stop it part-way, every time. It now stops on time and carries on in the next step, with its own line in the progress ("Working out which image to keep…").
@@ -421,6 +428,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
 
 == Upgrade Notice ==
+
+= 1.1.2 =
+"Merge all" on big sites: much faster quarantining, no step past its time limit, quick Cancel, and a step stopped by the server no longer freezes the run. Recommended.
 
 = 1.1.1 =
 Makes "Merge all" safe on very large libraries: no step runs past its time limit. Recommended.

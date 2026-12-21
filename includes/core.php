@@ -225,6 +225,9 @@ final class Honeill_MDM
     /** @var string Entries made by one bulk action share this, so the whole run can be undone together. */
     private static $run = '';
 
+    /** @var string What this request wrote into the background run's lock row, so it only ever removes its own lock. */
+    private static $lock = '';
+
     /** @var string Why the last attempt to hold files in quarantine failed, for the log. */
     private static $hold_problem = '';
 
@@ -377,6 +380,7 @@ final class Honeill_MDM
                 'similarText' => __('%d%% similar', 'honeill-media-duplicate-manager'),
                 'dismissNotice' => __('Dismiss this notice.', 'honeill-media-duplicate-manager'),
                 'copied' => __('Copied.', 'honeill-media-duplicate-manager'),
+                'cancelling' => __('Cancelling… the step in progress finishes first, which can take up to half a minute.', 'honeill-media-duplicate-manager'),
                 'scanRunning' => __('Scanning in the background. You can leave this tab open; it reloads with the results when it finishes.', 'honeill-media-duplicate-manager'),
                 'scanStop' => __('Stop', 'honeill-media-duplicate-manager'),
                 'scanStopped' => __('Stopped. Progress so far is saved; carry on any time.', 'honeill-media-duplicate-manager'),
