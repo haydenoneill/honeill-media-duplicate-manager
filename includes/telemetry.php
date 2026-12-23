@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
 final class Honeill_MDM_Telemetry
 {
     const ENDPOINT = 'https://plugin-telemetry.haydenoneill.co.uk/api/v1/';
-    const PRIVACY_URL = 'https://plugin-telemetry.haydenoneill.co.uk/privacy';
+    const PRIVACY_URL = 'https://plugin-telemetry.haydenoneill.co.uk/privacy?utm_source=' . self::SLUG . '&utm_medium=plugin&utm_campaign=usage-statistics';
     const SLUG = 'honeill-media-duplicate-manager';
     const OPTION = 'honeill_mdm_telemetry';        // '' = not asked yet, 'yes', 'no'
     const OPTION_ID = 'honeill_mdm_install_id';    // random UUID, created on opt-in
