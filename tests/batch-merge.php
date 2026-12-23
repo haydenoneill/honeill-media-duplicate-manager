@@ -317,6 +317,13 @@ $view = call('job_view', $job);
 check('while running, the panel shows the phase, counts the batch done so far, and says when the last step was and that WP-Cron is quiet', array($view['percent'], strpos($view['text'], 'table 2 of 5') !== false, strpos($view['text'], 'last step finished 12 seconds ago') !== false, strpos($view['text'], 'WP-Cron') !== false), array(50, true, true, true));
 $job['last_cron'] = time() - 30;
 check('and says nothing about WP-Cron while it is running steps', strpos(call('job_view', $job)['text'], 'WP-Cron') === false, true);
+$job['state'] = 'done';
+$worded = static function (array $job, string $setting): string {
+    update_option('honeill_mdm_delete_mode', $setting);
+    $text = call('job_view', $job)['text'];
+    return strpos($text, 'Safe mode is on') !== false ? 'safe' : (strpos($text, 'moved to quarantine') !== false ? 'quarantine' : '?');
+};
+check('a finished run is described by the setting it ran with, whatever the setting is now (runs from before 1.3.1 follow the setting)', array($worded($job + array('delete_mode' => 'repoint'), 'delete'), $worded($job + array('delete_mode' => 'delete'), 'repoint'), $worded($job, 'repoint')), array('safe', 'quarantine', 'safe'));
 
 // --- Choosing each group's master stops at the deadline, and an empty batch doesn't end the run (1.1.1) ---
 reset_site();

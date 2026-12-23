@@ -105,6 +105,7 @@ trait Honeill_MDM_Jobs
             'last_step' => 0,
             'last_cron' => 0,
             'run' => substr(md5(uniqid((string) wp_rand(), true)), 0, 16),
+            'delete_mode' => self::get_delete_mode(),
         ));
         wp_clear_scheduled_hook(self::JOB_HOOK);
         self::job_schedule(0);
@@ -370,7 +371,8 @@ trait Honeill_MDM_Jobs
             $percent = (int) $job['total'] > 0 ? (int) floor(((int) $job['done'] / (int) $job['total']) * 100) : ($state === 'done' ? 100 : 0);
         } else {
             $freed = size_format((int) $job['freed'], 1) ?: '0 B';
-            if (self::get_delete_mode() === 'delete') {
+            // Worded by the setting the run started with (runs from before 1.3.1 don't have it), not today's.
+            if ((string) ($job['delete_mode'] ?? self::get_delete_mode()) === 'delete') {
                 /* translators: 1: number of groups, 2: number of copies, 3: disk space, 4: number of references. */
                 $parts[] = sprintf(__('Groups merged: %1$s. Copies moved to quarantine: %2$s (%3$s). References repointed: %4$s.', 'honeill-media-duplicate-manager'), number_format_i18n((int) $job['groups']), number_format_i18n((int) $job['merged']), $freed, number_format_i18n((int) $job['refs']));
             } else {

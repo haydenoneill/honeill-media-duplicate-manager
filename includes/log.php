@@ -640,8 +640,12 @@ trait Honeill_MDM_Log
             /* translators: %d: number of places left as they are. */
             $text[] = sprintf(_n('%d place has been edited since, so it was left as it is.', '%d places have been edited since, so they were left as they are.', $edited, 'honeill-media-duplicate-manager'), $edited);
         }
-        if ($back > 0) {
-            $text[] = __('Run the scans again to see the restored copies in their groups.', 'honeill-media-duplicate-manager');
+        // A restored image keeps its fingerprint, so it is back in its exact and similar groups at once; what
+        // the other scans noted about it went when it was removed.
+        if ($back > 0 && (string) $entry->type === 'thumbnails') {
+            $text[] = __('Scan for imported thumbnails again to see them listed.', 'honeill-media-duplicate-manager');
+        } elseif ($back > 0 && (string) $entry->type === 'unused') {
+            $text[] = __('Check usage again on the Unused Media tab to see them listed.', 'honeill-media-duplicate-manager');
         }
 
         return array('type' => $edited ? 'warning' : 'success', 'text' => implode(' ', $text), 'done' => true);

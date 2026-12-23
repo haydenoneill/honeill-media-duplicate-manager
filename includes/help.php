@@ -172,7 +172,7 @@ function honeill_mdm_help_sections() {
         'html' => '<p>' . esc_html__('Everything happens on your own server. Your images are never uploaded or sent anywhere to be compared, and nothing about your visitors is involved at all.', 'honeill-media-duplicate-manager') . '</p>'
             . '<p>' . esc_html__('The plugin stores a fingerprint and a file size for each image it has scanned, your settings, a history and a log of clean-ups (when, who ran it, what was removed and what was changed) and, while a clean-up can still be undone, the earlier contents of the pages and settings it changed. Both name the administrator who ran each clean-up, and WordPress\'s Export Personal Data and Erase Personal Data tools include them.', 'honeill-media-duplicate-manager') . '</p>'
             . honeill_mdm_help_statistics()
-            . '<p>' . esc_html__('Deleting the plugin removes all of that from this site, and deletes for good whatever is still in quarantine. Undo anything you want to keep before you delete the plugin.', 'honeill-media-duplicate-manager') . '</p>',
+            . '<p>' . esc_html__('Deleting the plugin removes all of that from this site, and deletes for good whatever is still in quarantine. The fingerprint table stays while Honeill Media Duplicate Guard is installed, as it uses it too. Undo anything you want to keep before you delete the plugin.', 'honeill-media-duplicate-manager') . '</p>',
     );
 
     $sections['developers'] = array(

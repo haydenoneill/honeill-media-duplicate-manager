@@ -129,6 +129,11 @@ call('quarantine_attachment', $entry, $copy, call('removable_files', $copy));
 $wpdb->update('wp_posts', array('post_content' => get_post($page_b)->post_content . ' edited by hand'), array('ID' => $page_b));
 $result = call('undo_entry', $entry);
 check('undo brings the copy back, then puts back each place that hasn\'t been edited since', array($result['done'], $result['type'], get_post_status($copy), file_exists($uploads . '/2024/05/logo-1.jpg'), get_post($page_a)->post_content === $before_a, get_post_meta($page_a, '_thumbnail_id', true), get_option('theme_settings')['header_logo'], substr(get_post($page_b)->post_content, -14)), array(true, 'warning', 'inherit', true, true, (string) $copy, $url_copy, 'edited by hand'));
+check('undoing a merge doesn\'t ask for a rescan: the copy keeps its fingerprint', strpos($result['text'], 'again') === false, true);
+$spare = make_attachment('2024/05/spare.jpg', 'an unused image');
+$unused_entry = call('open_entry', 'unused', 0, 'spare.jpg');
+call('quarantine_attachment', $unused_entry, $spare, call('removable_files', $spare));
+check('undoing an unused-media clean-up says to check usage again', strpos(call('undo_entry', $unused_entry)['text'], 'Check usage again on the Unused Media tab') !== false, true);
 check('the log says which was which, and can\'t be undone twice', array(array_column(array_values(array_filter(part_rows($entry), static function ($p) { return $p->kind === 'change'; })), 'state'), entry_row($entry)->state, call('undo_entry', $entry)['done']), array(array('undone', 'edited', 'undone', 'undone'), 'undone', false));
 
 // --- Expiry, and a whole run ----------------------------------------------------------------------------------------

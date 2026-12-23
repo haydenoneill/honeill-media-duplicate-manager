@@ -392,7 +392,7 @@ trait Honeill_MDM_Screen
 
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Data', 'honeill-media-duplicate-manager') . '</h2>';
-        echo '<p>' . esc_html__('What the plugin keeps: scan results beside each attachment, these settings, the Clean-up Log, the quarantine folder and the diagnostics. Deleting the plugin removes all of it, including whatever is still in quarantine.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p>' . esc_html__('What the plugin keeps: scan results (fingerprints in a table that Honeill Media Duplicate Guard shares, and other results beside each attachment), these settings, the Clean-up Log, the quarantine folder and the diagnostics. Deleting the plugin removes all of it, including whatever is still in quarantine (the fingerprint table stays while Honeill Media Duplicate Guard is installed).', 'honeill-media-duplicate-manager') . '</p>';
         echo '<h3>' . esc_html__('Usage statistics', 'honeill-media-duplicate-manager') . '</h3>';
         Honeill_MDM_Telemetry::render_setting();
         if (!empty($ignored)) {
