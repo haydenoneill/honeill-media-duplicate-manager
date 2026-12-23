@@ -394,6 +394,23 @@ $find = call('new_find_pass', array($lone));
 call_ref('run_find_pass', $find);
 check('the plugin\'s own run state, which lists every copy in a batch, is never counted or searched as a use', array((int) ($pass['counts'][$lone] ?? 0), isset($find['rows'][$lone]['wp_options'])), array(0, false));
 
+// --- The Overview's totals add up to the Clean-up Log, however many groups a run had (1.1.3). ---
+reset_site();
+update_option('honeill_mdm_delete_mode', 'delete');
+update_option('honeill_mdm_cleanup_history', array());
+build_site();
+prop('run', 'one-merge-all');
+merge_all(false);
+$logged = $wpdb->get_row("SELECT SUM(copies) AS copies, SUM(bytes) AS bytes FROM wp_honeill_mdm_cleanups");
+$history = Honeill_MDM::cleanup_history();
+check('a Merge all is one line in the history, however many groups it merged', array(count($history), (int) $history[0]['count'], (int) $history[0]['bytes']), array(1, (int) $logged->copies, (int) $logged->bytes));
+check('the 30-day totals are the Clean-up Log\'s, and the run counts once', Honeill_MDM::cleanup_totals(time() - 30 * DAY_IN_SECONDS), array('count' => (int) $logged->copies, 'bytes' => (int) $logged->bytes, 'runs' => 1));
+$first = (int) $wpdb->get_var('SELECT MIN(id) FROM wp_honeill_mdm_cleanups');
+$gone = $wpdb->get_row($wpdb->prepare('SELECT copies, bytes FROM wp_honeill_mdm_cleanups WHERE id = %d', $first));
+call('undo_entry', $first);
+check('an undone clean-up no longer counts', Honeill_MDM::cleanup_totals(0), array('count' => (int) $logged->copies - (int) $gone->copies, 'bytes' => (int) $logged->bytes - (int) $gone->bytes, 'runs' => 1));
+prop('run', '');
+
 prop('run', 'stopped-steps');
 foreach (array('finish' => 'moving copies to quarantine', 'repoint' => 'moving references', 'half' => 'half-way through moving a copy', 'safe' => 'finishing in Safe mode') as $phase => $doing) {
     $mode = $phase === 'safe' ? 'repoint' : 'delete';
