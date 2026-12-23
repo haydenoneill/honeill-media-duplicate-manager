@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -192,6 +192,11 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 
 == Changelog ==
 
+= 1.3.1 =
+* Fixed: a finished "Merge all" was described by today's Safe mode setting rather than the one it ran with, so a Safe mode run could say copies had gone to quarantine after the setting was changed. Nothing was moved; only the wording was wrong.
+* Fixed: undoing a merge no longer asks you to run the scans again; the restored copy is back in its groups straight away. Undoing an unused media or imported thumbnails clean-up says which check to run again.
+* Settings now says where scan results are kept since 1.3.0.
+
 = 1.3.0 =
 * Changed: fingerprints (file sizes, hashes and visual fingerprints) now live in their own database table, which Honeill Media Duplicate Guard shares, instead of thousands of post meta rows. The first admin page load after updating moves them across (a couple of seconds on a site with 25,000 images); the scans don't need running again.
 * Fixed: which copies show in a similar group with very many copies could change from one page load to the next; the oldest now always show first.
@@ -241,6 +246,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.3.1 =
+Wording fixes: a finished Merge all is described by the setting it ran with.
 
 = 1.3.0 =
 Fingerprints move into their own table, shared with Honeill Media Duplicate Guard. Nothing to scan again.
