@@ -98,7 +98,8 @@ function honeill_mdm_help_sections() {
                 __('Then try Similar Images (resized or re-saved versions of the same picture; always check these by eye), Imported Thumbnails and Unused Media.', 'honeill-media-duplicate-manager'),
                 __('Open Disk Usage and click "Check the whole uploads folder" to see what is really in the folder, folder by folder, including files the media library has no record of. Checking changes nothing; "Delete what was found", lower down the same tab, can then move leftover files to quarantine.', 'honeill-media-duplicate-manager'),
             ))
-            . '<p>' . esc_html__('If a group isn\'t really duplicates, click "Ignore": it won\'t be shown again.', 'honeill-media-duplicate-manager') . '</p>',
+            . '<p>' . esc_html__('If a group isn\'t really duplicates, click "Ignore": it won\'t be shown again.', 'honeill-media-duplicate-manager') . '</p>'
+            . '<p>' . esc_html__('To stop new duplicates getting in, add the companion plugin Honeill Media Duplicate Guard: it checks each image as it is uploaded and offers the copy already in the library. The two share their fingerprints, so nothing is scanned twice.', 'honeill-media-duplicate-manager') . '</p>',
     );
 
     $sections['settings'] = array(
