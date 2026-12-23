@@ -787,6 +787,8 @@ passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/quarantin
 $failures += $quarantine_failed ? 1 : 0;
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/batch-merge.php'), $batch_failed);
 $failures += $batch_failed ? 1 : 0;
+passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fingerprint.php'), $fingerprint_failed);
+$failures += $fingerprint_failed ? 1 : 0;
 
 echo $failures ? "\n{$failures} check(s) failed.\n" : "\nAll checks passed.\n";
 exit($failures ? 1 : 0);

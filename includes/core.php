@@ -39,12 +39,17 @@ final class Honeill_MDM
     use Honeill_MDM_Library;
     use Honeill_MDM_Helpers;
     use Honeill_MDM_Privacy;
+    use Honeill_MDM_Fingerprint;
 
     public const VERSION = HONEILL_MDM_VERSION;
 
     private const SHA_META = '_honeill_mdm_sha256';
     /** The main file's size in bytes (0 = unreadable). Only files that share a size are hashed. */
     private const FSIZE_META = '_honeill_mdm_filesize';
+    /** The full-size original's size in bytes, when WordPress kept a scaled-down copy as the image's file (0 = none). */
+    private const ORIGINAL_SIZE_META = '_honeill_mdm_original_size';
+    /** The original's SHA-256 hash, once a lookup or an upload needed it. */
+    private const ORIGINAL_SHA_META = '_honeill_mdm_original_sha256';
     private const VISUAL_META = '_honeill_mdm_visual_hash';
     private const VISUAL_SKIP_META = '_honeill_mdm_visual_skipped';
     /** "{detail}|{colour}|{ratio}": greyscale entropy x100, colour signature (30 hex digits), width/height x1000. */
@@ -303,6 +308,7 @@ final class Honeill_MDM
         add_action('honeill_mdm_purge', array(__CLASS__, 'purge_expired'));
         add_action('admin_init', array(__CLASS__, 'maybe_upgrade'));
         add_action('trashed_post', array(__CLASS__, 'forget_trashed'));
+        add_filter('wp_generate_attachment_metadata', array(__CLASS__, 'fingerprint_upload'), 20, 2);
         add_action('wp_ajax_honeill_mdm_scan_step', array(__CLASS__, 'ajax_scan_step'));
         add_filter('site_status_tests', array(__CLASS__, 'site_health_tests'));
         add_action('honeill_mdm_prune', array('Honeill_MDM_Logger', 'prune'));

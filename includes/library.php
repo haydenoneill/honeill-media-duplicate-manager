@@ -135,7 +135,7 @@ trait Honeill_MDM_Library
     /** Forget what the scans stored about one image, so they read its file again. */
     private static function forget_scan_results(int $id): void
     {
-        foreach (array(self::SHA_META, self::FSIZE_META, self::STAT_META, self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META, self::VARIANT_META, self::BYTES_META) as $key) {
+        foreach (array(self::SHA_META, self::FSIZE_META, self::STAT_META, self::ORIGINAL_SIZE_META, self::ORIGINAL_SHA_META, self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META, self::VARIANT_META, self::BYTES_META) as $key) {
             delete_post_meta($id, $key);
         }
     }

@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.3
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -192,6 +192,10 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 
 == Changelog ==
 
+= 1.2.0 =
+* New: every image is fingerprinted as it is uploaded (its size and SHA-256 hash, and its original's when WordPress scaled it down), so new uploads need no scan and a new copy of an image shows on the Exact Duplicates tab straight away.
+* New for developers: `Honeill_MDM::find_duplicates()` says whether a file is already in the library, and `Honeill_MDM::fingerprint_step()` fingerprints images uploaded before. Honeill Media Duplicate Guard uses them to warn before a duplicate is uploaded.
+
 = 1.1.3 =
 * Fixed: after a big "Merge all", the Overview's "Cleaned up in the last 30 days" showed only the last hundred groups (34 MB where 1.3 GB went to quarantine). The totals now come from the Clean-up Log, which has every clean-up, and leave out undone ones; a Merge all or bulk action is one line in the history and counts as one clean-up.
 * Fixed: the "Working…" line under a button (such as "Delete everything in quarantine for good now") sat right against it.
@@ -232,6 +236,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.2.0 =
+New uploads are fingerprinted as they arrive, so they need no scan.
 
 = 1.1.3 =
 The Overview's clean-up totals now match the Clean-up Log after a big Merge all.

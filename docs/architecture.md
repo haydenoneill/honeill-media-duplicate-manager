@@ -10,6 +10,7 @@
  Scans (time-boxed steps, resumable)                 What they store per attachment (post meta)
  ───────────────────────────────────                 ──────────────────────────────────────────
  exact      SHA-256 of the file, by size first   ──▶  _honeill_mdm_sha256, _honeill_mdm_filesize
+ upload     the same, at once (and the original) ──▶  + _honeill_mdm_original_size, _original_sha256
  similar    difference hash + colour signature   ──▶  _honeill_mdm_visual_hash, _visual_info, _visual_skipped
  thumbnails "-300x200" files registered as media ──▶  _honeill_mdm_variant_of
  survey     bytes on disk, and where it is used  ──▶  _honeill_mdm_bytes, _honeill_mdm_usage
@@ -35,6 +36,7 @@ Every scan keeps what it found in post meta until it is started again. "Start ag
 | `screen.php` | `Honeill_MDM_Screen` | the page, notices, tabs, Exact, Similar and Settings tabs, scan forms, skipped images |
 | `cards.php` | `Honeill_MDM_Cards` | group cards, bulk bar, compare dialog, pagination |
 | `scan.php` | `Honeill_MDM_Scan` | exact and similar scan steps |
+| `fingerprint.php` | `Honeill_MDM_Fingerprint` | fingerprints at upload, `find_duplicates()` and `fingerprint_step()` for Honeill Media Duplicate Guard |
 | `settings.php` | `Honeill_MDM_Settings` | saving settings, dismissing groups |
 | `ajax.php` | `Honeill_MDM_Ajax` | merging one group and ignoring one, without a page reload |
 | `jobs.php` | `Honeill_MDM_Jobs` | background runs: the run's state, its WP-Cron steps and lock, the panel, and what WP-CLI calls |
@@ -69,7 +71,7 @@ Plus `help.php` (the Help tab), `deprecated.php` (names from before 0.14.0), `cl
 
 | Where | Name | Notes |
 |---|---|---|
-| Post meta | `_honeill_mdm_sha256`, `_filesize`, `_visual_hash`, `_visual_info`, `_visual_skipped`, `_variant_of`, `_bytes`, `_usage`, `_stat` | Scan results, one set per attachment. Removed when an image is binned |
+| Post meta | `_honeill_mdm_sha256`, `_filesize`, `_original_size`, `_original_sha256`, `_visual_hash`, `_visual_info`, `_visual_skipped`, `_variant_of`, `_bytes`, `_usage`, `_stat` | Scan results, one set per attachment. Removed when an image is binned |
 | Option | `honeill_mdm_visual_distance`, `_batch_size`, `_deep_usage`, `_delete_mode` | Settings (autoloaded) |
 | Option | `honeill_mdm_ignored_signatures`, `_dismissed_sets` | Groups that were ignored ("not duplicates") |
 | Option | `honeill_mdm_space_freed`, `_cleanup_history`, `_usage_pass` | Space freed (counted when files are deleted for good), the last 100 clean-ups (a run's groups share one line; the Overview's totals come from the Clean-up Log, not from this), the usage pass in progress. `_undo` held undo records before 0.16.0; the upgrade moves them into the log and deletes it |
@@ -199,3 +201,10 @@ Before 1.0.0 every copy cost two searches of the whole site: one to find and rew
 - `tests/old-names.php`: the old-names feature count, with hooks that behave as WordPress's do: nothing is noted or sent before the site agrees, an old action or filter with a callback attached notes the day (and only the day), and a name nothing is attached to notes nothing.
 - CI: PHP 7.4 and 8.4 syntax, the tests, PHPCompatibility 7.4+, WordPress Plugin Check on the packaged build.
 - Staging (haydeno6.sg-host.com) before each minor release: update over the previous version, scan, merge in Safe mode and to quarantine, undo, delete for good, and check every handler rejects a missing nonce.
+
+## Fingerprints (1.2.0)
+
+An image is fingerprinted as WordPress makes its sizes (`wp_generate_attachment_metadata`, priority 20): its file's size and SHA-256 hash, and, when WordPress kept a scaled-down `-scaled` copy as the attached file, the full-size original's size and hash too (`_original_size`, `_original_sha256`; 0 and '' when there is no separate original). So the exact scan has nothing left to do for a new upload, and an image the scan had marked one of a kind (unhashed) is hashed when another the same size arrives, so the pair shows as a group straight away.
+
+`find_duplicates( $bytes, $sha256 )` is the lookup for Honeill Media Duplicate Guard: it reads the images with that size (file or original; not in the bin or quarantine), hashes any that have no hash yet and keeps the hash, and returns those that match. A file can only be a copy of one the same size, so a lookup hashes a handful of files at most. The query has no `ORDER BY`, for the same reason as `attachment_id_for_file()`. Images uploaded before 1.2.0 have no original size yet: `fingerprint_step()` records sizes (not hashes) for them in time-boxed steps, and the Guard runs it until nothing is left (about 1,500 images a second on the test site).
+
