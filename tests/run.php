@@ -98,7 +98,7 @@ $GLOBALS['stub']['options'] = array();
 $GLOBALS['stub']['actions'] = array();
 $GLOBALS['stub']['logged'] = array();
 // The clean-up log's tables are taken as made here: tests/quarantine.php is where they really are.
-function get_option($k, $d = false) { return $k === 'honeill_mdm_cleanup_db' ? '1' : ($GLOBALS['stub']['options'][$k] ?? $d); }
+function get_option($k, $d = false) { return $k === 'honeill_mdm_cleanup_db' && empty($GLOBALS['stub']['no_log']) ? '1' : ($GLOBALS['stub']['options'][$k] ?? $d); }
 function update_option($k, $v, $autoload = null) { $GLOBALS['stub']['options'][$k] = $v; return true; }
 function add_option($k, $v, $deprecated = '', $autoload = null) { if (!isset($GLOBALS['stub']['options'][$k])) { $GLOBALS['stub']['options'][$k] = $v; } return true; }
 function delete_option($k) { unset($GLOBALS['stub']['options'][$k]); return true; }
@@ -573,6 +573,8 @@ for ($i = 0; $i < 120; $i++) {
     call('note_cleanup', 1, 'thumbnails', 1);
 }
 check('history keeps the newest 100', array(count(Honeill_MDM::cleanup_history()), Honeill_MDM::cleanup_history()[0]['type']), array(100, 'thumbnails'));
+// Without the Clean-up Log's tables (not created yet), totals come from the history.
+$GLOBALS['stub']['no_log'] = true;
 $GLOBALS['stub']['options']['honeill_mdm_cleanup_history'] = array(
     array('time' => time(), 'type' => 'merge', 'count' => 2, 'bytes' => 100, 'user' => 1),
     array('time' => time() - 40 * DAY_IN_SECONDS, 'type' => 'unused', 'count' => 5, 'bytes' => 900, 'user' => 1),
@@ -599,6 +601,7 @@ check('the image library is reported', in_array(Honeill_MDM::image_library(), ar
 $m = Honeill_MDM::telemetry_metrics(array());
 check('feature counts send only the agreed keys', array_keys($m), array('images_indexed', 'cleanups_30d', 'records_removed_30d', 'bytes_freed_30d', 'bytes_freed_total', 'delete_mode', 'image_library'));
 check('delete mode is one of the fixed values', in_array($m['delete_mode'], array('delete', 'repoint'), true), true);
+$GLOBALS['stub']['no_log'] = false;
 
 array_map('unlink', glob($dir . '/*'));
 rmdir($dir);

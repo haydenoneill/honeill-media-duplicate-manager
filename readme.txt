@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.1.2
+Stable tag: 1.1.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -192,6 +192,11 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 
 == Changelog ==
 
+= 1.1.3 =
+* Fixed: after a big "Merge all", the Overview's "Cleaned up in the last 30 days" showed only the last hundred groups (34 MB where 1.3 GB went to quarantine). The totals now come from the Clean-up Log, which has every clean-up, and leave out undone ones; a Merge all or bulk action is one line in the history and counts as one clean-up.
+* Fixed: the "Working…" line under a button (such as "Delete everything in quarantine for good now") sat right against it.
+* The changelog for versions before 1.0.0 moved to changelog.txt in the plugin's folder: WordPress.org shows at most 5,000 words.
+
 = 1.1.2 =
 * Fixed: on a big site, "Merge all" moved copies to quarantine at about one every two seconds, so its bar barely moved for hours. Finding whether another image shares a copy's file now reads only the attachments, not the whole table: about fifteen times faster.
 * Fixed: a "Merge all" step could still run well past its time limit (20 seconds or more) when a batch held many small groups or a long post: it now stops between copies and between rows. Steps also no longer search the plugin's own run state (which lists thousands of IDs) as if it were content.
@@ -224,210 +229,12 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Tidier screens: text beside a button now sits level with it, buttons have room under the text above them, sections have room above their headings, and boxes have the same space inside at the top and the bottom.
 * 1.0.0: the plugin is now stable. The code names from before 0.14.0 still work; they will only go in a later major release, once the usage statistics show nothing uses them.
 
-= 0.18.0 =
-* New, and only with its own yes: one more feature count, whether anything on the site still uses the code names from before 0.14.0 (yes or no only). It tells the author when the old names can safely be retired. Sites that already share feature counts are asked once more and send it only if they agree; nothing changes for anyone else.
-* The plugin's page on WordPress.org has new screenshots of the current screens.
-
-= 0.17.0 =
-* New: background runs. "Carry on in the background" under each scan, and "Merge all" on the Exact Duplicates tab, are run by the server, so they carry on with the tab closed. A panel on every tab shows how far the run has got, with Pause, Carry on and Cancel, and a running count of the space moved to quarantine. A step that fails is passed over, noted in Diagnostics, and the run carries on.
-* New: `wp honeill-mdm scan`, `wp honeill-mdm report` and `wp honeill-mdm merge --exact` (with `--dry-run` and `--yes`).
-* New: exclusions in Settings. Folders, file types and attachment IDs that the duplicate scans, Imported Thumbnails and Unused Media leave out, and that are never merged or deleted.
-* New: stored results that no longer match the files are noticed. A file whose size or modified time has changed since it was scanned is scanned again, and the screen says when the results look as if they came with a copy of another site.
-* New: "Other addresses this site has had" in Settings. A link to the uploads folder on a staging or temporary address is treated as the site's own: counted as a use, and repointed in a merge.
-* New: WebP and AVIF copies that optimisation plugins made of an image and its sizes go to quarantine with it, and come back with it.
-* New: the Clean-up Log keeps the title of every copy that was merged. The master's own title is never overwritten.
-* New: search and filters on duplicate groups, imported thumbnails and unused media: file name, folder, type, used or not, and size.
-* New: a short "How it works" panel on the Overview, which stays closed once closed; and how long the last scans took and what a merge takes on average.
-* Changed: one word per action everywhere. **Merge** (keep one, repoint, remove the copies), **Delete** (remove files) and **Ignore** (not duplicates), in place of "Remove", "Move to quarantine" and "Keep all".
-* Changed: every question is asked in one dialog of the plugin's own, in place of the browser's pop-ups: it is labelled, moves focus in and back, and closes with Escape. A browser that had been told to stop showing pop-ups made every action silently do nothing.
-* Changed: each image card says in words whether it is the master, will be merged, or stays as it is, and shows its folder.
-* Changed: Settings are grouped as Scanning, Merging and Data. One "back up first" note, at the top of the screen.
-* Changed: bulk merges and the "every imported thumbnail" actions have a Stop button.
-
-= 0.16.0 =
-* New: quarantine. Copies, unused media and imported thumbnails that are removed are no longer deleted straight away. Their files move to a private folder and wait there (30 days unless you change it in Settings) before they are deleted for good. Sites that used WordPress's media bin for this now use the quarantine instead.
-* New: a Clean-up Log tab. It lists every merge and removal: what was kept, what was removed with its files and sizes, every page, field and setting that was changed and what it was changed from and to, who ran it and when. It can be searched and downloaded as a CSV file.
-* New: Undo for any clean-up whose files are still in quarantine, not only the last merge. The files go back where they were, the attachment comes back with the same ID, and each reference is put back unless it has been edited since. Everything one bulk action did can be undone as one run.
-* New: Preview on every duplicate group. It lists each value a merge would rewrite, old beside new, and each file it would move, without changing anything.
-* New: "Remove what was found" on the Disk Usage tab moves leftover files to quarantine: resized copies not on record, media files with no attachment, sizes no longer registered and originals kept beside scaled copies. Each file is looked up in the site's content first; links to an image's leftover file are moved to a size the image still has, and a file with no attachment is left alone if anything links to it.
-* New: "Delete for good now", for one clean-up or for everything in quarantine, when the space is needed today.
-* New: on a live site the duplicate, thumbnail and unused media tabs say so and suggest trying on a staging copy first. Each person can hide the note.
-* Changed: space is counted as freed when files are deleted for good, not when they go to quarantine. The Overview shows what is in quarantine.
-* Changed: a file that the kept image itself uses is never moved with a copy.
-* Changed: deleting the plugin deletes whatever is still in quarantine, along with the log. Undo anything you want to keep first.
-* For developers: after `honeill_mdm_merged` the merged attachments are in the bin (in quarantine), not deleted; `honeill_mdm_cleaned` reports the bytes moved to quarantine and has a new type, `disk`.
-
-= 0.15.0 =
-* New: a Disk Usage tab. It goes through the whole uploads folder and counts every file once, so the total can be checked against your host's figure, with a breakdown by folder.
-* New: it finds the files the media library has no record of, and says what each is: resized copies an image's details no longer list, WebP and AVIF copies made by optimisation plugins, and media with no attachment. Each folder's files can be listed.
-* New: the largest files in the library, with their type, dimensions and where they are used. Videos over a size you choose in Settings are pointed out.
-* New: image sizes your site no longer registers, with how many files each has and the space they take, and the originals WordPress keeps beside "scaled" copies.
-* The Disk Usage tab only reports: it changes and deletes nothing.
-* The Overview shows the uploads folder's real total beside "Disk used by attachments" once the folder has been checked.
-* Fixed: the getting-started steps named a button that is called "Measure all".
-
-= 0.14.1 =
-* New: every scan can be started again. A "start again" button under the exact scan, the similar scan, the imported thumbnails check, the usage check and the Overview's disk usage measurement clears what was stored and scans everything afresh. Use it after restoring a backup or copying a site, when the stored results describe files that have since changed.
-* Fixed: "Start the similar scan again" and "Check usage again from the start" cleared the earlier results but left you to start the scan yourself. They now start it.
-* The Overview says what its disk usage figure counts, and why your host's figure for the uploads folder can be higher.
-* The "start again" buttons have room around them instead of sitting against the text above.
-
-= 0.14.0 =
-* New: a Help tab with getting started, every setting and term explained, troubleshooting, privacy and everything for developers in one place.
-* For developers: the last of the long names now start `honeill_mdm_` (the `honeill_mdm_merged` and `honeill_mdm_cleaned` actions, the log filters) and the main class is `Honeill_MDM`. The earlier `honeill_media_duplicate_manager_…` names and the `Honeill_Media_Duplicate_Manager` class keep working and are deprecated.
-* Your diagnostics, usage statistics choice and scheduled clean-up move to the new names by themselves the first time the site loads after updating. Settings and scan results are untouched.
-* Faster: the diagnostics level setting loads with the site's other settings, saving a database query whenever the plugin writes to its log.
-* Privacy: WordPress's Export Personal Data and Erase Personal Data tools now cover the clean-up history, which records which administrator ran each clean-up.
-* Accessibility: the two forms on the Diagnostics tab no longer share an element ID.
-* The Diagnostics tab now confirms when the logging level is saved or the log is cleared.
-* Accessibility: on a phone, wide tables (what could be freed, latest clean-ups, unused media, skipped images) now scroll inside their own box, which keyboard users can reach, instead of making the whole page scroll sideways.
-* The message shown when a scan or a disk usage measurement finishes no longer says that images were indexed when it measured or checked something else.
-* The plugin's code is split into smaller files by area. Nothing about how scans and merges work has changed.
-
-= 0.13.0 =
-* Much faster on big libraries: the usage check reads the site once per thousand images instead of searching it once per image (in testing, 10,000 images took about 10 seconds instead of about two hours), the duplicate lists no longer search the site once per image shown, and searches compare text byte for byte.
-* Big merges and thumbnail clean-ups now run in steps of about 10 seconds that carry on by themselves, so they stay inside a 30-second time limit. A merge that took several steps is one entry in the history and one "Undo".
-* Fixed: an image that wasn't the first in a gallery (`[gallery ids="10,12"]`, or a gallery block) could be missed, so a copy could be deleted while a gallery still showed it.
-* New: Elementor image, gallery and background widgets are moved to the master, and Elementor's generated CSS is rebuilt. Images other builders store as an ID with the image's address move too.
-* Resized images keep their size: where the master has no file of the same size, the nearest larger size is used instead of the full image.
-* Settings and scan results now use the plugin's own names (`honeill_mdm_…`), so they can't clash with other Honeill plugins. They move over automatically when you update; nothing is lost and nothing needs scanning again.
-* Accessibility: each duplicate group's heading and checkbox name its image, IDs are unique on every screen, progress during a long merge is announced, and animations follow "reduce motion".
-* The clean-up history shows Safe-mode merges as "Duplicates repointed (files kept)" and no longer counts them as records removed.
-* "Move selected to the bin" on the Unused Media tab when your site keeps a media bin.
-* Thumbnail records with no original are checked again just before they're removed.
-* The usage statistics question's buttons are spaced properly again, and its privacy links say they open in a new tab.
-
-= 0.12.0 =
-* Safer merges: images used only by ID in ACF blocks, image and gallery widgets, and captions are now moved to the master, and a copy that anything may still show is kept instead of deleted (including other plugins' custom fields, ACF fields while ACF is switched off, and other blocks).
-* Deleting a copy or an unused image no longer removes resized files that belong to another image (common with imported thumbnails).
-* Settings saved twice over by some sliders and builders stay readable after a merge.
-* Links to the same path on another website are no longer changed.
-* A master whose file is missing can't be chosen.
-* New: "Undo the last merge", when the copies still exist (Safe mode, or a site with a media bin).
-* New: deleted copies go to the bin when your site keeps one (`MEDIA_TRASH`).
-* New: the master keeps the copy's alt text, caption and description when it has none.
-* New installs start in Safe mode. Sites already using the plugin keep their current setting.
-* Accessibility: every control on a group card names its file for screen readers, results are announced, keyboard focus is kept after an action, and the settings radios have a legend.
-* Fixed "95%% similar" after changing the master, and the wording on buttons in Safe mode.
-* Usage statistics (opt-in only): the question now says plainly that your site address is sent, feature counts are asked as a question of their own, only the web server's name is sent (not its version), the PHP memory limit is reported correctly, and a request to erase your data is retried until the server confirms it.
-
-= 0.11.1 =
-* Clearer FAQs, including how long a scan takes.
-* The menu item and screen title are now "Honeill Media Duplicate Manager", matching the plugin's name and the other Honeill plugins.
-
-= 0.11.0 =
-* New: optional feature counts in usage statistics, with their own separate yes. Sites that already share usage statistics are asked once whether to add them; nothing extra is sent unless they agree. See "External services" for exactly what is counted.
-* Changed: turning usage statistics on from the settings screen now turns on the basic statistics only; feature counts have their own button.
-
-= 0.10.0 =
-* Faster: "Scan all" now runs in the background with a live progress bar and a Stop button, instead of reloading the whole page between batches.
-* Faster: each scan request works for a fixed time slice rather than a fixed number of images, so quick servers get through far more per request.
-* Faster: the exact-duplicate scan only reads files that share their size with another file. A file with a unique size can't be a byte-for-byte copy, so most images no longer need to be read at all.
-* Faster: image details are loaded once per batch instead of once per image, with fewer database writes per image.
-
-= 0.9.2 =
-* Improved: tidier settings screens — code examples scroll instead of being cut off, buttons and fields line up, consistent spacing.
-* Improved: "No thanks" to usage statistics in any Honeill plugin now stops all of them asking.
-
-= 0.9.1 =
-* New: a Settings link on the Plugins screen.
-
-= 0.9.0 =
-* New: clean-up history on the Overview, with the space freed in the last 30 days.
-* New: Diagnostics tab with an adjustable log (errors and warnings by default; Debug switches itself off after 24 hours), plus "Copy for support".
-* New: Site Health check for image-library support and recent problems.
-* New: WP-CLI commands `wp honeill-mdm stats` and `wp honeill-mdm diagnostics [clear]`.
-* New: `honeill_media_duplicate_manager_cleaned` and `honeill_media_duplicate_manager_merged` actions for developers.
-* Improved: the current tab is announced to screen readers.
-* Fixed: duplicate form IDs on the usage statistics notice.
-
-= 0.8.1 =
-* Fixed: the similar scan only compared the first 4,000 distinct image fingerprints, so on big libraries most images were never compared. Fingerprints are now grouped into buckets so that only images that could possibly match are compared, which gives exactly the same groups and handles 25,000 fingerprints in a few seconds.
-* New: a note for Settings → Privacy → Policy Guide confirming the plugin collects no personal data.
-* Changed: the usage statistics notice code is now shared with the author's other plugins.
-
-= 0.8.0 =
-* New: Overview page, shown first. It shows how many attachments the site has, how much disk space they use, how much this plugin has freed so far, and how much each category (exact duplicates, similar images, imported thumbnails, unused media) could free.
-* New: Unused Media tab. A usage check counts where every attachment is used, with the same checks a merge uses to repoint references, then lists the ones with no references found, largest first, with their total size. Each one is checked again just before it is deleted. Read the notes on the tab first: "no references found" is not the same as safe to delete.
-* New: every merge, thumbnail clean-up and deletion reports how much disk space it freed, and the Overview keeps a running total.
-
-= 0.7.0 =
-* New: Imported Thumbnails tab. Some imports and migrations add every resized copy of an image to the media library as its own attachment (photo-300x200.jpg next to photo.jpg), often thousands of them. The new check finds attachments named like a resized copy that have no image details of their own and whose original exists, groups them under the original, and shows how many there are and how much space they use.
-* New: remove those records in one go, per original or for the whole library. References to them (featured images, ACF fields, blocks) are moved to the original first. Choose to keep the files, or delete the ones nothing needs: a file is never deleted while the original still uses it as one of its own resized copies, or while another attachment uses it.
-* New: "Regenerate the original's image details" for originals that have no metadata, so WordPress can make and list their resized copies again. Available per original and for the whole library.
-* New: the Similar tab sorts groups into "Same image, different format" (for example WebP and JPEG), "Same image, different size" (for example 1920×1260, 410×270 and 325×215 exports) and "Other similar images", and labels each copy.
-* Improved: imported thumbnails are left out of the similar image groups, where they only got in the way.
-
-= 0.6.0 =
-* New: bulk actions. Tick groups (or "Select all groups on this page") to merge them using their suggested masters, or to keep them all. The Exact tab also has "Merge all groups using suggested masters", which works through every page.
-* New: merging and "Keep all" happen in the background. The group's card disappears instead of the whole page reloading.
-* New: each card shows the image's dimensions, file type and how closely it matches the master, and a "Compare with master" button opens both images side by side or overlaid.
-* New: the similar scan explains every skipped image (file missing, unsupported type, too large, out of memory, damaged) with a list of each set and a "Retry" button.
-* Improved: far fewer images are skipped. When GD can't open an image (for example some WebP or AVIF files, or very large originals), Imagick is used instead, and images without metadata are read from the file itself.
-* Improved: logos, icons and flat illustrations are no longer grouped just because they are mostly white. Low-detail images now have to match in colour too, and images of different shapes need a much closer match.
-* Improved: the suggested master is the copy that's used on the site, then the highest resolution, then the oldest upload.
-* Improved: "Keep all — these are not duplicates" now survives re-scans. The group only comes back if a new image joins it.
-* Tip: images scanned by earlier versions don't have the new detail and colour information. Use "Start the similar scan again" on the Similar tab to fingerprint everything with the new method.
-
-= 0.5.2 =
-* Fixed: "Used in" counts missed post meta and options unless the deep scan was on, so images used in ACF fields (including inside repeaters, flexible content and options pages) showed as used in 0 places. Post meta and options are now always counted; the deep scan adds term and user meta.
-* Fixed: resized copies of an image in post content that aren't listed in its metadata (for example `-1440x945.jpg` from a size the theme no longer registers) are now found and repointed.
-* Fixed: after a merge, Yoast SEO kept the deleted copy as the page's social (og:image / Twitter) image. Yoast's stored records and its image ID fields are now repointed too.
-* Fixed: similar images could chain into huge groups of unrelated pictures (A looks like B, B looks like C, so A, B and C were grouped). Each image is now compared to the group's first image only, and groups hold at most 12 images.
-* Fixed: images made with WordPress's crop tool (site icon, header, `cropped-*`) are no longer flagged as similar to their originals.
-* Fixed: a copy whose file is missing on disk (a leftover database record) failed silently with "0 duplicate was merged". It is now labelled on its card, and merging moves its references to the master and removes the record only, without deleting any files.
-* Fixed: the merge notice now uses the right singular or plural, says how many references were updated, and explains why any copy was skipped.
-* Improved: both tabs show the total number of groups and are paged, instead of stopping at 100 groups.
-* Changed: the usage statistics question only appears on the plugin's own page, and can be dismissed.
-
-= 0.5.1 =
-* Tested with WordPress 7.2.
-* Changed: usage statistics now go to plugin-telemetry.haydenoneill.co.uk (same service and privacy policy, new address).
-* Fixed: no PHP 8.5 deprecation notices from the visual duplicate scan.
-
-= 0.5.0 =
-* New: optional, opt-in usage statistics (off by default). A one-time notice asks administrators whether to share basic, non-personal site information weekly; it can be changed on the plugin's Settings tab. Opting out or deleting the plugin erases this site's data. See "External services".
-
-= 0.4.1 =
-* Fixed (important): merging could overwrite unrelated values that happened to equal the duplicate's ID — prices, counts, settings, user meta, options, and other shortcodes' `ids` (e.g. WooCommerce `[products]`). Plain IDs are now only repointed where they are known to be image references: featured images, WooCommerce product galleries and category images, the site icon/logo, custom logo and header image, and ACF image, gallery and file fields.
-* Fixed: repointing `wp-image-12` no longer also changed `wp-image-123`.
-* Fixed: block editor image, cover, media & text and gallery blocks now have their attachment IDs updated as well, so they no longer show as invalid in the editor after a merge.
-* Fixed: links to the original of a "scaled" upload are repointed before that file is deleted.
-* Fixed: when two attachment records point at the same file, deleting the duplicate record no longer deletes the master's file and sizes.
-* Safety: exact duplicates are re-hashed at merge time — a file that has changed since the scan is skipped instead of deleted.
-* Fixed: an oversized or corrupt image can no longer stall the similar-image scan; fingerprints are taken from a small, uncropped generated size to save memory.
-* Improved: "Used in" counts now use exactly the same logic as the merge, so they match what gets repointed. Revisions and transients are no longer rewritten.
-* Uninstall now cleans up every site on a multisite network.
-
-= 0.4.0 =
-* Added ACF support: image, gallery, repeater and flexible content sub-fields, and options pages are repointed on merge (they were already stored as plain post meta, so this was largely already working — this release fixes the part that wasn't).
-* Fixed a caching bug where, after a merge, ACF's `get_field()` (and other cached meta reads) could keep returning the old, deleted attachment ID until the object cache was cleared elsewhere. Post, term, user and options caches are now invalidated immediately after each reference is repointed.
-* Deep usage scan setting description now explicitly calls out ACF field coverage.
-
-= 0.3.1 =
-* Branded the admin menu label (Media → Honeill Duplicate Manager) and tidied the plugin description.
-
-= 0.3.0 =
-* Renamed all option, post meta, transient, CSS class and script-global names to a unique `honeill_` / `honeill-` prefix to avoid any conflict with other plugins or themes.
-* Added an explicit backup / use-at-your-own-risk disclaimer to the description and the admin screen.
-
-= 0.2.1 =
-* Added GPL licence headers and a WordPress.org readme.
-* Added translators comments for all translatable strings with placeholders.
-* Hardened and documented dynamic-table SQL with an internal allowlist; centralised request input handling.
-* Removed manual text-domain loading (WordPress loads translations automatically for hosted plugins).
-
-= 0.2.0 =
-* Repoint all resized image URLs (and scheme/root-relative and escaped-slash forms) on merge.
-* New keep/delete UI: choose one master, opt in to deleting individual copies, or keep all.
-* Reliable batch scanning with progress that never drifts or stalls, plus "Scan all remaining".
-* Transitive (union-find) similar-image clustering and faster distance checks.
-* Cached usage counts, optional deep usage scan, confirmation dialogs, safe (repoint-only) mode, and uninstall cleanup.
-
-= 0.1.0 =
-* Initial release: exact (SHA-256) and visual-hash duplicate detection with manual review.
+Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.1.3 =
+The Overview's clean-up totals now match the Clean-up Log after a big Merge all.
 
 = 1.1.2 =
 "Merge all" on big sites: much faster quarantining, no step past its time limit, quick Cancel, and a step stopped by the server no longer freezes the run. Recommended.

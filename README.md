@@ -88,7 +88,7 @@ These are stable and covered by `tests/run.php`. Anything not listed is internal
 | `honeill_mdm_log_max_rows` | filter | Most diagnostic rows to keep (default 1,000) |
 | `honeill_mdm_telemetry_metrics` | filter | The feature counts sent with usage statistics, when shared |
 | `Honeill_MDM::cleanup_history()` | method | Latest 100 clean-ups, newest first |
-| `Honeill_MDM::cleanup_totals( $since )` | method | `count` (records removed), `bytes`, `runs` since a timestamp |
+| `Honeill_MDM::cleanup_totals( $since )` | method | `count` (records removed), `bytes`, `runs` since a timestamp, from the Clean-up Log (undone clean-ups left out; a Merge all or bulk action is one run) |
 | `Honeill_MDM::stats()` | method | Library and clean-up figures |
 | `Honeill_MDM::admin_url( $tab )` | method | The plugin screen's address at one of its tabs |
 | `HONEILL_MDM_VERSION` | constant | The running version (also `Honeill_MDM::VERSION`) |

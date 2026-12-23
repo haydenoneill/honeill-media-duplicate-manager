@@ -717,6 +717,15 @@
     flex: 1 1 20em;
 }
 
+/* What a step form is doing, under its button */
+.honeill-mdm-wrap .honeill-mdm-scan-status {
+    margin: 10px 0 0;
+}
+
+.honeill-mdm-wrap .honeill-mdm-scan-status:empty {
+    margin: 0;
+}
+
 /* Spacing: the same rules in each Honeill plugin with screens of its own, apart from the prefix. A button has
    room under what is above it, and a new section has room above its heading. */
 .honeill-mdm-wrap .form-table + .button,

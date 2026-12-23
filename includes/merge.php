@@ -536,12 +536,14 @@ trait Honeill_MDM_Merge
 
         $history = get_option(self::OPT_HISTORY, array());
         $history = is_array($history) ? $history : array();
-        if ($continuing && isset($history[0]['type']) && $history[0]['type'] === $type) {
+        // The rest of the same clean-up, or another group of the same run (a Merge all, a bulk action): one line.
+        $same_run = self::$run !== '' && ($history[0]['run'] ?? '') === self::$run;
+        if (($continuing || $same_run) && isset($history[0]['type']) && $history[0]['type'] === $type) {
             $history[0]['time'] = time();
             $history[0]['count'] = (int) $history[0]['count'] + $count;
             $history[0]['bytes'] = (int) $history[0]['bytes'] + $bytes;
         } else {
-            array_unshift($history, array('time' => time(), 'type' => $type, 'count' => $count, 'bytes' => $bytes, 'user' => get_current_user_id()));
+            array_unshift($history, array('time' => time(), 'type' => $type, 'count' => $count, 'bytes' => $bytes, 'user' => get_current_user_id(), 'run' => self::$run));
         }
         update_option(self::OPT_HISTORY, array_slice($history, 0, self::HISTORY_SIZE), false);
 
@@ -561,10 +563,24 @@ trait Honeill_MDM_Merge
         return is_array($history) ? array_values(array_filter($history, 'is_array')) : array();
     }
 
-    /** @return array{count:int,bytes:int,runs:int} totals for clean-ups since $since (a timestamp); count is records removed */
+    /**
+     * Totals for clean-ups since $since (a timestamp), from the Clean-up Log, which has every one (the history
+     * above keeps only the latest 100); undone ones aren't counted. count is records removed, runs counts a
+     * Merge all or bulk action once.
+     *
+     * @return array{count:int,bytes:int,runs:int}
+     */
     public static function cleanup_totals(int $since = 0): array
     {
+        global $wpdb;
+
         $totals = array('count' => 0, 'bytes' => 0, 'runs' => 0);
+        if (self::log_ready()) {
+            $table = self::log_table();
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
+            $row = $wpdb->get_row($wpdb->prepare("SELECT COALESCE(SUM(CASE WHEN type IN ('repoint', 'disk') THEN 0 ELSE copies END), 0) AS count, COALESCE(SUM(bytes), 0) AS bytes, COUNT(DISTINCT CASE WHEN run <> '' THEN run END) + COALESCE(SUM(CASE WHEN run = '' THEN 1 ELSE 0 END), 0) AS runs FROM {$table} WHERE state <> 'undone' AND created >= %s", self::log_time($since)));
+            return $row ? array('count' => (int) $row->count, 'bytes' => (int) $row->bytes, 'runs' => (int) $row->runs) : $totals;
+        }
         foreach (self::cleanup_history() as $entry) {
             if ((int) ($entry['time'] ?? 0) >= $since) {
                 $totals['count'] += in_array($entry['type'] ?? '', array('repoint', 'disk'), true) ? 0 : (int) ($entry['count'] ?? 0);
