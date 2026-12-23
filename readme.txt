@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -192,6 +192,11 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 
 == Changelog ==
 
+= 1.3.0 =
+* Changed: fingerprints (file sizes, hashes and visual fingerprints) now live in their own database table, which Honeill Media Duplicate Guard shares, instead of thousands of post meta rows. The first admin page load after updating moves them across (a couple of seconds on a site with 25,000 images); the scans don't need running again.
+* Fixed: which copies show in a similar group with very many copies could change from one page load to the next; the oldest now always show first.
+* If you go back to 1.2, run the exact and similar scans again.
+
 = 1.2.0 =
 * New: every image is fingerprinted as it is uploaded (its size and SHA-256 hash, and its original's when WordPress scaled it down), so new uploads need no scan and a new copy of an image shows on the Exact Duplicates tab straight away.
 * New for developers: `Honeill_MDM::find_duplicates()` says whether a file is already in the library, and `Honeill_MDM::fingerprint_step()` fingerprints images uploaded before. Honeill Media Duplicate Guard uses them to warn before a duplicate is uploaded.
@@ -236,6 +241,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.3.0 =
+Fingerprints move into their own table, shared with Honeill Media Duplicate Guard. Nothing to scan again.
 
 = 1.2.0 =
 New uploads are fingerprinted as they arrive, so they need no scan.

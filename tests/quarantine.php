@@ -229,14 +229,19 @@ $in = make_attachment('2024/05/in.jpg', 'in');
 $out = make_attachment('2024/05/out.gif', 'out');
 $wpdb->update('wp_posts', array('post_mime_type' => 'image/jpeg'), array('ID' => $in));
 $wpdb->update('wp_posts', array('post_mime_type' => 'image/gif'), array('ID' => $out));
-update_post_meta($out, '_honeill_mdm_sha256', 'abc');
+Honeill_MDM_Fingerprints::install();
+update_option('honeill_mdm_fingerprints_moved', array('done' => time()));
+foreach (array($in, $out) as $id) {
+    $wpdb->insert('wp_honeill_media_fingerprints', array('attachment_id' => $id, 'file_size' => 2, 'sha256' => 'abc', 'stat' => call('file_stat', get_attached_file($id))));
+}
 $unscanned = static function (): array { return call('get_unscanned_image_ids', '_honeill_mdm_nothing', 5000); };
+check('(two images with the same hash make a group)', array_values(call('get_exact_duplicate_groups')), array(array($in, $out)));
 $before = call('count_image_attachments');
 update_option('honeill_mdm_exclude', array('folders' => array(), 'types' => array('gif'), 'ids' => array()));
 prop('exclusions', null);
 check('a file type that is left out is not counted or scanned, and the rest still are', array(call('count_image_attachments'), in_array($out, $unscanned(), true), in_array($in, $unscanned(), true), call('is_excluded', $out), call('is_excluded', $in)), array($before - 1, false, true, true, false));
 call('forget_excluded');
-check('what is newly left out loses its scan results, so it leaves the groups', array(get_post_meta($out, '_honeill_mdm_sha256', true), get_post_meta($in, '_wp_attached_file', true)), array('', '2024/05/in.jpg'));
+check('what is newly left out leaves the groups, but keeps its fingerprint (the Guard may use it)', array(call('get_exact_duplicate_groups'), Honeill_MDM_Fingerprints::row($out)->sha256, get_post_meta($in, '_wp_attached_file', true)), array(array(), 'abc', '2024/05/in.jpg'));
 update_option('honeill_mdm_exclude', array('folders' => array('2024/05'), 'types' => array(), 'ids' => array()));
 prop('exclusions', null);
 check('a folder that is left out takes everything in it', array(call('is_excluded', $in), in_array($in, $unscanned(), true)), array(true, false));
@@ -252,18 +257,15 @@ $fresh = make_attachment('2024/05/fresh.jpg', 'fresh');
 $stale = make_attachment('2024/05/stale.jpg', 'stale');
 $older = make_attachment('2024/05/older.jpg', 'older');
 foreach (array($fresh, $stale, $older) as $id) {
-    update_post_meta($id, '_honeill_mdm_filesize', filesize(get_attached_file($id)));
-    update_post_meta($id, '_honeill_mdm_sha256', 'h' . $id);
-}
-foreach (array($fresh, $stale) as $id) {
-    update_post_meta($id, '_honeill_mdm_stat', call('file_stat', get_attached_file($id)));
+    $wpdb->insert('wp_honeill_media_fingerprints', array('attachment_id' => $id, 'file_size' => filesize(get_attached_file($id)), 'sha256' => 'h' . $id, 'visual_hash' => 'v' . $id, 'stat' => $id === $older ? '' : call('file_stat', get_attached_file($id))));
 }
 file_put_contents(get_attached_file($stale), 'stale, and edited since');
 call('start_freshness_pass');
 check('the pass over scanned files finishes', call('freshness_step', microtime(true) + 5), true);
-check('a file that has changed since it was scanned is forgotten, to be scanned again', array(get_post_meta($stale, '_honeill_mdm_sha256', true), get_post_meta($stale, '_honeill_mdm_stat', true)), array('', ''));
-check('one that has not keeps its results', get_post_meta($fresh, '_honeill_mdm_sha256', true), 'h' . $fresh);
-check('results from before sizes and times were kept are taken as they are, and given a time', array(get_post_meta($older, '_honeill_mdm_sha256', true), get_post_meta($older, '_honeill_mdm_stat', true) !== ''), array('h' . $older, true));
+$row = Honeill_MDM_Fingerprints::row($stale);
+check('a file that has changed since it was scanned is read again: its hash and visual fingerprint go, its new size is kept', array($row->sha256, $row->visual_hash, $row->stat, (int) $row->file_size), array('', '', call('file_stat', get_attached_file($stale)), (int) filesize(get_attached_file($stale))));
+check('one that has not keeps its results', array(Honeill_MDM_Fingerprints::row($fresh)->sha256, Honeill_MDM_Fingerprints::row($fresh)->visual_hash), array('h' . $fresh, 'v' . $fresh));
+check('one waiting to be read again (moved from an earlier version without a time) is left for the scan', Honeill_MDM_Fingerprints::row($older)->stat, '');
 check('no new pass starts straight after one', array(call('freshness_active'), call('freshness_step', microtime(true) + 5)), array(false, true));
 
 delete_option('honeill_mdm_scanned_on');
@@ -308,6 +310,7 @@ check('it can be paused, carried on with and cancelled', array(call('job_control
 check('the page is told what it needs', array(array_keys(call('job_view', call('get_job'))), call('job_view', call('get_job'))['can']), array(array('state', 'label', 'text', 'percent', 'can', 'ran'), array('dismiss')));
 check('once over it can be hidden', array(call('job_control', 'dismiss'), call('get_job')), array(null, null));
 check('only a scan or "merge all" can be started', call('start_job', 'wp_delete_everything'), false);
+$wpdb->delete('wp_honeill_media_fingerprints', array('attachment_id' => $in));
 call('start_job', 'honeill_mdm_scan_exact');
 $steps = 0;
 do {
@@ -317,7 +320,7 @@ $job = call('get_job');
 $timings = get_option('honeill_mdm_timings');
 check('a background scan runs to the end, step by step', array($job['state'], $job['remaining'], $job['failed'], $job['done'] === $job['total'] && $job['total'] > 0), array('done', 0, 0, true));
 check('and how long it took is kept', !empty($timings['honeill_mdm_scan_exact']['finished']), true);
-check('a file scanned by it has its size and time noted', get_post_meta($in, '_honeill_mdm_stat', true), call('file_stat', get_attached_file($in)));
+check('a file scanned by it has its size and time noted', Honeill_MDM_Fingerprints::row($in)->stat, call('file_stat', get_attached_file($in)));
 call('job_control', 'dismiss');
 
 // --- WP-Cron's turn, and the command line ---------------------------------------------------------------------------
@@ -326,7 +329,7 @@ $wpdb->update('wp_posts', array('post_mime_type' => 'image/jpeg'), array('ID' =>
 call('start_job', 'honeill_mdm_scan_exact');
 Honeill_MDM::job_cron();
 $job = call('get_job');
-check('WP-Cron runs a background scan to the end, as the person who started it', array($job['state'], $job['remaining'], $GLOBALS['stub']['acting_as'], get_post_meta($late, '_honeill_mdm_stat', true) !== ''), array('done', 0, 7, true));
+check('WP-Cron runs a background scan to the end, as the person who started it', array($job['state'], $job['remaining'], $GLOBALS['stub']['acting_as'], (string) (Honeill_MDM_Fingerprints::row($late)->stat ?? '') !== ''), array('done', 0, 7, true));
 $job['state'] = 'running';
 $job['user'] = 99;
 update_option('honeill_mdm_job', $job);

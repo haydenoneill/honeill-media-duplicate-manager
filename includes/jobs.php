@@ -633,8 +633,9 @@ trait Honeill_MDM_Jobs
         $timings = get_option(self::OPT_TIMINGS, array());
         $rows = array(
             'Images' => number_format_i18n($images),
-            'Exact scan: images checked' => number_format_i18n(min($images, self::count_meta_rows(self::SHA_META))),
-            'Similar scan: images checked' => number_format_i18n(min($images, self::count_meta_rows(self::VISUAL_META) + self::count_meta_rows(self::VISUAL_SKIP_META))),
+            'Exact scan: images checked' => number_format_i18n(min($images, self::scan_counts('exact')['done'])),
+            'Similar scan: images checked' => number_format_i18n(min($images, self::scan_counts('similar')['done'])),
+            'Fingerprint table' => Honeill_MDM_Fingerprints::ready() ? (self::fingerprints_moved() ? 'ready' : 'moving scan results into it') : 'not created',
             'Exact duplicate groups' => number_format_i18n(count($exact)),
             'Exact copies that could be merged' => number_format_i18n((int) $exact_savings['count']) . ' (' . (size_format((int) $exact_savings['bytes'], 1) ?: '0 B') . ')',
             'Similar image groups' => number_format_i18n(count($similar)) . ($capped ? '+' : ''),

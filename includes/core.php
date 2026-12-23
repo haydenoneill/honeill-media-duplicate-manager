@@ -43,6 +43,10 @@ final class Honeill_MDM
 
     public const VERSION = HONEILL_MDM_VERSION;
 
+    /*
+     * Fingerprint post meta from before 1.3.0, when they moved into the shared table (includes/fingerprints.php).
+     * Kept to move them and for the renames of much older versions; nothing reads or writes them otherwise.
+     */
     private const SHA_META = '_honeill_mdm_sha256';
     /** The main file's size in bytes (0 = unreadable). Only files that share a size are hashed. */
     private const FSIZE_META = '_honeill_mdm_filesize';
@@ -56,6 +60,8 @@ final class Honeill_MDM
     private const VISUAL_INFO_META = '_honeill_mdm_visual_info';
     /** Imported thumbnails: the original's attachment ID, "file:{path}" if only its file exists, or "none". */
     private const VARIANT_META = '_honeill_mdm_variant_of';
+    /** How far moving the fingerprints from post meta into the shared table has got (1.3.0). */
+    private const OPT_FINGERPRINTS_MOVED = 'honeill_mdm_fingerprints_moved';
     /** Bytes on disk used by an attachment's files. */
     private const BYTES_META = '_honeill_mdm_bytes';
     /** How many places the usage check found an attachment in. */
@@ -180,20 +186,16 @@ final class Honeill_MDM
     private const MAX_GROUP_SIZE = 12;
     /** Fingerprint distance at or below which two images of the same shape count as the same picture. */
     private const SAME_PICTURE_DISTANCE = 4;
-    /** Detail score (greyscale entropy x100) below which an image counts as low-detail. */
-    private const LOW_DETAIL = 200;
-    /** Largest colour signature difference (summed over 15 channels of 0–255) accepted between two low-detail images. */
-    private const MAX_COLOUR_DISTANCE = 90;
     /** Soft time budget (seconds) for a single scan request. */
     private const SCAN_TIME_BUDGET = 20;
     /** Seconds per background scan request: short enough for any host's timeout and a lively progress bar. */
     private const STEP_TIME_BUDGET = 5;
     /** Scans the background loop can drive, by their form action. */
     private const STEP_SCANS = array('honeill_mdm_scan_exact', 'honeill_mdm_scan_visual', 'honeill_mdm_scan_thumbnails', 'honeill_mdm_scan_bytes', 'honeill_mdm_scan_usage', 'honeill_mdm_scan_folders');
-    /** "Start again" for each of those scans: the tab it is on, and the post meta and options that hold what it stored. */
+    /** "Start again" for each of those scans: the tab it is on, and the post meta and options that hold what it stored (the exact and similar scans' results are in the fingerprint table: forget_scan()). */
     private const RESCANS = array(
-        'honeill_mdm_scan_exact' => array('exact', array(self::SHA_META, self::FSIZE_META, self::STAT_META), array()),
-        'honeill_mdm_scan_visual' => array('similar', array(self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META), array()),
+        'honeill_mdm_scan_exact' => array('exact', array(), array()),
+        'honeill_mdm_scan_visual' => array('similar', array(), array()),
         'honeill_mdm_scan_thumbnails' => array('thumbnails', array(self::VARIANT_META), array()),
         'honeill_mdm_scan_bytes' => array('overview', array(self::BYTES_META), array(self::OPT_DISK_EXTRA)),
         'honeill_mdm_scan_usage' => array('unused', array(self::USAGE_META), array(self::OPT_USAGE_PASS)),
@@ -254,8 +256,6 @@ final class Honeill_MDM
     /** Filename ending "-{W}x{H}.{ext}" (MySQL REGEXP form, for the candidate query). */
     private const SIZE_SUFFIX_REGEXP = '-[0-9]+x[0-9]+[.][A-Za-z0-9]+$';
 
-    /** Pixel ceiling for decoding an image in memory (a 50 MP truecolor image needs ~200 MB in GD). */
-    private const MAX_VISUAL_PIXELS = 50000000;
 
     public static function boot(): void
     {
@@ -308,7 +308,11 @@ final class Honeill_MDM
         add_action('honeill_mdm_purge', array(__CLASS__, 'purge_expired'));
         add_action('admin_init', array(__CLASS__, 'maybe_upgrade'));
         add_action('trashed_post', array(__CLASS__, 'forget_trashed'));
-        add_filter('wp_generate_attachment_metadata', array(__CLASS__, 'fingerprint_upload'), 20, 2);
+        add_filter('wp_generate_attachment_metadata', array('Honeill_MDM_Fingerprints', 'on_upload'), 20, 2);
+        add_action('delete_attachment', array('Honeill_MDM_Fingerprints', 'forget'));
+        add_action('init', array('Honeill_MDM_Fingerprints', 'install'));
+        add_action('admin_init', array(__CLASS__, 'move_fingerprints_soon'));
+        add_action('honeill_mdm_prune', array(__CLASS__, 'move_fingerprints_soon'));
         add_action('wp_ajax_honeill_mdm_scan_step', array(__CLASS__, 'ajax_scan_step'));
         add_filter('site_status_tests', array(__CLASS__, 'site_health_tests'));
         add_action('honeill_mdm_prune', array('Honeill_MDM_Logger', 'prune'));

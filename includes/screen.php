@@ -269,7 +269,7 @@ trait Honeill_MDM_Screen
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Exact Duplicate Scan', 'honeill-media-duplicate-manager') . '</h2>';
         echo '<p>' . esc_html__('Exact duplicates are files with the same SHA-256 hash — byte-for-byte identical files. Their WordPress attachment IDs may still be used in different places, so references are repointed before anything is removed.', 'honeill-media-duplicate-manager') . '</p>';
-        self::render_scan_form('honeill_mdm_scan_exact', self::SHA_META);
+        self::render_scan_form('honeill_mdm_scan_exact', 'exact');
         self::render_rescan_form(
             'honeill_mdm_scan_exact',
             __('Results are kept until you scan again. Start again after restoring a backup or copying this site from another one, so every file is checked afresh.', 'honeill-media-duplicate-manager'),
@@ -288,7 +288,7 @@ trait Honeill_MDM_Screen
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Similar Image Scan', 'honeill-media-duplicate-manager') . '</h2>';
         echo '<p>' . esc_html__('Similar images are matched by visual hash distance. Always review these by eye before merging: different crops or edits can look alike.', 'honeill-media-duplicate-manager') . '</p>';
-        self::render_scan_form('honeill_mdm_scan_visual', self::VISUAL_META, self::VISUAL_SKIP_META);
+        self::render_scan_form('honeill_mdm_scan_visual', 'similar');
 
         self::render_rescan_form(
             'honeill_mdm_scan_visual',
@@ -408,16 +408,17 @@ trait Honeill_MDM_Screen
         echo '</section>';
     }
 
-    private static function render_scan_form(string $action, string $done_meta, string $skip_meta = ''): void
+    private static function render_scan_form(string $action, string $scan): void
     {
-        $total = self::count_image_attachments();
-        $done = self::count_meta_rows($done_meta);
-        $skipped = $skip_meta ? self::count_meta_rows($skip_meta) : 0;
-        $remaining = max(0, $total - $done - $skipped);
+        $counts = self::scan_counts($scan);
+        $total = $counts['total'];
+        $done = $counts['done'];
+        $skipped = $scan === 'similar' ? array_sum(self::count_skip_reasons()) : 0;
+        $remaining = max(0, $total - $done);
         $checking = self::freshness_active();
         $auto = self::get_flag('honeill_mdm_auto') && ($remaining > 0 || $checking);
 
-        $pct = $total > 0 ? (int) floor((($done + $skipped) / $total) * 100) : 100;
+        $pct = $total > 0 ? (int) floor(($done / $total) * 100) : 100;
 
         echo '<form class="honeill-mdm-scan-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-honeill-mdm-scan="' . esc_attr($action) . '"' . ($auto ? ' data-honeill-mdm-autosubmit="1"' : '') . '>';
         self::nonce_field($action);
@@ -429,7 +430,7 @@ trait Honeill_MDM_Screen
         echo '<div class="honeill-mdm-progress" aria-hidden="true"><span style="width:' . esc_attr((string) $pct) . '%"></span></div>';
         /* translators: 1: number of images indexed so far, 2: total number of images. */
         $label = __('Indexed %1$s of %2$s images', 'honeill-media-duplicate-manager');
-        echo '<p><strong class="honeill-mdm-scan-count" data-label="' . esc_attr($label) . '">' . esc_html(sprintf($label, number_format_i18n(min($done + $skipped, $total)), number_format_i18n($total))) . '</strong>';
+        echo '<p><strong class="honeill-mdm-scan-count" data-label="' . esc_attr($label) . '">' . esc_html(sprintf($label, number_format_i18n(min($done, $total)), number_format_i18n($total))) . '</strong>';
         echo '</p>';
         /* translators: %s: number of images still to be scanned. */
         $remaining_label = __('Remaining: %s', 'honeill-media-duplicate-manager');
@@ -493,8 +494,12 @@ trait Honeill_MDM_Screen
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Live tally for the scan panel.
-        $rows = $wpdb->get_results($wpdb->prepare("SELECT meta_value AS reason, COUNT(DISTINCT post_id) AS total FROM {$wpdb->postmeta} WHERE meta_key = %s GROUP BY meta_value", self::VISUAL_SKIP_META));
+        if (!Honeill_MDM_Fingerprints::ready()) {
+            return array();
+        }
+        $table = Honeill_MDM_Fingerprints::table();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- live tally for the scan panel; the shared table is named from the site prefix and the exclusions are escaped in exclusion_sql().
+        $rows = $wpdb->get_results("SELECT f.visual_skipped AS reason, COUNT(*) AS total FROM {$table} f INNER JOIN {$wpdb->posts} p ON p.ID = f.attachment_id AND p.post_type = 'attachment' AND p.post_status = 'inherit' WHERE f.visual_skipped <> ''" . self::exclusion_sql() . ' GROUP BY f.visual_skipped');
 
         $counts = array();
         $labels = self::skip_reason_labels();
@@ -544,12 +549,14 @@ trait Honeill_MDM_Screen
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Admin listing; the IN() placeholders are generated from a fixed list.
         if ($reason === 'unknown') {
             $in = implode(',', array_fill(0, count($known), '%s'));
-            $where = $wpdb->prepare("meta_key = %s AND meta_value NOT IN ($in)", array_merge(array(self::VISUAL_SKIP_META), $known));
+            $where = $wpdb->prepare("f.visual_skipped <> '' AND f.visual_skipped NOT IN ($in)", $known);
         } else {
-            $where = $wpdb->prepare('meta_key = %s AND meta_value = %s', self::VISUAL_SKIP_META, $reason);
+            $where = $wpdb->prepare('f.visual_skipped = %s', $reason);
         }
-        $total = (int) $wpdb->get_var("SELECT COUNT(DISTINCT post_id) FROM {$wpdb->postmeta} WHERE {$where}");
-        $ids = array_map('absint', $wpdb->get_col($wpdb->prepare("SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE {$where} ORDER BY post_id ASC LIMIT %d OFFSET %d", $per_page, ($page - 1) * $per_page)));
+        $from = Honeill_MDM_Fingerprints::table() . " f INNER JOIN {$wpdb->posts} p ON p.ID = f.attachment_id AND p.post_type = 'attachment' AND p.post_status = 'inherit'";
+        $where .= str_replace('%', '%%', self::exclusion_sql());
+        $total = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$from} WHERE " . str_replace('%%', '%', $where)); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- prepared above.
+        $ids = array_map('absint', $wpdb->get_col($wpdb->prepare("SELECT f.attachment_id FROM {$from} WHERE {$where} ORDER BY f.attachment_id ASC LIMIT %d OFFSET %d", $per_page, ($page - 1) * $per_page)));
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 
         echo '<section class="honeill-mdm-panel">';
@@ -625,12 +632,16 @@ trait Honeill_MDM_Screen
         global $wpdb;
 
         $reason = self::post_key('reason');
-        if ($reason !== '' && isset(self::skip_reason_labels()[$reason])) {
-            // Versions before 0.6 stored "1" instead of a reason.
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- Clearing this plugin's own bookkeeping meta.
-            $wpdb->delete($wpdb->postmeta, array('meta_key' => self::VISUAL_SKIP_META, 'meta_value' => $reason === 'unknown' ? '1' : $reason));
-        } else {
-            delete_post_meta_by_key(self::VISUAL_SKIP_META);
+        if (Honeill_MDM_Fingerprints::ready()) {
+            $table = Honeill_MDM_Fingerprints::table();
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the shared table, named from the site prefix; values are prepared.
+            if ($reason !== '' && isset(self::skip_reason_labels()[$reason])) {
+                // Versions before 0.6 stored "1" instead of a reason.
+                $wpdb->query($wpdb->prepare("UPDATE {$table} SET visual_skipped = '' WHERE visual_skipped = %s", $reason === 'unknown' ? '1' : $reason));
+            } else {
+                $wpdb->query("UPDATE {$table} SET visual_skipped = '' WHERE visual_skipped <> ''");
+            }
+            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
         }
 
         wp_safe_redirect(self::admin_url('similar', array('honeill_mdm_notice' => 'skips_cleared')));

@@ -13,7 +13,7 @@ trait Honeill_MDM_Scan
     {
         self::verify_action('honeill_mdm_scan_exact');
         self::scan_step_progress('honeill_mdm_scan_exact', (float) self::SCAN_TIME_BUDGET);
-        self::redirect_after_scan('exact', self::SHA_META, '');
+        self::redirect_after_scan('exact');
     }
 
     /**
@@ -29,33 +29,34 @@ trait Honeill_MDM_Scan
         $deadline = microtime(true) + $budget;
         $finished = 0;
         $hashed = 0;
-
-        while (microtime(true) < $deadline) {
-            $ids = self::get_unscanned_image_ids(self::FSIZE_META, 500);
-            if (!$ids) {
-                break;
-            }
-            update_meta_cache('post', $ids);
-            foreach ($ids as $id) {
-                $file = (string) get_attached_file($id);
-                update_post_meta($id, self::FSIZE_META, $file !== '' && is_readable($file) ? (int) filesize($file) : 0);
-                update_post_meta($id, self::STAT_META, self::file_stat($file));
-            }
+        if (!self::fingerprints_moved() && !self::move_fingerprints($budget)) {
+            return 0;
         }
 
         while (microtime(true) < $deadline) {
-            $ids = self::get_same_size_unhashed_ids(200);
+            $ids = self::get_unfingerprinted_ids('exact', 500);
             if (!$ids) {
                 break;
             }
-            update_meta_cache('post', $ids);
             foreach ($ids as $id) {
-                $file = (string) get_attached_file($id);
-                $hash = $file !== '' && is_readable($file) ? (string) hash_file('sha256', $file) : '';
-                if ($hash === '') {
-                    update_post_meta($id, self::FSIZE_META, 0); // unreadable: never picked again
+                Honeill_MDM_Fingerprints::size($id);
+                $finished++;
+                if (microtime(true) >= $deadline) {
+                    break 2;
                 }
-                update_post_meta($id, self::SHA_META, $hash);
+            }
+        }
+
+        $tried = array();
+        while (microtime(true) < $deadline) {
+            $ids = array_diff(self::get_same_size_unhashed_ids(200), $tried);
+            if (!$ids) {
+                break;
+            }
+            foreach ($ids as $id) {
+                // A file that can't be hashed (unreadable since it was sized) is read again, so it drops out.
+                $tried[] = $id;
+                Honeill_MDM_Fingerprints::hash($id);
                 $hashed++;
                 $finished++;
                 if (microtime(true) >= $deadline) {
@@ -64,25 +65,13 @@ trait Honeill_MDM_Scan
             }
         }
 
-        // Every size is known and every shared size hashed: what's left has a size no other file has.
-        while (microtime(true) < $deadline && !self::get_unscanned_image_ids(self::FSIZE_META, 1) && !self::get_same_size_unhashed_ids(1)) {
-            $ids = self::get_unscanned_image_ids(self::SHA_META, 500);
-            if (!$ids) {
-                break;
-            }
-            foreach ($ids as $id) {
-                update_post_meta($id, self::SHA_META, '');
-                $finished++;
-            }
-        }
-
         Honeill_MDM_Logger::info('scan_exact', __('Exact-duplicate scan batch finished.', 'honeill-media-duplicate-manager'), array('finished' => $finished, 'hashed' => $hashed, 'seconds' => $budget));
         return $finished;
     }
 
     /**
-     * Images whose file size matches another image's and that have no hash yet (or were marked
-     * unique before the other file arrived).
+     * Images (not excluded, not in the bin) whose file size matches another image's and that have no hash
+     * yet: only these can be byte-for-byte copies.
      *
      * @return int[]
      */
@@ -90,30 +79,37 @@ trait Honeill_MDM_Scan
     {
         global $wpdb;
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live scan state; fixed SQL with prepared values.
-        return array_map('absint', $wpdb->get_col($wpdb->prepare(
-            "SELECT f.post_id FROM {$wpdb->postmeta} f
-            INNER JOIN {$wpdb->posts} p ON p.ID = f.post_id AND p.post_type = 'attachment' AND p.post_status = 'inherit'
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- built from fixed fragments and the exclusions (escaped in exclusion_sql()); $limit is an integer.
+        return array_map('absint', $wpdb->get_col(self::same_size_unhashed_sql('p.ID') . ' ORDER BY p.ID ASC LIMIT ' . (int) $limit));
+    }
+
+    private static function count_same_size_unhashed(): int
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- built from fixed fragments and the exclusions (escaped in exclusion_sql()).
+        return (int) $wpdb->get_var(self::same_size_unhashed_sql('COUNT(*)'));
+    }
+
+    private static function same_size_unhashed_sql(string $select): string
+    {
+        global $wpdb;
+
+        $table = Honeill_MDM_Fingerprints::table();
+
+        return "SELECT {$select} FROM {$table} f
+            INNER JOIN {$wpdb->posts} p ON p.ID = f.attachment_id AND p.post_type = 'attachment' AND p.post_status = 'inherit'
             INNER JOIN (
-                SELECT meta_value FROM {$wpdb->postmeta}
-                WHERE meta_key = %s AND meta_value NOT IN ('', '0')
-                GROUP BY meta_value HAVING COUNT(*) > 1
-            ) shared ON shared.meta_value = f.meta_value
-            LEFT JOIN {$wpdb->postmeta} h ON h.post_id = f.post_id AND h.meta_key = %s
-            WHERE f.meta_key = %s AND (h.meta_id IS NULL OR h.meta_value = '')
-            ORDER BY f.post_id ASC LIMIT %d",
-            self::FSIZE_META,
-            self::SHA_META,
-            self::FSIZE_META,
-            $limit
-        )));
+                SELECT file_size FROM {$table} WHERE stat <> '' AND file_size > 0 GROUP BY file_size HAVING COUNT(*) > 1
+            ) shared ON shared.file_size = f.file_size
+            WHERE f.stat <> '' AND f.sha256 = ''" . self::exclusion_sql();
     }
 
     public static function scan_visual(): void
     {
         self::verify_action('honeill_mdm_scan_visual');
         self::scan_step_progress('honeill_mdm_scan_visual', (float) self::SCAN_TIME_BUDGET);
-        self::redirect_after_scan('similar', self::VISUAL_META, self::VISUAL_SKIP_META);
+        self::redirect_after_scan('similar');
     }
 
     /** One time-boxed slice of the similar-image scan. @return int Images finished. */
@@ -123,35 +119,25 @@ trait Honeill_MDM_Scan
         $fingerprinted = 0;
         $skips = array();
 
+        if (!self::fingerprints_moved() && !self::move_fingerprints($budget)) {
+            return 0;
+        }
+
         while (microtime(true) < $deadline) {
-            $ids = self::get_unscanned_image_ids(self::VISUAL_META, self::get_batch_size(), self::VISUAL_SKIP_META);
+            $ids = self::get_unfingerprinted_ids('similar', self::get_batch_size());
             if (!$ids) {
                 break;
             }
             update_meta_cache('post', $ids);
             foreach ($ids as $attachment_id) {
-                // Mark skipped BEFORE decoding: if an oversized or corrupt image kills the request,
-                // the next batch moves past it instead of retrying it forever (and it is reported as
-                // having run out of memory).
-                update_post_meta($attachment_id, self::VISUAL_SKIP_META, 'memory');
-
-                $reason = '';
-                $file = self::visual_source_file($attachment_id, $reason);
-                $fingerprint = $file !== '' ? self::create_visual_fingerprint($file, $reason) : null;
-
-                if ($fingerprint) {
-                    update_post_meta($attachment_id, self::VISUAL_META, $fingerprint['hash']);
-                    update_post_meta($attachment_id, self::VISUAL_INFO_META, $fingerprint['info']);
-                    delete_post_meta($attachment_id, self::VISUAL_SKIP_META);
-                    if ((string) get_post_meta($attachment_id, self::STAT_META, true) === '') {
-                        update_post_meta($attachment_id, self::STAT_META, self::file_stat((string) get_attached_file($attachment_id)));
-                    }
+                $reason = Honeill_MDM_Fingerprints::visual($attachment_id);
+                if ($reason !== '') {
+                    Honeill_MDM_Logger::debug('visual_skip', 'An image couldn\'t be fingerprinted.', array('attachment' => $attachment_id, 'reason' => $reason));
+                }
+                if ($reason === '') {
                     $fingerprinted++;
                 } else {
-                    $reason = $reason !== '' ? $reason : 'corrupt';
-                    update_post_meta($attachment_id, self::VISUAL_SKIP_META, $reason);
                     $skips[$reason] = ($skips[$reason] ?? 0) + 1;
-                    Honeill_MDM_Logger::debug('visual_skip', 'An image couldn\'t be fingerprinted.', array('attachment' => $attachment_id, 'reason' => $reason));
                 }
 
                 if (microtime(true) >= $deadline) {
@@ -202,6 +188,28 @@ trait Honeill_MDM_Scan
     /** Forget everything one scan has stored. */
     private static function forget_scan(string $scan): void
     {
+        global $wpdb;
+
+        // Before the move from post meta has finished, the results still there would be moved in afterwards.
+        $legacy = array(
+            'honeill_mdm_scan_exact' => array(self::STAT_META, self::SHA_META, self::ORIGINAL_SHA_META),
+            'honeill_mdm_scan_visual' => array(self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META),
+        );
+        if (isset($legacy[$scan]) && !self::fingerprints_moved()) {
+            foreach ($legacy[$scan] as $meta_key) {
+                delete_post_meta_by_key($meta_key);
+            }
+        }
+        // The exact and similar scans' results are in the shared fingerprint table: read the files again, rather
+        // than delete rows Honeill Media Duplicate Guard also uses.
+        $columns = array(
+            'honeill_mdm_scan_exact' => "stat = '', sha256 = '', original_sha256 = ''",
+            'honeill_mdm_scan_visual' => "visual_hash = '', visual_info = '', visual_skipped = ''",
+        );
+        if (isset($columns[$scan]) && Honeill_MDM_Fingerprints::ready()) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the shared table, named from the site prefix; fixed SQL.
+            $wpdb->query('UPDATE ' . Honeill_MDM_Fingerprints::table() . ' SET ' . $columns[$scan]);
+        }
         list(, $meta_keys, $options) = self::RESCANS[$scan];
         foreach ($meta_keys as $meta_key) {
             delete_post_meta_by_key($meta_key);
@@ -240,7 +248,7 @@ trait Honeill_MDM_Scan
         if (!$from || !in_array($tab, array('overview', 'exact', 'similar', 'thumbnails', 'unused', 'disk'), true)) {
             return;
         }
-        if (self::count_meta_rows(self::SHA_META) + self::count_meta_rows(self::VISUAL_META) === 0) {
+        if (self::scan_counts('exact')['done'] + self::scan_counts('similar')['done'] === 0) {
             return;
         }
         echo '<div class="notice notice-warning inline honeill-mdm-copy-note"><p><strong>' . esc_html__('These scan results look as if they came with a copy of another site.', 'honeill-media-duplicate-manager') . '</strong> ';
@@ -256,12 +264,10 @@ trait Honeill_MDM_Scan
         echo '<button type="submit" class="button">' . esc_html__('These results are this site\'s: keep them', 'honeill-media-duplicate-manager') . '</button></form></div>';
     }
 
-    private static function redirect_after_scan(string $tab, string $done_meta, string $skip_meta): void
+    private static function redirect_after_scan(string $tab): void
     {
-        $total = self::count_image_attachments();
-        $done = self::count_meta_rows($done_meta);
-        $skipped = $skip_meta ? self::count_meta_rows($skip_meta) : 0;
-        $remaining = max(0, $total - $done - $skipped);
+        $counts = self::scan_counts($tab === 'similar' ? 'similar' : 'exact');
+        $remaining = max(0, $counts['total'] - $counts['done']);
 
         $auto = self::post_flag('scan_all');
         $args = array();

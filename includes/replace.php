@@ -470,7 +470,7 @@ trait Honeill_MDM_Replace
 
         // Transients are disposable caches — rewriting them is pointless. The plugin's own records
         // are history, not uses of the image.
-        if ($table === $wpdb->options && (strpos($key, '_transient_') === 0 || strpos($key, '_site_transient_') === 0 || strpos($key, 'honeill_mdm_') === 0 || in_array($key, array(self::OPT_UNDO, self::OPT_HISTORY, self::OPT_USAGE_PASS), true))) {
+        if ($table === $wpdb->options && (strpos($key, '_transient_') === 0 || strpos($key, '_site_transient_') === 0 || strpos($key, 'honeill_mdm_') === 0 || strpos($key, 'honeill_media_') === 0 || in_array($key, array(self::OPT_UNDO, self::OPT_HISTORY, self::OPT_USAGE_PASS), true))) {
             return null;
         }
 

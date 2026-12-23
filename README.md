@@ -91,8 +91,8 @@ These are stable and covered by `tests/run.php`. Anything not listed is internal
 | `Honeill_MDM::cleanup_totals( $since )` | method | `count` (records removed), `bytes`, `runs` since a timestamp, from the Clean-up Log (undone clean-ups left out; a Merge all or bulk action is one run) |
 | `Honeill_MDM::stats()` | method | Library and clean-up figures |
 | `Honeill_MDM::admin_url( $tab )` | method | The plugin screen's address at one of its tabs |
-| `Honeill_MDM::find_duplicates( $bytes, $sha256 )` | method | Attachment IDs of images in the library (not in the bin or quarantine) whose file, or the original WordPress kept beside a scaled-down image, has this size and SHA-256 hash. Used by Honeill Media Duplicate Guard (since 1.2.0) |
-| `Honeill_MDM::fingerprint_step( $seconds )` | method | Fingerprints images uploaded before 1.2.0 for up to `$seconds`; returns `done` and `left`. Run it until `left` is 0 (since 1.2.0) |
+| `Honeill_MDM::find_duplicates( $bytes, $sha256 )` | method | Attachment IDs of images in the library (not in the bin or quarantine) whose file, or the original WordPress kept beside a scaled-down image, has this size and SHA-256 hash. Used by Honeill Media Duplicate Guard (since 1.2.0). Since 1.3.0 it reads the fingerprint table the two plugins share, and returns nothing until the scan results from before 1.3.0 have moved into it |
+| `Honeill_MDM::fingerprint_step( $seconds )` | method | Fingerprints images that have no fingerprint yet for up to `$seconds` (moving the scan results from before 1.3.0 first); returns `done` and `left`. Run it until `left` is 0 (since 1.2.0) |
 | `HONEILL_MDM_VERSION` | constant | The running version (also `Honeill_MDM::VERSION`) |
 | `wp honeill-mdm stats` | WP-CLI | `--format=table\|json\|yaml` |
 | `wp honeill-mdm report` | WP-CLI | What the scans found and what could be merged. `--format` |
@@ -114,7 +114,7 @@ These are **deprecated**: use the new names in new code. They will only be remov
 
 Every Honeill plugin follows the same standard (workspace `docs/wordpress-plugin-standard.md` §8):
 
-- **One prefix:** `honeill_mdm_` for options, transients, hooks, cron, `admin-post`/AJAX actions and nonces (`_honeill_mdm_` for post meta); `Honeill_MDM…` / `HONEILL_MDM_` for classes and constants; `honeill-mdm-` for CSS classes, HTML ids, data attributes and handles; `honeillMdm` for the script's localised object.
+- **One prefix:** `honeill_mdm_` for options, transients, hooks, cron, `admin-post`/AJAX actions and nonces (`_honeill_mdm_` for post meta). The fingerprint table and its option are named `honeill_media_` because Honeill Media Duplicate Guard shares them; `Honeill_MDM…` / `HONEILL_MDM_` for classes and constants; `honeill-mdm-` for CSS classes, HTML ids, data attributes and handles; `honeillMdm` for the script's localised object.
 - **Two upgrades got it there.** 0.13 moved settings and scan results away from generic `honeill_` names, once, on the first admin page load (`Honeill_MDM::maybe_upgrade()`). 0.14 moved the diagnostics table, usage statistics choice and scheduled clean-up from `honeill_media_duplicate_manager_` names, once per site, on the first request (`includes/upgrade.php`, the routine shared by all five plugins). `uninstall.php` removes every generation of names.
 - **Layout:** a short main file; `includes/core.php` is the `Honeill_MDM` class, and its methods live in one trait per area. Admin CSS and JS are in `assets/`.
 

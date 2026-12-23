@@ -57,6 +57,10 @@ trait Honeill_MDM_Helpers
         if (self::count_meta_rows(self::SHA_META) + self::count_meta_rows(self::VISUAL_META) > 0) {
             self::mark_scanned_here();
         }
+        // 1.3.0: coming back from an earlier version, which wrote its results to post meta again, moves them again.
+        if (version_compare($stored, '1.3.0', '<')) {
+            self::fingerprints_back_from_earlier();
+        }
         update_option(self::OPT_VERSION, self::VERSION);
     }
 
@@ -113,13 +117,16 @@ trait Honeill_MDM_Helpers
         return (bool) $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->postmeta} WHERE meta_key IN (%s, %s, %s) LIMIT 1", self::SHA_META, self::VISUAL_META, self::USAGE_META));
     }
 
-    /** A binned image leaves the duplicate and unused lists until it is restored and scanned again. */
+    /**
+     * A binned image leaves the unused lists until it is restored and scanned again. Its fingerprints stay
+     * (the duplicate lists only take images that aren't in the bin), so undoing a clean-up needs no rescan.
+     */
     public static function forget_trashed($post_id): void
     {
         if (get_post_type((int) $post_id) !== 'attachment') {
             return;
         }
-        foreach (array(self::SHA_META, self::FSIZE_META, self::STAT_META, self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META, self::USAGE_META, self::BYTES_META, self::VARIANT_META) as $key) {
+        foreach (array(self::USAGE_META, self::BYTES_META, self::VARIANT_META) as $key) {
             delete_post_meta((int) $post_id, $key);
         }
         delete_transient('honeill_mdm_usage_' . (int) $post_id);

@@ -96,7 +96,7 @@ trait Honeill_MDM_Usage
                 $skip_keys = $table === $wpdb->postmeta ? " AND {$key_column} NOT IN ('_wp_attached_file', '_wp_attachment_metadata', '_wp_attachment_backup_sizes')" : '';
                 if ($table === $wpdb->options) {
                     // The plugin's own settings and run state (which lists every ID in a batch) are never uses.
-                    $skip_keys = " AND {$key_column} NOT LIKE '\\_transient\\_%' AND {$key_column} NOT LIKE '\\_site\\_transient\\_%' AND {$key_column} NOT LIKE 'honeill\\_mdm\\_%'";
+                    $skip_keys = " AND {$key_column} NOT LIKE '\\_transient\\_%' AND {$key_column} NOT LIKE '\\_site\\_transient\\_%' AND {$key_column} NOT LIKE 'honeill\\_mdm\\_%' AND {$key_column} NOT LIKE 'honeill\\_media\\_%'";
                 }
                 $sql = "SELECT {$id_column} AS row_id, {$key_column} AS row_key, {$value_column} AS row_value, {$owner_select} FROM {$table} WHERE {$id_column} > %d AND {$key_column} NOT LIKE '\\_honeill\\_%'{$skip_keys} ORDER BY {$id_column} ASC LIMIT %d";
                 $limit = self::PASS_ROWS;
@@ -205,7 +205,7 @@ trait Honeill_MDM_Usage
                 $sql = "SELECT ID AS row_id, post_content AS row_value FROM {$wpdb->posts} WHERE ID > %d AND post_type <> 'revision' AND post_content <> '' ORDER BY ID ASC LIMIT %d";
                 $limit = (int) (self::PASS_ROWS / 4);
             } else {
-                $own = $table === $wpdb->options ? " AND {$key_column} NOT LIKE 'honeill\\_mdm\\_%'" : '';
+                $own = $table === $wpdb->options ? " AND {$key_column} NOT LIKE 'honeill\\_mdm\\_%' AND {$key_column} NOT LIKE 'honeill\\_media\\_%'" : '';
                 $sql = "SELECT {$id_column} AS row_id, {$value_column} AS row_value FROM {$table} WHERE {$id_column} > %d AND {$key_column} NOT LIKE '\\_honeill\\_%'{$own} ORDER BY {$id_column} ASC LIMIT %d";
                 $limit = self::PASS_ROWS;
             }

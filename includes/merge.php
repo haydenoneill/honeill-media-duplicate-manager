@@ -638,14 +638,12 @@ trait Honeill_MDM_Merge
             return false;
         }
 
+        // Whatever the fingerprint table says (it is a cache, shared with Honeill Media Duplicate Guard), the
+        // files themselves decide. A file that changed is read again, so the table catches up.
         $keep_hash = (string) hash_file('sha256', $keep_file);
         $old_hash = (string) hash_file('sha256', $old_file);
-
-        foreach (array($keep_id => $keep_hash, $old_id => $old_hash) as $id => $hash) {
-            if ($hash !== '' && $hash !== (string) get_post_meta($id, self::SHA_META, true)) {
-                update_post_meta($id, self::SHA_META, $hash);
-            }
-        }
+        Honeill_MDM_Fingerprints::confirm_hash($keep_id, $keep_hash);
+        Honeill_MDM_Fingerprints::confirm_hash($old_id, $old_hash);
 
         return $keep_hash !== '' && $keep_hash === $old_hash;
     }
@@ -662,26 +660,27 @@ trait Honeill_MDM_Merge
             return array();
         }
 
+        $rows = Honeill_MDM_Fingerprints::rows(array_merge(array($keep_id), $candidate_ids));
         if ($mode === 'similar') {
-            $keep_hash = (string) get_post_meta($keep_id, self::VISUAL_META, true);
+            $keep_hash = (string) ($rows[$keep_id]->visual_hash ?? '');
             if ($keep_hash === '') {
                 return array();
             }
             $max = self::get_visual_distance();
 
-            return array_values(array_filter($candidate_ids, static function (int $id) use ($keep_hash, $max): bool {
-                $hash = (string) get_post_meta($id, self::VISUAL_META, true);
+            return array_values(array_filter($candidate_ids, static function (int $id) use ($keep_hash, $max, $rows): bool {
+                $hash = (string) ($rows[$id]->visual_hash ?? '');
                 return $hash !== '' && self::hamming_distance($keep_hash, $hash) <= $max;
             }));
         }
 
-        $keep_hash = (string) get_post_meta($keep_id, self::SHA_META, true);
+        $keep_hash = (string) ($rows[$keep_id]->sha256 ?? '');
         if ($keep_hash === '') {
             return array();
         }
 
-        return array_values(array_filter($candidate_ids, static function (int $id) use ($keep_hash): bool {
-            return (string) get_post_meta($id, self::SHA_META, true) === $keep_hash;
+        return array_values(array_filter($candidate_ids, static function (int $id) use ($keep_hash, $rows): bool {
+            return (string) ($rows[$id]->sha256 ?? '') === $keep_hash;
         }));
     }
 }

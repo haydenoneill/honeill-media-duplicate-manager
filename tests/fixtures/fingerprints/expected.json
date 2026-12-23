@@ -1,0 +1,29 @@
+{
+    "photo.png": {
+        "file_size": "10368",
+        "sha256": "ba23dab4ad072db4968ede45e6e17ac77bfbd2d94732cc6515a6884d0a67ebf6",
+        "original_size": "0",
+        "original_sha256": "",
+        "visual_hash": "55542aaa2a55558f",
+        "visual_info": "235|7e779e827d647e7d7a7d7f6ab07d96|1333",
+        "visual_skipped": ""
+    },
+    "logo.png": {
+        "file_size": "468",
+        "sha256": "12143019bcdfdb07b20f1d4f1913db845fea07e568099eeb0ca935eeb3439b8e",
+        "original_size": "0",
+        "original_sha256": "",
+        "visual_hash": "0000706060700000",
+        "visual_info": "116|f5d5d7f4d3d5f4d3d5f4d1d3cd323b|1000",
+        "visual_skipped": ""
+    },
+    "wide.png": {
+        "file_size": "199",
+        "sha256": "b5ddcdf50dc1aa1b9bac8f01c3f5591702e6792d7fd26dc86111a258ce80d6f4",
+        "original_size": "0",
+        "original_sha256": "",
+        "visual_hash": "0000000000000000",
+        "visual_info": "350|323c80963c8032b98096b980637a80|4000",
+        "visual_skipped": ""
+    }
+}
