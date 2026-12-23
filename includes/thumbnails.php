@@ -560,7 +560,10 @@ trait Honeill_MDM_Thumbnails
         }
 
         wp_update_attachment_metadata($attachment_id, $meta);
-        delete_post_meta($attachment_id, self::VISUAL_SKIP_META); // worth fingerprinting again now
+        $row = Honeill_MDM_Fingerprints::row($attachment_id);
+        if ($row && $row->visual_skipped !== '') {
+            Honeill_MDM_Fingerprints::visual($attachment_id, $meta); // worth trying again with the new sizes
+        }
         return true;
     }
 

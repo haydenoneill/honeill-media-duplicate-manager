@@ -43,6 +43,70 @@ trait Honeill_MDM_Library
         return array_map('absint', $wpdb->get_col($wpdb->prepare($sql, $params)));
     }
 
+    /**
+     * Images (not excluded, not in the bin) that the exact scan still has to size, or that the similar scan
+     * still has to fingerprint. The results are in the shared fingerprint table.
+     *
+     * @param string $scan 'exact' or 'similar'.
+     * @return int[]
+     */
+    private static function get_unfingerprinted_ids(string $scan, int $limit): array
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- built from fixed fragments and the exclusions (escaped in exclusion_sql()); $limit is an integer.
+        return array_map('absint', $wpdb->get_col(self::unfingerprinted_sql($scan, 'p.ID') . ' ORDER BY p.ID ASC LIMIT ' . (int) $limit));
+    }
+
+    private static function unfingerprinted_sql(string $scan, string $select): string
+    {
+        global $wpdb;
+
+        $table = Honeill_MDM_Fingerprints::table();
+        $missing = $scan === 'exact' ? "(f.attachment_id IS NULL OR f.stat = '')" : "(f.attachment_id IS NULL OR (f.visual_hash = '' AND f.visual_skipped = ''))";
+
+        return "SELECT {$select} FROM {$wpdb->posts} p LEFT JOIN {$table} f ON f.attachment_id = p.ID
+            WHERE p.post_type = 'attachment' AND p.post_status = 'inherit' AND p.post_mime_type LIKE 'image/%' AND {$missing}" . self::exclusion_sql();
+    }
+
+    /**
+     * How far the exact or similar scan has got: images done (for the similar scan, including those it had
+     * to skip) and images there are, leaving out excluded ones.
+     *
+     * @return array{done:int,total:int}
+     */
+    private static function scan_counts(string $scan): array
+    {
+        global $wpdb;
+
+        $total = self::count_image_attachments();
+        if (!Honeill_MDM_Fingerprints::ready()) {
+            return array('done' => 0, 'total' => $total);
+        }
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- built from fixed fragments and the exclusions (escaped in exclusion_sql()).
+        $pending = (int) $wpdb->get_var(self::unfingerprinted_sql($scan, 'COUNT(*)'));
+        if ($scan === 'exact') {
+            $pending += self::count_same_size_unhashed();
+        }
+
+        return array('done' => max(0, $total - $pending), 'total' => $total);
+    }
+
+    /** Something that changes whenever the stored scan results do, for knowing when estimates must be worked out again. */
+    private static function fingerprint_state(): string
+    {
+        global $wpdb;
+
+        if (!Honeill_MDM_Fingerprints::ready()) {
+            return '';
+        }
+        $table = Honeill_MDM_Fingerprints::table();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the shared table, named from the site prefix; no input.
+        $row = $wpdb->get_row("SELECT COUNT(*) AS n, SUM(sha256 <> '') AS hashed, SUM(visual_hash <> '') AS visual, MAX(updated) AS updated FROM {$table}");
+
+        return $row ? implode(':', array((int) $row->n, (int) $row->hashed, (int) $row->visual, (string) $row->updated)) : '';
+    }
+
     private static function count_image_attachments(): int
     {
         global $wpdb;
@@ -132,15 +196,23 @@ trait Honeill_MDM_Library
         return $sql;
     }
 
-    /** Forget what the scans stored about one image, so they read its file again. */
+    /**
+     * Forget what this plugin's own scans stored about one image (imported-thumbnail and disk results), so
+     * they read its file again. Its fingerprints are in the shared table, which notices a changed file by
+     * itself (Honeill_MDM_Fingerprints::size()).
+     */
     private static function forget_scan_results(int $id): void
     {
-        foreach (array(self::SHA_META, self::FSIZE_META, self::STAT_META, self::ORIGINAL_SIZE_META, self::ORIGINAL_SHA_META, self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META, self::VARIANT_META, self::BYTES_META) as $key) {
+        foreach (array(self::VARIANT_META, self::BYTES_META) as $key) {
             delete_post_meta($id, $key);
         }
     }
 
-    /** After the exclusions change: forget the results of everything now excluded, so it leaves the groups. */
+    /**
+     * After the exclusions change: forget this plugin's own results for everything now excluded. Excluded
+     * images leave the groups because every query that builds them applies the exclusions; their
+     * fingerprints stay, as Honeill Media Duplicate Guard may use them.
+     */
     private static function forget_excluded(): void
     {
         global $wpdb;
@@ -164,12 +236,7 @@ trait Honeill_MDM_Library
     /** A file's size and modified time as one value. "0:0" when it can't be read. */
     private static function file_stat(string $file): string
     {
-        if ($file === '' || !is_readable($file)) {
-            return '0:0';
-        }
-        clearstatcache(true, $file);
-
-        return (int) filesize($file) . ':' . (int) filemtime($file);
+        return Honeill_MDM_Fingerprints::stat($file);
     }
 
     private static function start_freshness_pass(): void
@@ -208,26 +275,19 @@ trait Honeill_MDM_Library
         $cursor = (int) ($state['cursor'] ?? 0);
         $finished = false;
         while (!$finished && microtime(true) < $deadline) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live scan state.
-            $ids = array_map('absint', (array) $wpdb->get_col($wpdb->prepare("SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key IN (%s, %s) AND post_id > %d ORDER BY post_id ASC LIMIT 500", self::FSIZE_META, self::VISUAL_META, $cursor)));
-            if (!$ids) {
+            $table = Honeill_MDM_Fingerprints::table();
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- live scan state; the shared table is named from the site prefix.
+            $rows = Honeill_MDM_Fingerprints::ready() ? (array) $wpdb->get_results($wpdb->prepare("SELECT f.attachment_id, f.stat FROM {$table} f INNER JOIN {$wpdb->posts} p ON p.ID = f.attachment_id AND p.post_status = 'inherit' WHERE f.stat <> '' AND f.attachment_id > %d ORDER BY f.attachment_id ASC LIMIT 500", $cursor)) : array();
+            if (!$rows) {
                 $finished = true;
                 break;
             }
-            update_meta_cache('post', $ids);
-            foreach ($ids as $id) {
+            foreach ($rows as $row) {
+                $id = (int) $row->attachment_id;
                 $cursor = $id;
-                $now = self::file_stat((string) get_attached_file($id));
-                $then = (string) get_post_meta($id, self::STAT_META, true);
-                if ($then === '') {
-                    // Scanned before sizes and times were kept: taken as it is, unless the size the scan saw says otherwise.
-                    $size = get_post_meta($id, self::FSIZE_META, true);
-                    if ($size === '' || (int) $size === (int) $now) {
-                        update_post_meta($id, self::STAT_META, $now);
-                        $then = $now;
-                    }
-                }
-                if ($then !== $now) {
+                if (self::file_stat((string) get_attached_file($id)) !== (string) $row->stat) {
+                    // Read again: the row forgets the old file's hashes and visual fingerprint.
+                    Honeill_MDM_Fingerprints::size($id);
                     self::forget_scan_results($id);
                     $state['reset'] = (int) ($state['reset'] ?? 0) + 1;
                 }

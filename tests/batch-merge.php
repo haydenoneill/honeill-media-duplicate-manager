@@ -8,8 +8,6 @@
 require __DIR__ . '/harness.php';
 
 function get_post_field($field, $id, $context = 'display') { $post = get_post($id); return $post ? (string) $post->$field : ''; }
-function get_transient($name) { $v = get_option('_transient_' . $name, null); return $v === null ? false : $v; }
-function set_transient($name, $value, $expires = 0) { return update_option('_transient_' . $name, $value); }
 
 function get_post_mime_type($id) { return get_post_type($id) === 'attachment' ? 'image/jpeg' : false; }
 function get_the_date($format = '', $id = 0) { return '2024-05-01'; }
@@ -19,6 +17,19 @@ function wp_list_pluck($list, $field) { return array_map(static function ($item)
 $wpdb->db->exec("ALTER TABLE wp_posts ADD post_date_gmt TEXT DEFAULT '2024-05-01 00:00:00'");
 
 call('install_log');
+Honeill_MDM_Fingerprints::install();
+update_option('honeill_mdm_fingerprints_moved', array('done' => time()));
+
+/** Set an image's row in the shared fingerprint table, as a scan would have left it (read now). */
+function fp_set(int $id, array $values): void
+{
+    global $wpdb;
+    if (!Honeill_MDM_Fingerprints::row($id)) {
+        $file = (string) get_attached_file($id);
+        $wpdb->insert('wp_honeill_media_fingerprints', array('attachment_id' => $id, 'file_size' => is_readable($file) ? filesize($file) : 0, 'stat' => Honeill_MDM_Fingerprints::stat($file)));
+    }
+    $wpdb->update('wp_honeill_media_fingerprints', $values, array('attachment_id' => $id));
+}
 $log_db = (new ReflectionClassConstant('Honeill_MDM', 'OPT_LOG_DB'))->getValue();
 
 /** A site with four groups of exact copies, used in pages, blocks, a gallery shared by two groups, featured images, a setting and a revision. */
@@ -30,7 +41,7 @@ function build_site(): array
         $ids = array();
         for ($i = 0; $i <= $copies; $i++) {
             $id = make_attachment("2024/05/{$name}-{$i}.jpg", "the {$name} photo");
-            update_post_meta($id, '_honeill_mdm_sha256', hash('sha256', "the {$name} photo"));
+            fp_set($id, array('sha256' => hash('sha256', "the {$name} photo")));
             $ids[] = $id;
         }
         $groups[$name] = $ids;
@@ -64,7 +75,7 @@ function build_site(): array
 function reset_site(): void
 {
     global $wpdb, $uploads;
-    foreach (array('wp_posts', 'wp_postmeta', 'wp_termmeta', 'wp_usermeta', 'wp_honeill_mdm_cleanups', 'wp_honeill_mdm_cleanup_parts') as $table) {
+    foreach (array('wp_posts', 'wp_postmeta', 'wp_termmeta', 'wp_usermeta', 'wp_honeill_mdm_cleanups', 'wp_honeill_mdm_cleanup_parts', 'wp_honeill_media_fingerprints') as $table) {
         $wpdb->db->exec("DELETE FROM {$table}");
     }
     $wpdb->db->exec("DELETE FROM wp_options WHERE option_name <> '" . $GLOBALS['log_db'] . "'");
@@ -77,6 +88,8 @@ function reset_site(): void
     prop('usage_memo', array());
     prop('exclusions', null);
     update_option('honeill_mdm_quarantine_dir', 'honeill-mdm-quarantine-test');
+    update_option('honeill_media_fingerprints_db', Honeill_MDM_Fingerprints::SCHEMA);
+    update_option('honeill_mdm_fingerprints_moved', array('done' => time()));
 }
 
 /** Everything a merge can change, without the things that differ by when it ran or which row ID a log line got. */
@@ -208,7 +221,7 @@ $photos = array();
 foreach (array('ffffffffffffffff', 'fffffffffffffff0', 'ffffffffffff0000') as $n => $hash) {
     // 64 bits: the second is 4 bits from the first (94% similar), the third 16 (75%).
     $id = make_attachment("2024/05/view-{$n}.jpg", "a view, take {$n}");
-    update_post_meta($id, '_honeill_mdm_visual_hash', $hash);
+    fp_set($id, array('visual_hash' => $hash));
     add_page('<img class="wp-image-' . $id . '" src="https://example.test/wp-content/uploads/2024/05/view-' . $n . '.jpg">');
     $photos[] = $id;
 }
@@ -329,12 +342,12 @@ update_option('honeill_mdm_visual_distance', 20);
 $near = array();
 foreach (array('ffffffffffffffff', 'fffffffffffffff0') as $n => $hash) {
     $near[] = $id = make_attachment("2024/05/near-{$n}.jpg", "near, take {$n}");
-    update_post_meta($id, '_honeill_mdm_visual_hash', $hash);
+    fp_set($id, array('visual_hash' => $hash));
 }
 $same = array();
 foreach (array(0, 1) as $n) {
     $same[] = $id = make_attachment("2024/05/same-{$n}.jpg", "the same view, take {$n}");
-    update_post_meta($id, '_honeill_mdm_visual_hash', '00000000ffffffff');
+    fp_set($id, array('visual_hash' => '00000000ffffffff'));
 }
 $state = array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => null, 'mode' => 'similar', 'min' => 100, 'size' => 1);
 $steps = 0;
@@ -353,7 +366,7 @@ function many_pairs(int $n): array
         $ids = array();
         foreach (array(0, 1) as $i) {
             $ids[] = $id = make_attachment("2024/05/pair-{$g}-{$i}.jpg", "pair {$g}");
-            update_post_meta($id, '_honeill_mdm_sha256', hash('sha256', "pair {$g}"));
+            fp_set($id, array('sha256' => hash('sha256', "pair {$g}")));
         }
         add_page('<img class="wp-image-' . $ids[1] . '" src="https://example.test/wp-content/uploads/2024/05/pair-' . $g . '-1.jpg">');
         $pairs[] = $ids;

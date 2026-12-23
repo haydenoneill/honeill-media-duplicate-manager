@@ -1,12 +1,8 @@
 <?php
 /**
- * Fingerprints: each image's size, and its SHA-256 hash, recorded as it is uploaded, so the exact scan has
- * nothing left to do for it; and a way for another plugin (Honeill Media Duplicate Guard) to ask whether a
- * file is already in the library before it is uploaded.
- *
- * A file can only be a copy of one the same size, so a lookup reads the sizes and hashes only the images
- * that match (and keeps the hash). WordPress keeps a smaller "-scaled" copy of big images as the attached
- * file, so the original's size and hash are kept too: uploading that original again is a duplicate.
+ * Fingerprints: since 1.3.0 they live in the table this plugin shares with Honeill Media Duplicate Guard
+ * (includes/fingerprints.php, Honeill_MDM_Fingerprints). This trait moves what earlier versions kept in
+ * post meta into it, and keeps the 1.2.0 Public API.
  *
  * @package Honeill_Media_Duplicate_Manager
  */
@@ -16,175 +12,148 @@ defined('ABSPATH') || exit;
 trait Honeill_MDM_Fingerprint
 {
     /**
-     * wp_generate_attachment_metadata: a new or regenerated image is fingerprinted straight away.
-     *
-     * @param mixed $metadata
-     * @param mixed $id
-     * @return mixed The metadata, unchanged.
-     */
-    public static function fingerprint_upload($metadata, $id)
-    {
-        $id = (int) $id;
-        if ($id > 0 && wp_attachment_is_image($id) && !self::is_excluded($id)) {
-            self::fingerprint($id, is_array($metadata) ? $metadata : array());
-        }
-
-        return $metadata;
-    }
-
-    /** Record an image's size and hash, and its original's when WordPress scaled it down. */
-    private static function fingerprint(int $id, array $metadata): void
-    {
-        $file = (string) get_attached_file($id);
-        $size = $file !== '' && is_readable($file) ? (int) filesize($file) : 0;
-        update_post_meta($id, self::FSIZE_META, $size);
-        update_post_meta($id, self::STAT_META, self::file_stat($file));
-        update_post_meta($id, self::SHA_META, $size > 0 ? (string) hash_file('sha256', $file) : '');
-
-        $original = self::original_file($file, $metadata);
-        $original_size = $original !== '' && is_readable($original) ? (int) filesize($original) : 0;
-        update_post_meta($id, self::ORIGINAL_SIZE_META, $original_size);
-        update_post_meta($id, self::ORIGINAL_SHA_META, $original_size > 0 ? (string) hash_file('sha256', $original) : '');
-
-        // An image this size that a scan marked as one of a kind isn't any more: hash it, so the pair shows as a
-        // group on the Exact Duplicates tab without scanning again.
-        if ($size > 0) {
-            foreach (self::size_matches($size, $id) as $match) {
-                if ($match->meta_key === self::FSIZE_META && (string) get_post_meta((int) $match->post_id, self::SHA_META, true) === '') {
-                    self::hash_on_demand((int) $match->post_id, false, $size);
-                }
-            }
-        }
-    }
-
-    /** The full-size original WordPress kept beside a scaled-down image, or '' when there isn't one. */
-    private static function original_file(string $file, array $metadata): string
-    {
-        $name = isset($metadata['original_image']) ? wp_basename((string) $metadata['original_image']) : '';
-
-        return $name !== '' && $file !== '' ? path_join(dirname($file), $name) : '';
-    }
-
-    /**
-     * Images in the library whose file, or whose original, is exactly the file described: the same size
-     * and SHA-256 hash. Images in the bin or in quarantine aren't counted. Public API for Honeill Media
-     * Duplicate Guard.
+     * Images in the library (not in the bin or quarantine) whose file, or whose original, has this size and
+     * SHA-256 hash. Public API (since 1.2.0).
      *
      * @return int[] Attachment IDs, lowest first.
      */
     public static function find_duplicates(int $bytes, string $sha256): array
     {
-        $sha256 = strtolower($sha256);
-        if ($bytes < 1 || !preg_match('/^[a-f0-9]{64}$/', $sha256)) {
-            return array();
-        }
-
-        $found = array();
-        foreach (self::size_matches($bytes) as $match) {
-            $id = (int) $match->post_id;
-            $original = $match->meta_key === self::ORIGINAL_SIZE_META;
-            $hash = (string) get_post_meta($id, $original ? self::ORIGINAL_SHA_META : self::SHA_META, true);
-            if ($hash === '') {
-                $hash = self::hash_on_demand($id, $original, $bytes);
-            }
-            if ($hash !== '' && hash_equals($hash, $sha256)) {
-                $found[$id] = $id;
-            }
-        }
-        ksort($found);
-
-        return array_values($found);
+        return self::fingerprints_moved() ? Honeill_MDM_Fingerprints::find_exact($bytes, $sha256) : array();
     }
 
     /**
-     * Images in the library whose file or original is this size.
+     * Fingerprint images already in the library for up to $seconds. Public API (since 1.2.0).
      *
-     * @return object[] Rows of post_id and meta_key.
-     */
-    private static function size_matches(int $bytes, int $not_id = 0): array
-    {
-        global $wpdb;
-
-        // No ORDER BY: sorting makes MySQL walk the post_id index over the whole table (attachment_id_for_file()).
-        // ponytail: at most 200 images of one size; a size shared by more than that is almost never a photo.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- live lookup at upload time; fixed SQL with prepared values.
-        return (array) $wpdb->get_results($wpdb->prepare(
-            "SELECT m.post_id, m.meta_key FROM {$wpdb->postmeta} m
-            INNER JOIN {$wpdb->posts} p ON p.ID = m.post_id AND p.post_type = 'attachment' AND p.post_status = 'inherit'
-            WHERE m.meta_key IN (%s, %s) AND m.meta_value = %s AND m.post_id <> %d
-            LIMIT 200",
-            self::FSIZE_META,
-            self::ORIGINAL_SIZE_META,
-            (string) $bytes,
-            $not_id
-        ));
-    }
-
-    /** Hash an image's file (or its original) now and keep the hash; '' if the file isn't the size on record. */
-    private static function hash_on_demand(int $id, bool $original, int $bytes): string
-    {
-        $file = (string) get_attached_file($id);
-        if ($original) {
-            $file = self::original_file($file, (array) wp_get_attachment_metadata($id));
-        }
-        clearstatcache(true, $file);
-        if ($file === '' || !is_readable($file) || (int) filesize($file) !== $bytes) {
-            return '';
-        }
-        $hash = (string) hash_file('sha256', $file);
-        update_post_meta($id, $original ? self::ORIGINAL_SHA_META : self::SHA_META, $hash);
-
-        return $hash;
-    }
-
-    /**
-     * Fingerprint images uploaded before this version: their sizes, and their originals' sizes (hashes are
-     * worked out when a lookup needs them). Public API for Honeill Media Duplicate Guard, which runs it in
-     * steps until nothing is left.
-     *
-     * @return array{done:int,left:int} Images finished in this step, and images still to do.
+     * @return array{done:int,left:int}
      */
     public static function fingerprint_step(float $seconds = 5.0): array
     {
-        $deadline = microtime(true) + max(0.5, $seconds);
-        $done = 0;
-        while (microtime(true) < $deadline) {
-            $ids = self::get_unscanned_image_ids(self::ORIGINAL_SIZE_META, 200);
-            if (!$ids) {
-                break;
-            }
-            update_meta_cache('post', $ids);
-            foreach ($ids as $id) {
-                $file = (string) get_attached_file($id);
-                if (get_post_meta($id, self::FSIZE_META, true) === '') {
-                    update_post_meta($id, self::FSIZE_META, $file !== '' && is_readable($file) ? (int) filesize($file) : 0);
-                    update_post_meta($id, self::STAT_META, self::file_stat($file));
-                }
-                $original = self::original_file($file, (array) wp_get_attachment_metadata($id));
-                update_post_meta($id, self::ORIGINAL_SIZE_META, $original !== '' && is_readable($original) ? (int) filesize($original) : 0);
-                $done++;
-                if (microtime(true) >= $deadline) {
-                    break 2;
-                }
-            }
+        if (!self::fingerprints_moved()) {
+            self::move_fingerprints($seconds);
+            return array('done' => 0, 'left' => max(1, self::count_image_attachments()));
         }
 
-        return array('done' => $done, 'left' => self::count_unfingerprinted());
+        return Honeill_MDM_Fingerprints::catch_up($seconds);
     }
 
-    /** Images in the library with no fingerprint yet: what fingerprint_step() has left. */
-    private static function count_unfingerprinted(): int
+    /** Whether the table is there and what earlier versions kept in post meta has been moved into it. */
+    private static function fingerprints_moved(): bool
+    {
+        $state = get_option(self::OPT_FINGERPRINTS_MOVED, array());
+
+        return Honeill_MDM_Fingerprints::ready() && is_array($state) && !empty($state['done']);
+    }
+
+    /**
+     * Coming back from an earlier version: what it wrote to post meta is newer than the table, so those rows
+     * go, the move runs again, and an image left untouched is simply read again.
+     */
+    private static function fingerprints_back_from_earlier(): void
     {
         global $wpdb;
 
-        $sql = $wpdb->prepare(
-            "SELECT COUNT(*) FROM {$wpdb->posts} p WHERE p.post_type = 'attachment' AND p.post_status = 'inherit' AND p.post_mime_type LIKE %s
-                AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} m WHERE m.post_id = p.ID AND m.meta_key = %s)",
-            'image/%',
-            self::ORIGINAL_SIZE_META
-        ) . self::exclusion_sql();
+        $state = get_option(self::OPT_FINGERPRINTS_MOVED, array());
+        if (is_array($state) && !empty($state['done']) && Honeill_MDM_Fingerprints::ready()) {
+            $table = Honeill_MDM_Fingerprints::table();
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the shared table, named from the site prefix; values are prepared.
+            $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE attachment_id IN (SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key IN (%s, %s, %s))", self::FSIZE_META, self::VISUAL_META, self::VISUAL_SKIP_META));
+        }
+        update_option(self::OPT_FINGERPRINTS_MOVED, array('cursor' => 0), false);
+    }
 
-        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- prepared above; the exclusions are cut down when saved and escaped in exclusion_sql().
-        return (int) $wpdb->get_var($sql);
+    /** admin_init and the daily task: carry on moving, a few seconds at a time, until it's done. */
+    public static function move_fingerprints_soon(): void
+    {
+        // Not on Heartbeat or other AJAX, which would each spend seconds on it.
+        if (!self::fingerprints_moved() && (wp_doing_cron() || (!wp_doing_ajax() && current_user_can('upload_files')))) {
+            self::move_fingerprints(3.0);
+        }
+    }
+
+    /**
+     * Move earlier versions' fingerprints from post meta into the table, a range of attachment IDs at a time:
+     * copy (INSERT IGNORE, so a row an upload has just written stays), then delete that range's meta in the
+     * same step. If the site goes back to an earlier version, that version finds nothing scanned and scans
+     * again: slower, never wrong. Every step can be repeated, so two requests at once do no harm.
+     *
+     * @return bool Whether everything has been moved.
+     */
+    private static function move_fingerprints(float $seconds): bool
+    {
+        // Not before an admin page has run maybe_upgrade() (the 0.13 rename among it), or keys renamed after
+        // the move would never be moved.
+        if ((string) get_option(self::OPT_VERSION, '') !== self::VERSION) {
+            return false;
+        }
+        global $wpdb;
+
+        if (!Honeill_MDM_Fingerprints::install()) {
+            return false;
+        }
+        $state = get_option(self::OPT_FINGERPRINTS_MOVED, array());
+        $state = is_array($state) ? $state : array();
+        if (!empty($state['done'])) {
+            return true;
+        }
+
+        $keys = array(self::FSIZE_META, self::STAT_META, self::SHA_META, self::ORIGINAL_SIZE_META, self::ORIGINAL_SHA_META, self::VISUAL_META, self::VISUAL_INFO_META, self::VISUAL_SKIP_META);
+        $in = implode(', ', array_fill(0, count($keys), '%s'));
+        $table = Honeill_MDM_Fingerprints::table();
+        $deadline = microtime(true) + max(0.5, $seconds);
+        $cursor = (int) ($state['cursor'] ?? 0);
+        $pick = static function (string $key): string {
+            return "MAX(CASE WHEN meta_key = '" . esc_sql($key) . "' THEN meta_value END)";
+        };
+        // A size without the size and time it was read can't be trusted to describe the file: it is read
+        // again ('' stat) and its hashes are dropped (worked out again when needed).
+        $stat = "CASE WHEN {$pick(self::FSIZE_META)} IS NULL THEN '' ELSE COALESCE({$pick(self::STAT_META)}, '') END";
+        $columns = "post_id,
+                    COALESCE({$pick(self::FSIZE_META)}, 0),
+                    CASE WHEN {$stat} = '' THEN '' ELSE COALESCE({$pick(self::SHA_META)}, '') END,
+                    COALESCE({$pick(self::ORIGINAL_SIZE_META)}, 0),
+                    CASE WHEN {$stat} = '' THEN '' ELSE COALESCE({$pick(self::ORIGINAL_SHA_META)}, '') END,
+                    COALESCE({$pick(self::VISUAL_META)}, ''),
+                    COALESCE({$pick(self::VISUAL_INFO_META)}, ''),
+                    COALESCE({$pick(self::VISUAL_SKIP_META)}, ''),
+                    {$stat}";
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- a one-off move into the shared table; the table is named from the site prefix, the meta keys are the plugin's own constants and every value is prepared.
+        $last = (int) $wpdb->get_var($wpdb->prepare("SELECT MAX(post_id) FROM {$wpdb->postmeta} WHERE meta_key IN ({$in})", $keys));
+        while ($cursor < $last && microtime(true) < $deadline) {
+            $to = $cursor + 2000;
+            $copied = $wpdb->query($wpdb->prepare(
+                "INSERT IGNORE INTO {$table} (attachment_id, file_size, sha256, original_size, original_sha256, visual_hash, visual_info, visual_skipped, stat, updated)
+                SELECT {$columns}, %s FROM {$wpdb->postmeta} WHERE meta_key IN ({$in}) AND post_id > %d AND post_id <= %d GROUP BY post_id",
+                array_merge(array(gmdate('Y-m-d H:i:s')), $keys, array($cursor, $to))
+            ));
+            if ($copied === false) {
+                // Nothing is deleted that wasn't copied: tried again on the next request.
+                Honeill_MDM_Logger::error('fingerprints_move', __('Scan results couldn\'t be copied into the shared fingerprint table; they were left where they are and the move will be tried again.', 'honeill-media-duplicate-manager'), array('from' => $cursor, 'error' => (string) ($wpdb->last_error ?? '')));
+                return false;
+            }
+            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE meta_key IN ({$in}) AND post_id > %d AND post_id <= %d", array_merge($keys, array($cursor, $to))));
+            $cursor = $to;
+            // Another request may have finished, or got further, meanwhile: never step it back. Not autoloaded,
+            // so dropping the cache really reads it again.
+            wp_cache_delete(self::OPT_FINGERPRINTS_MOVED, 'options');
+            $now = get_option(self::OPT_FINGERPRINTS_MOVED, array());
+            if (is_array($now) && !empty($now['done'])) {
+                return true;
+            }
+            if (!is_array($now) || (int) ($now['cursor'] ?? 0) < $cursor) {
+                update_option(self::OPT_FINGERPRINTS_MOVED, array('cursor' => $cursor), false);
+            }
+        }
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        if ($cursor < $last) {
+            return false;
+        }
+        update_option(self::OPT_FINGERPRINTS_MOVED, array('cursor' => $cursor, 'done' => time()), false);
+        delete_transient('honeill_mdm_overview');
+        Honeill_MDM_Logger::info('fingerprints_moved', __('Scan results moved into the shared fingerprint table.', 'honeill-media-duplicate-manager'), array('up_to' => $cursor));
+
+        return true;
     }
 }

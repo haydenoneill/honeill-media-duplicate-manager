@@ -256,9 +256,12 @@ trait Honeill_MDM_Cards
         foreach (array_chunk(array_keys($ids), 2000) as $chunk) {
             $in = implode(',', array_map('absint', $chunk));
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $in is a list of integers.
-            $rows = $wpdb->get_results($wpdb->prepare("SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN ({$in}) AND meta_key IN ('_wp_attached_file', %s, %s, %s)", self::FSIZE_META, self::BYTES_META, self::USAGE_META));
+            $rows = $wpdb->get_results($wpdb->prepare("SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE post_id IN ({$in}) AND meta_key IN ('_wp_attached_file', %s, %s)", self::BYTES_META, self::USAGE_META));
             foreach ((array) $rows as $row) {
                 $facts[(int) $row->post_id][(string) $row->meta_key] = (string) $row->meta_value;
+            }
+            foreach (Honeill_MDM_Fingerprints::rows($chunk) as $id => $row) {
+                $facts[$id]['file_size'] = (string) $row->file_size;
             }
         }
 
@@ -279,7 +282,7 @@ trait Honeill_MDM_Cards
                 return false;
             }
 
-            return $min <= 0 || max((int) ($fact[self::FSIZE_META] ?? 0), (int) ($fact[self::BYTES_META] ?? 0)) >= $min;
+            return $min <= 0 || max((int) ($fact['file_size'] ?? 0), (int) ($fact[self::BYTES_META] ?? 0)) >= $min;
         };
 
         return array_filter($groups, static function (array $group) use ($matches): bool {
@@ -447,9 +450,10 @@ trait Honeill_MDM_Cards
         }
 
         $items = array();
+        $fingerprints = Honeill_MDM_Fingerprints::rows($ids);
         foreach ($ids as $id) {
             $details = self::image_details($id);
-            $items[] = array('type' => $details['type'], 'width' => $details['width'], 'height' => $details['height'], 'hash' => (string) get_post_meta($id, self::VISUAL_META, true));
+            $items[] = array('type' => $details['type'], 'width' => $details['width'], 'height' => $details['height'], 'hash' => (string) ($fingerprints[(int) $id]->visual_hash ?? ''));
         }
 
         $kinds = array();

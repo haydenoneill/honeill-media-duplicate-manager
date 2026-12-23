@@ -58,6 +58,12 @@ function honeill_mdm_uninstall_site()
     }
     $wpdb->query('DROP TABLE IF EXISTS ' . $honeill_parts);
     $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . 'honeill_mdm_cleanups');
+    // The fingerprint table is shared with Honeill Media Duplicate Guard: it stays while the Guard is installed.
+    // It is only a cache, so a Guard that was missed here (renamed folder) just builds it again.
+    if (!is_dir(WP_PLUGIN_DIR . '/honeill-media-duplicate-guard')) {
+        $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . 'honeill_media_fingerprints');
+        delete_option('honeill_media_fingerprints_db');
+    }
     // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
     wp_unschedule_hook('honeill_mdm_purge');
     wp_unschedule_hook('honeill_mdm_job_step');
@@ -75,6 +81,7 @@ function honeill_mdm_uninstall_site()
         'honeill_mdm_space_freed',
         'honeill_mdm_cleanup_history',
         'honeill_mdm_usage_pass',
+        'honeill_mdm_fingerprints_moved',
         'honeill_mdm_folders',
         'honeill_mdm_disk_extra',
         'honeill_mdm_large_video',

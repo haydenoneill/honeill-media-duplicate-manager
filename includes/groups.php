@@ -13,6 +13,7 @@ trait Honeill_MDM_Groups
     private static function build_group_items(array $ids): array
     {
         $items = array();
+        $fingerprints = Honeill_MDM_Fingerprints::rows(array_map('intval', $ids));
 
         foreach ($ids as $id) {
             $id = (int) $id;
@@ -37,7 +38,7 @@ trait Honeill_MDM_Groups
                 'height' => $details['height'],
                 'dimensions' => $details['dimensions'],
                 'type' => $details['type'],
-                'hash' => (string) get_post_meta($id, self::VISUAL_META, true),
+                'hash' => (string) ($fingerprints[$id]->visual_hash ?? ''),
                 'large' => (string) wp_get_attachment_image_url($id, 'large'),
             );
         }
@@ -123,22 +124,26 @@ trait Honeill_MDM_Groups
     {
         global $wpdb;
 
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregation across postmeta for duplicate detection; cannot be served by object cache.
+        if (!Honeill_MDM_Fingerprints::ready()) {
+            return array();
+        }
+        $table = Honeill_MDM_Fingerprints::table();
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- aggregation for duplicate detection; the shared table is named from the site prefix and the exclusions are escaped in exclusion_sql().
         // Avoid GROUP_CONCAT truncation when an image has very many copies.
         $wpdb->query('SET SESSION group_concat_max_len = 1000000');
 
+        // Rows are a cache shared with Honeill Media Duplicate Guard: only images in the library (not in the
+        // bin or quarantine) and not excluded here can be in a group.
         $rows = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT meta_value AS hash, GROUP_CONCAT(post_id) AS ids, COUNT(*) AS total
-                FROM {$wpdb->postmeta}
-                WHERE meta_key = %s AND meta_value != ''
-                GROUP BY meta_value
-                HAVING total > 1
-                ORDER BY total DESC, MIN(post_id) ASC",
-                self::SHA_META
-            )
+            "SELECT f.sha256 AS hash, GROUP_CONCAT(f.attachment_id ORDER BY f.attachment_id) AS ids, COUNT(*) AS total
+            FROM {$table} f
+            INNER JOIN {$wpdb->posts} p ON p.ID = f.attachment_id AND p.post_type = 'attachment' AND p.post_status = 'inherit'
+            WHERE f.sha256 <> '' AND f.stat <> ''" . self::exclusion_sql() . '
+            GROUP BY f.sha256
+            HAVING total > 1
+            ORDER BY total DESC, MIN(f.attachment_id) ASC'
         );
-        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         $ignored = self::get_ignored_signatures();
         $dismissed = self::get_dismissed_sets();
@@ -160,34 +165,32 @@ trait Honeill_MDM_Groups
     {
         global $wpdb;
 
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregation across postmeta for duplicate detection; cannot be served by object cache.
+        if (!Honeill_MDM_Fingerprints::ready()) {
+            return array();
+        }
+        $table = Honeill_MDM_Fingerprints::table();
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- aggregation for duplicate detection; the shared table is named from the site prefix, the exclusions are escaped in exclusion_sql() and the values are prepared.
         $wpdb->query('SET SESSION group_concat_max_len = 1000000');
 
         // Collapse identical visual hashes first — cheap, and handles exact-visual dupes.
         // Images made by WordPress's crop tool (site icon, custom header, cropped-*) are versions
-        // of an original by design, so they are left out.
-        $rows = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT m.meta_value AS hash, GROUP_CONCAT(m.post_id) AS ids, MIN(i.meta_value) AS info
-                FROM {$wpdb->postmeta} m
-                LEFT JOIN {$wpdb->postmeta} i ON i.post_id = m.post_id AND i.meta_key = %s
-                WHERE m.meta_key = %s AND m.meta_value != ''
+        // of an original by design, so they are left out. Only images in the library (not in the bin or
+        // quarantine) and not excluded here can be in a group.
+        $sql = "SELECT f.visual_hash AS hash, GROUP_CONCAT(f.attachment_id ORDER BY f.attachment_id) AS ids, MIN(f.visual_info) AS info
+                FROM {$table} f
+                INNER JOIN {$wpdb->posts} p ON p.ID = f.attachment_id AND p.post_type = 'attachment' AND p.post_status = 'inherit'
+                WHERE f.visual_hash <> ''
                     AND NOT EXISTS (
-                        SELECT 1 FROM {$wpdb->postmeta} c WHERE c.post_id = m.post_id AND c.meta_key = '_wp_attachment_context'
+                        SELECT 1 FROM {$wpdb->postmeta} c WHERE c.post_id = f.attachment_id AND c.meta_key = '_wp_attachment_context'
                     )
                     AND NOT EXISTS (
-                        SELECT 1 FROM {$wpdb->postmeta} t WHERE t.post_id = m.post_id AND t.meta_key = %s AND t.meta_value <> 'none'
-                    )
-                GROUP BY m.meta_value
-                ORDER BY MIN(m.post_id) ASC
-                LIMIT %d",
-                self::VISUAL_INFO_META,
-                self::VISUAL_META,
-                self::VARIANT_META,
-                self::MAX_DISTINCT_HASHES + 1
-            )
-        );
-        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                        SELECT 1 FROM {$wpdb->postmeta} t WHERE t.post_id = f.attachment_id AND t.meta_key = %s AND t.meta_value <> 'none'
+                    )" . str_replace('%', '%%', self::exclusion_sql()) . '
+                GROUP BY f.visual_hash
+                ORDER BY MIN(f.attachment_id) ASC
+                LIMIT %d';
+        $rows = $wpdb->get_results($wpdb->prepare($sql, self::VARIANT_META, self::MAX_DISTINCT_HASHES + 1));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         $capped = count($rows) > self::MAX_DISTINCT_HASHES;
         if ($capped) {
@@ -330,43 +333,16 @@ trait Honeill_MDM_Groups
         return $keys;
     }
 
-    /**
-     * Extra checks on top of the dHash distance. Low-detail images (logos on white, icons, flat
-     * illustrations) produce near-identical hashes even when they are different pictures, so they
-     * must also match in colour and much more closely in shape. Different shapes (aspect ratios)
-     * are only accepted when the match is very close.
-     */
+    /** Whether two images within $distance bits are really alike (the shared fingerprint code decides). */
     private static function visually_compatible(string $info_a, string $info_b, int $distance, int $max_distance): bool
     {
-        $a = self::parse_visual_info($info_a);
-        $b = self::parse_visual_info($info_b);
-        if ($a === null || $b === null) {
-            return true; // fingerprinted by an older version: hash distance only
-        }
-
-        $strict = max(1, intdiv($max_distance, 2));
-
-        if ($a['detail'] < self::LOW_DETAIL || $b['detail'] < self::LOW_DETAIL) {
-            if ($distance > $strict || self::colour_distance($a['colour'], $b['colour']) > self::MAX_COLOUR_DISTANCE) {
-                return false;
-            }
-        }
-
-        if ($a['ratio'] > 0 && $b['ratio'] > 0 && abs($a['ratio'] - $b['ratio']) > max($a['ratio'], $b['ratio']) * 0.05) {
-            return $distance <= $strict;
-        }
-
-        return true;
+        return Honeill_MDM_Fingerprints::compatible($info_a, $info_b, $distance, $max_distance);
     }
 
     /** @return array{detail:int,colour:string,ratio:int}|null */
     private static function parse_visual_info(string $info): ?array
     {
-        $parts = explode('|', $info);
-        if (count($parts) !== 3) {
-            return null;
-        }
-        return array('detail' => (int) $parts[0], 'colour' => $parts[1], 'ratio' => (int) $parts[2]);
+        return Honeill_MDM_Fingerprints::parse_info($info);
     }
 
     /**

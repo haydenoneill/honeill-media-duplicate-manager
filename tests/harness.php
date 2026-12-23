@@ -104,7 +104,16 @@ final class Test_WPDB
     public function get_row($sql) { return $this->get_results($sql)[0] ?? null; }
     public function get_var($sql) { $row = $this->get_row($sql); return $row ? array_values((array) $row)[0] : null; }
     public function get_col($sql) { return array_map(static function ($row) { return array_values((array) $row)[0]; }, $this->get_results($sql)); }
-    public function query($sql) { $this->db->exec($this->translate($sql)); return $this->db->changes(); }
+    public $fail_queries_matching = '';
+
+    public function query($sql)
+    {
+        if ($this->fail_queries_matching !== '' && strpos($sql, $this->fail_queries_matching) !== false) {
+            return false;
+        }
+        $this->db->exec($this->translate($sql));
+        return $this->db->changes();
+    }
 
     public function insert($table, $data)
     {
@@ -166,7 +175,7 @@ function wp_rand() { return mt_rand(); }
 function size_format($bytes, $decimals = 0) { return $bytes > 0 ? round($bytes / 1024, $decimals) . ' KB' : false; }
 function number_format_i18n($n) { return (string) $n; }
 function wp_check_invalid_utf8($s, $strip = false) { return (string) $s; }
-function wp_check_filetype($file) { $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION)); return array('ext' => $ext, 'type' => in_array($ext, array('jpg', 'png', 'webp', 'gif', 'pdf'), true) ? 'x/' . $ext : false); }
+function wp_check_filetype($file) { $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION)); $types = array('jpg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp', 'gif' => 'image/gif', 'pdf' => 'application/pdf'); return array('ext' => $ext, 'type' => $types[$ext] ?? false); }
 function wp_get_registered_image_subsizes() { return array('thumbnail' => array(), 'medium' => array(), 'large' => array()); }
 function validate_file($file) { return strpos($file, '..') !== false || strpos($file, '/') === 0 ? 1 : 0; }
 function wp_slash($value) { return is_array($value) ? array_map('wp_slash', $value) : (is_string($value) ? addslashes($value) : $value); }
@@ -181,6 +190,8 @@ function update_meta_cache(...$a) { return true; }
 function wp_cache_delete(...$a) { return true; }
 function clean_post_cache(...$a) {}
 function clean_user_cache(...$a) {}
+function get_transient($name) { $v = get_option('_transient_' . $name, null); return $v === null ? false : $v; }
+function set_transient($name, $value, $expires = 0) { return update_option('_transient_' . $name, $value); }
 function delete_transient($k) { return true; }
 function wp_next_scheduled($hook) { return false; }
 function wp_clear_scheduled_hook($hook) { return 0; }
@@ -346,13 +357,15 @@ function dbDelta($queries)
     global $wpdb;
     foreach ((array) $queries as $sql) {
         preg_match('/CREATE TABLE (\S+) \((.+)\)/s', $sql, $m);
-        $columns = array();
+        preg_match('/PRIMARY KEY\s+\(([a-z0-9_]+)\)/', $sql, $key);
+        $primary = $key[1] ?? 'id';
+        $columns = $primary === 'id' ? array('id INTEGER PRIMARY KEY AUTOINCREMENT') : array();
         foreach (explode("\n", trim($m[2])) as $line) {
-            if (preg_match('/^\s*([a-z_]+) ([a-z]+)/', $line, $c) && $c[1] !== 'id') {
-                $columns[] = $c[1] . (strpos($c[2], 'int') !== false ? ' INTEGER' : ' TEXT') . (preg_match("/DEFAULT (NULL|0|'')/", $line, $d) ? ' DEFAULT ' . $d[1] : (strpos($line, 'NOT NULL') !== false ? ' NOT NULL' : ''));
+            if (preg_match('/^\s*([a-z0-9_]+) ([a-z]+)/', $line, $c) && $c[1] !== 'id') {
+                $columns[] = $c[1] . (strpos($c[2], 'int') !== false ? ' INTEGER' : ' TEXT') . ($c[1] === $primary ? ' PRIMARY KEY' : '') . (preg_match("/DEFAULT (NULL|0|'[^']*')/", $line, $d) ? ' DEFAULT ' . $d[1] : (strpos($line, 'NOT NULL') !== false ? ' NOT NULL' : ''));
             }
         }
-        $wpdb->db->exec("CREATE TABLE {$m[1]} (id INTEGER PRIMARY KEY AUTOINCREMENT, " . implode(', ', $columns) . ')');
+        $wpdb->db->exec("CREATE TABLE IF NOT EXISTS {$m[1]} (" . implode(', ', $columns) . ')');
     }
 }
 

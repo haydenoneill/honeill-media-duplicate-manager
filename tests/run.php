@@ -53,6 +53,7 @@ function wp_check_filetype($file)
 final class Stub_WPDB
 {
     public $postmeta = 'wp_postmeta';
+    public $posts = 'wp_posts';
     public $termmeta = 'wp_termmeta';
     public $usermeta = 'wp_usermeta';
     public $options = 'wp_options';
@@ -138,11 +139,8 @@ function call(string $method, ...$args)
 /** Fingerprint a file; returns [fingerprint, skip reason]. */
 function fingerprint(string $file): array
 {
-    $m = new ReflectionMethod('Honeill_MDM', 'create_visual_fingerprint');
-    $m->setAccessible(true);
     $reason = '';
-    $args = array($file, &$reason);
-    $result = $m->invokeArgs(null, $args);
+    $result = Honeill_MDM_Fingerprints::fingerprint_file($file, $reason);
     return array($result, $reason);
 }
 
@@ -403,7 +401,12 @@ check('a damaged file is skipped as corrupt', fingerprint($dir . '/broken.jpg'),
 
 if (class_exists('Imagick')) {
     $im = new Imagick($dir . '/photo.jpg');
-    $hash_imagick = call('dhash_from_grid', call('imagick_grid', $im, 9, 8));
+    $shared = static function (string $method, ...$args) {
+        $m = new ReflectionMethod('Honeill_MDM_Fingerprints', $method);
+        $m->setAccessible(true);
+        return $m->invokeArgs(null, $args);
+    };
+    $hash_imagick = $shared('dhash_from_grid', $shared('imagick_grid', $im, 9, 8));
     check('Imagick fallback hashes the same picture within 6 bits', call('hamming_distance', $hash_imagick, $fp_photo['hash']) <= 6, true);
 } else {
     echo "skip Imagick not installed\n";
@@ -745,7 +748,8 @@ $class = new ReflectionClass('Honeill_MDM');
 $rescans = $class->getConstant('RESCANS');
 check('every scan can be started again', array_keys($rescans), $class->getConstant('STEP_SCANS'));
 check('each one lands on a real tab and clears only the plugin\'s own scan results', array_values(array_filter($rescans, function ($r) use ($class) {
-    return !in_array($r[0], $class->getConstant('TABS'), true) || !array_merge($r[1], $r[2])
+    // The exact and similar scans' results are in the shared fingerprint table (forget_scan() clears their columns).
+    return !in_array($r[0], $class->getConstant('TABS'), true) || (!array_merge($r[1], $r[2]) && !in_array($r[0], array('exact', 'similar'), true))
         || array_filter($r[1], function ($key) { return strpos($key, '_honeill_mdm_') !== 0; })
         || array_filter($r[2], function ($option) { return strpos($option, 'honeill_mdm_') !== 0; });
 })), array());
@@ -789,6 +793,8 @@ passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/batch-mer
 $failures += $batch_failed ? 1 : 0;
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fingerprint.php'), $fingerprint_failed);
 $failures += $fingerprint_failed ? 1 : 0;
+passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fingerprints-contract.php'), $contract_failed);
+$failures += $contract_failed ? 1 : 0;
 
 echo $failures ? "\n{$failures} check(s) failed.\n" : "\nAll checks passed.\n";
 exit($failures ? 1 : 0);

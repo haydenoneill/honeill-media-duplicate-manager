@@ -223,8 +223,9 @@ trait Honeill_MDM_Overview
             if ($left > 0.5) {
                 $did = $scan === 'honeill_mdm_scan_exact' ? self::exact_step($left) : self::visual_step($left);
             }
-            $total = self::count_image_attachments();
-            $done = min($total, $scan === 'honeill_mdm_scan_exact' ? self::count_meta_rows(self::SHA_META) : self::count_meta_rows(self::VISUAL_META) + self::count_meta_rows(self::VISUAL_SKIP_META));
+            $counts = self::scan_counts($scan === 'honeill_mdm_scan_exact' ? 'exact' : 'similar');
+            $total = $counts['total'];
+            $done = min($total, $counts['done']);
         } elseif ($scan === 'honeill_mdm_scan_thumbnails') {
             $did = self::thumbnails_step($budget);
             $total = self::count_variant_candidates();
@@ -341,7 +342,7 @@ trait Honeill_MDM_Overview
         echo '</section>';
 
         // Grouping a big library takes a few seconds, so the estimates are kept until something changes.
-        $state = md5(implode('|', array(self::count_meta_rows(self::SHA_META), self::count_meta_rows(self::VISUAL_META), count(self::get_dismissed_sets()), (int) get_option(self::OPT_FREED, 0), self::count_attachments(), self::get_visual_distance())));
+        $state = md5(implode('|', array(self::fingerprint_state(), count(self::get_dismissed_sets()), (int) get_option(self::OPT_FREED, 0), self::count_attachments(), self::get_visual_distance())));
         $savings = get_transient('honeill_mdm_overview');
         if (!is_array($savings) || ($savings['state'] ?? '') !== $state) {
             $capped = false;
@@ -426,7 +427,7 @@ trait Honeill_MDM_Overview
         $library = self::image_library();
 
         return array_merge((array) $metrics, array(
-            'images_indexed' => self::count_meta_rows(self::SHA_META),
+            'images_indexed' => self::scan_counts('exact')['done'],
             'cleanups_30d' => $month['runs'],
             'records_removed_30d' => $month['count'],
             'bytes_freed_30d' => $month['bytes'],
