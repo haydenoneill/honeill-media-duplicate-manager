@@ -91,6 +91,8 @@ These are stable and covered by `tests/run.php`. Anything not listed is internal
 | `Honeill_MDM::cleanup_totals( $since )` | method | `count` (records removed), `bytes`, `runs` since a timestamp, from the Clean-up Log (undone clean-ups left out; a Merge all or bulk action is one run) |
 | `Honeill_MDM::stats()` | method | Library and clean-up figures |
 | `Honeill_MDM::admin_url( $tab )` | method | The plugin screen's address at one of its tabs |
+| `Honeill_MDM::find_duplicates( $bytes, $sha256 )` | method | Attachment IDs of images in the library (not in the bin or quarantine) whose file, or the original WordPress kept beside a scaled-down image, has this size and SHA-256 hash. Used by Honeill Media Duplicate Guard (since 1.2.0) |
+| `Honeill_MDM::fingerprint_step( $seconds )` | method | Fingerprints images uploaded before 1.2.0 for up to `$seconds`; returns `done` and `left`. Run it until `left` is 0 (since 1.2.0) |
 | `HONEILL_MDM_VERSION` | constant | The running version (also `Honeill_MDM::VERSION`) |
 | `wp honeill-mdm stats` | WP-CLI | `--format=table\|json\|yaml` |
 | `wp honeill-mdm report` | WP-CLI | What the scans found and what could be merged. `--format` |

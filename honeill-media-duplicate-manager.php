@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Honeill Media Duplicate Manager
  * Description: Clean up a bloated media library in minutes. Finds exact (SHA-256) and visually similar duplicate images, lets you choose which copies to keep, and repoints every reference before moving the rest to a quarantine you can undo from.
- * Version: 1.1.3
+ * Version: 1.2.0
  * Author: Hayden O'Neill
  * License: GPLv2 or later
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -23,7 +23,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-const HONEILL_MDM_VERSION = '1.1.3';
+const HONEILL_MDM_VERSION = '1.2.0';
 const HONEILL_MDM_FILE = __FILE__;
 
 require_once __DIR__ . '/includes/upgrade.php';
@@ -33,6 +33,7 @@ honeill_mdm_upgrade();
 require_once __DIR__ . '/includes/screen.php';
 require_once __DIR__ . '/includes/cards.php';
 require_once __DIR__ . '/includes/scan.php';
+require_once __DIR__ . '/includes/fingerprint.php';
 require_once __DIR__ . '/includes/settings.php';
 require_once __DIR__ . '/includes/ajax.php';
 require_once __DIR__ . '/includes/merge.php';
