@@ -15,6 +15,7 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 
 - **Exact duplicates** are found by SHA-256 hash, so matches are byte-for-byte identical. Files are hashed again at merge time, and anything that has changed since the scan is skipped.
 - **Similar images** are found with a perceptual visual hash (dHash), which catches compressed, resized or re-exported copies. Always review these by eye.
+- **Its companion, [Honeill Media Duplicate Guard](https://github.com/haydenoneill/honeill-media-duplicate-guard),** stops new duplicates at upload. Both read and write one shared fingerprint table, so each image is fingerprinted once; neither needs the other.
 - **You choose** one master per group and tick only the copies to merge. You can also **Ignore** the whole group, or use **Safe mode** to repoint references without removing anything. New installs start in Safe mode.
 - **Nothing still in use is removed.** Just before a copy is removed it's checked again, and if anything may still show it (an ID in another plugin's field, an ACF field while ACF is off, another block), it's kept and the reason is shown.
 - **Nothing is deleted at once.** Whatever the plugin removes goes to a **quarantine**: the files move to a private folder and wait there (30 days unless changed in Settings) before they are deleted for good.

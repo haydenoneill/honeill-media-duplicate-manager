@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.1
+Stable tag: 1.3.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -48,6 +48,8 @@ You stay in control of every deletion:
 Before removing a copy, the plugin repoints common references, including every generated image size (`-300x200`, etc., each moved to the master's same size, or its nearest larger one) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, image IDs in ACF blocks, captions, the Image and Gallery widgets, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages), and Elementor image, gallery and background widgets (Elementor's generated CSS is rebuilt afterwards). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
 
 It is built for big libraries: the usage check reads your site once for every thousand images rather than once per image, and long merges and clean-ups run in short steps that carry on by themselves, so they stay inside your server's time limits.
+
+**Stop new duplicates too.** Its companion plugin, [Honeill Media Duplicate Guard](https://wordpress.org/plugins/honeill-media-duplicate-guard/), checks every image as it is uploaded and offers the one already in the media library instead. With both installed they share one set of fingerprints, so no image is fingerprinted twice. Each works on its own.
 
 **Always test on a staging site with a full database and uploads backup before removing anything on a live site.** Reference replacement is best-effort; some page builders store image IDs as plain numbers inside their own data, so copies they use are kept rather than removed, and some cache their own rendered output and may need a manual refresh.
 
@@ -150,6 +152,10 @@ Scan results are stored with the site's content, so a copy brings them along, de
 
 If your content still has links written with a staging or temporary address, add that address under Settings → "Other addresses this site has had". Those links then count as the site's own, and a merge repoints them. Links to any other website are never changed.
 
+= Can it stop duplicates being uploaded in the first place? =
+
+Not by itself: this plugin cleans up what is already there. Its companion, Honeill Media Duplicate Guard, checks each image as it is uploaded and offers the existing copy instead. They share their fingerprints, so installing both costs no extra scanning.
+
 = Can I use it from the command line? =
 
 Yes: `wp honeill-mdm scan`, `wp honeill-mdm report` and `wp honeill-mdm merge --exact --yes` (add `--dry-run` to see what it would do). A merge from the command line follows the same setting as one from the screen, and is in the Clean-up Log, where it can be undone.
@@ -191,6 +197,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 1.3.2 =
+* The description, FAQ and Help tab now point to Honeill Media Duplicate Guard, the companion plugin that stops duplicates being uploaded. No code changes.
 
 = 1.3.1 =
 * Fixed: a finished "Merge all" was described by today's Safe mode setting rather than the one it ran with, so a Safe mode run could say copies had gone to quarantine after the setting was changed. Nothing was moved; only the wording was wrong.
@@ -246,6 +255,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.3.2 =
+Points to the companion plugin, Honeill Media Duplicate Guard. No code changes.
 
 = 1.3.1 =
 Wording fixes: a finished Merge all is described by the setting it ran with.
