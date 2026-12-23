@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.2
+Stable tag: 1.3.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -83,7 +83,8 @@ Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the 
 * **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased, and keeps asking for up to a day if the request fails; anything not erased that way is deleted automatically after 12 months without a report.
 * **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server type (for example Apache or nginx, without its version), the active theme's name and the PHP memory limit. Your site address can identify you or your business, so it is treated as personal data; no content, passwords or anything about your visitors is sent.
 * **Feature counts, only with a separate yes (asked as its own question after you allow usage statistics):** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. From 0.18.0 there is one more: whether anything on the site still uses the names this plugin's actions and filters had before 0.14.0 (yes or no, never which or how often), so the old names are only retired once nobody relies on them. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree. Whenever a count is added, sites that already share feature counts are asked again with the new one named, and send it only if they agree.
-* **Privacy and terms:** https://plugin-telemetry.haydenoneill.co.uk/privacy
+* **Privacy policy:** https://plugin-telemetry.haydenoneill.co.uk/privacy?utm_source=honeill-media-duplicate-manager&utm_medium=wordpress-org&utm_campaign=usage-statistics
+* **Terms of use:** https://plugin-telemetry.haydenoneill.co.uk/terms?utm_source=honeill-media-duplicate-manager&utm_medium=wordpress-org&utm_campaign=usage-statistics
 
 == Installation ==
 
@@ -198,6 +199,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 
 == Changelog ==
 
+= 1.3.3 =
+* The External services section now links to the terms of use as well as the privacy policy. Links to the usage statistics pages say which plugin they came from. No other changes.
+
 = 1.3.2 =
 * The description, FAQ and Help tab now point to Honeill Media Duplicate Guard, the companion plugin that stops duplicates being uploaded. No code changes.
 
@@ -255,6 +259,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.3.3 =
+Readme and link updates only. Nothing else changes.
 
 = 1.3.2 =
 Points to the companion plugin, Honeill Media Duplicate Guard. No code changes.
