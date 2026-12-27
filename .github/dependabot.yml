@@ -1,5 +1,6 @@
-# Weekly PRs that bump SHA-pinned actions (Dependabot updates the SHA and the
-# "# vX.Y.Z" comment together). Nothing merges automatically: review and merge by hand.
+# Pull requests by Dependabot: weekly for the SHA-pinned actions (it changes the SHA and the "# vX.Y.Z" comment together)
+# and for a library the plugin bundles, monthly for the pinned development tools: PHP_CodeSniffer and PHPStan in
+# tests/tools, Playwright and axe in tests/e2e. Nothing merges by itself: review and merge by hand.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -13,3 +14,25 @@ updates:
         patterns: ["*"]      # one PR for all action bumps
     commit-message:
       prefix: ci
+  - package-ecosystem: composer
+    directory: /tests/tools
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      tools:
+        patterns: ["*"]      # one PR: a new PHPStan or standard can report new findings, fixed in that PR
+    commit-message:
+      prefix: chore
+  - package-ecosystem: npm
+    directory: /tests/e2e
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      browser-tests:
+        patterns: ["*"]
+    commit-message:
+      prefix: chore

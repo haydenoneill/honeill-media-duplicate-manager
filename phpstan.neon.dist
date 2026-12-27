@@ -1,0 +1,48 @@
+# Static analysis of the PHP that ships. Run it from this folder: tests/tools/vendor/bin/phpstan analyse
+# The same file in every Honeill plugin. tests/tools/phpstan.php adds what differs, and findings in one plugin's own
+# code that are known and not fixed yet are in its phpstan-baseline.neon.
+includes:
+    - tests/tools/vendor/szepeviktor/phpstan-wordpress/extension.neon
+    - tests/tools/phpstan.php
+    - phpstan-baseline.neon
+
+parameters:
+    level: 5
+    paths:
+        - .
+    excludePaths:
+        # Bundled libraries are read for what they declare, not checked.
+        analyse:
+            - vendor (?)
+            - vendor-prefixed (?)
+        analyseAndScan:
+            - tests
+    scanFiles:
+        - tests/tools/vendor/php-stubs/wp-cli-stubs/wp-cli-stubs.php
+    # WP_CLI::error() and WP_CLI::halt() end the command.
+    earlyTerminatingMethodCalls:
+        WP_CLI:
+            - error
+            - halt
+    # A PHPDoc type says what a value should be. What WordPress hands over (cron arguments, options, hook
+    # parameters) can be anything, so a check against one is deliberate and not dead code.
+    treatPhpDocTypesAsCertain: false
+    # Deliberate code in the files every Honeill plugin shares. "reportUnmatched: false" is for the plugins that
+    # don't have the file.
+    ignoreErrors:
+        -
+            # WordPress treats '' and false alike here (WP_Scripts::do_item() tests "! $src"): a handle with no
+            # file, used to print an inline script. The stubs accept only false.
+            message: '#^Parameter \#2 \$src of function wp_register_script expects non\-empty\-string\|false, '''' given\.$#'
+            identifier: argument.type
+            path: includes/telemetry.php
+            count: 1
+            reportUnmatched: false
+        -
+            # The table is renamed between the two calls, so the second answer can differ from the first.
+            # PHPStan assumes a closure answers the same way twice.
+            message: '#^If condition is always true\.$#'
+            identifier: if.alwaysTrue
+            path: includes/upgrade.php
+            count: 1
+            reportUnmatched: false

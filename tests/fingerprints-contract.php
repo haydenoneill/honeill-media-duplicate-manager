@@ -39,6 +39,8 @@ if (in_array('--write', $argv, true)) {
 foreach ($expected as $name => $columns) {
     check("{$name} gives the agreed row", $got[$name] ?? null, $columns);
 }
+$reason = '';
+check('an image that makes PHP throw is skipped, and never ends the upload it came with', array($class::fingerprint_file("a\0b.jpg", $reason), $reason), array(null, 'corrupt'));
 check('the table has the agreed columns', array_keys((array) $class::row($id)), array('attachment_id', 'file_size', 'sha256', 'original_size', 'original_sha256', 'visual_hash', 'visual_info', 'visual_skipped', 'stat', 'updated'));
 
 echo $failures ? "\n{$failures} fingerprint contract check(s) failed.\n" : "\nAll fingerprint contract checks passed.\n";
