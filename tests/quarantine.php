@@ -76,6 +76,11 @@ symlink($uploads . '/2024/05/photo.jpg', $uploads . '/2024/05/link.jpg');
 check('a link is too unusual to move: the copy is left alone', call('quarantine_attachment', $entry, $copy, array($uploads . '/2024/05/link.jpg')), -1);
 unlink($uploads . '/2024/05/link.jpg');
 check('a file outside the uploads folder is never moved', array(call('quarantine_attachment', $entry, $copy, array(__FILE__)), is_file(__FILE__)), array(-1, true));
+mkdir($root . '/beside');
+$beside = make_attachment('../beside/photo-9.jpg', 'KEPT BESIDE UPLOADS');
+check('nor is one that its record reaches through "..": undo couldn\'t put it back', array(call('quarantine_attachment', $entry, $beside, call('removable_files', $beside)), files_in($root . '/beside'), get_post_status($beside), get_post_meta($beside, '_wp_attached_file', true), part_rows($entry)), array(-1, array('photo-9-300x200.jpg', 'photo-9.jpg'), 'inherit', '../beside/photo-9.jpg', array()));
+$wpdb->delete('wp_posts', array('ID' => $beside));
+$wpdb->delete('wp_postmeta', array('post_id' => $beside));
 check('a path in the log that climbs out of the uploads folder is refused', call('restore_problem', (object) array('kind' => 'file', 'object_id' => 0, 'data' => call('pack_data', array('dir' => basename($dir), 'token' => str_repeat('a', 20), 'files' => array(array('from' => '../../etc/passwd', 'name' => 'passwd', 'bytes' => 1)))))), 'unreadable');
 call('discard_if_empty', $entry);
 check('an entry that recorded nothing is dropped', entry_row($entry), null);
@@ -136,6 +141,106 @@ call('quarantine_attachment', $unused_entry, $spare, call('removable_files', $sp
 check('undoing an unused-media clean-up says to check usage again', strpos(call('undo_entry', $unused_entry)['text'], 'Check usage again on the Unused Media tab') !== false, true);
 check('the log says which was which, and can\'t be undone twice', array(array_column(array_values(array_filter(part_rows($entry), static function ($p) { return $p->kind === 'change'; })), 'state'), entry_row($entry)->state, call('undo_entry', $entry)['done']), array(array('undone', 'edited', 'undone', 'undone'), 'undone', false));
 
+// Merges before 1.3.4 could save an empty value over a page or a field. Undo is then the only way back.
+foreach (array('posts' => 'post_content', 'postmeta' => 'meta_value') as $place => $column) {
+    $was = '<!-- wp:example/map {"points":[1,2,3]} /--><img class="wp-image-' . $copy . '">';
+    $row = add_page($place === 'posts' ? $was : 'A page');
+    if ($place === 'postmeta') {
+        $wpdb->insert('wp_postmeta', array('post_id' => $row, 'meta_key' => 'saved_layout', 'meta_value' => $was));
+        $row = (int) $wpdb->insert_id;
+    }
+    $emptied = call('open_entry', 'merge', $keep, 'photo.jpg');
+    prop('entry', $emptied);
+    call('note_change', $place, $row, $place === 'posts' ? '' : 'saved_layout', null, $was, '', false);
+    prop('entry', 0);
+    $id_column = $place === 'posts' ? 'ID' : 'meta_id';
+    $wpdb->update("wp_{$place}", array($column => ''), array($id_column => $row));
+    $value = static function () use ($wpdb, $place, $column, $id_column, $row): string { return (string) $wpdb->get_row("SELECT {$column} AS v FROM wp_{$place} WHERE {$id_column} = {$row}")->v; };
+    $wpdb->fail_updates_to = "wp_{$place}";
+    $refused = call('undo_entry', $emptied);
+    $wpdb->fail_updates_to = '';
+    check("a value the database won't take back stays in the log, and the clean-up can be undone again ({$place})", array($refused['done'], $refused['type'], entry_row($emptied)->state, part_rows($emptied)[0]->state, call('part_data', part_rows($emptied)[0])['old'] ?? ''), array(false, 'error', 'active', 'done', $was));
+    $result = call('undo_entry', $emptied);
+    check("undo puts back a value that an earlier merge emptied ({$place})", array($value(), $result['type'], part_rows($emptied)[0]->state), array($was, 'success', 'undone'));
+}
+
+// A read that fails is not "nothing there": what undo needs, and what holds it, stay until the database answers.
+$parts = 'wp_honeill_mdm_cleanup_parts';
+/** An image in quarantine with a page rewritten in the same entry. @return array{0:int,1:int,2:int} entry, image, page */
+$cleaned = static function (string $name) use ($keep): array {
+    global $uploads;
+    $id = make_attachment("2024/05/{$name}.jpg", strtoupper($name));
+    $page = add_page("before {$name}");
+    $entry = call('open_entry', 'merge', $keep, 'photo.jpg');
+    prop('entry', $entry);
+    call('note_change', 'posts', $page, '', null, "before {$name}", "after {$name}", false);
+    prop('entry', 0);
+    $GLOBALS['wpdb']->update('wp_posts', array('post_content' => "after {$name}"), array('ID' => $page));
+    call('quarantine_attachment', $entry, $id, call('removable_files', $id));
+    return array($entry, $id, $page);
+};
+$failing = static function (string $reads, callable $do) use ($wpdb) {
+    $wpdb->fail_reads_of = $reads;
+    $result = $do();
+    $wpdb->fail_reads_of = '';
+    return $result;
+};
+$whole = static function (array $made, string $name) use ($uploads): array {
+    return array(entry_row($made[0])->state ?? 'gone', get_post($made[2])->post_content, get_post_status($made[1]), get_post_meta($made[1], '_wp_attached_file', true), file_exists($uploads . "/2024/05/{$name}.jpg"));
+};
+foreach (array('the value it is putting back' => 'SELECT post_content AS row_value', 'its own log' => "SELECT * FROM {$parts} WHERE cleanup_id") as $what => $reads) {
+    $name = 'read-' . strlen($what);
+    $made = $cleaned($name);
+    $first = $failing($reads, static function () use ($made) { return call('undo_entry', $made[0]); });
+    $then = call('undo_entry', $made[0]);
+    check("undo that can't read {$what} says so and can be tried again", array($first['done'], $first['type'], $then['done'], $whole($made, $name)), array(false, 'error', true, array('undone', "before {$name}", 'inherit', "2024/05/{$name}.jpg", true)));
+}
+foreach (array('its log' => "SELECT * FROM {$parts} WHERE cleanup_id", 'whether the image is still in the bin' => 'SELECT * FROM wp_posts WHERE ID') as $what => $reads) {
+    $name = 'kept-' . strlen($what);
+    $made = $cleaned($name);
+    age_entry($made[0], 300);
+    $GLOBALS['wpdb']->update('wp_posts', array('post_status' => 'inherit'), array('ID' => $made[1])); // taken out of the bin by something else
+    $closed = $failing($reads, static function () use ($made) { return call('purge_entries', (string) $made[0], microtime(true) + 5)['closed']; });
+    $still = entry_row($made[0])->state;
+    call('purge_entries', (string) $made[0], microtime(true) + 5);
+    check("a clean-up isn't closed while {$what} can't be read, and the image then gets its files back", array($closed, $still, entry_row($made[0])->state, get_post_meta($made[1], '_wp_attached_file', true), file_exists($uploads . "/2024/05/{$name}.jpg")), array(0, 'active', 'final', "2024/05/{$name}.jpg", true));
+}
+$made = $cleaned('counted');
+$failing('SELECT COUNT(*) FROM ' . $parts, static function () use ($made): void { call('discard_if_empty', $made[0]); });
+check('an entry is only dropped as empty when it is known to be', array(entry_row($made[0])->state ?? 'gone', count(part_rows($made[0]))), array('active', 2));
+call('undo_entry', $made[0]);
+
+$id = make_attachment('2024/05/details.jpg', 'DETAILS');
+$entry = call('open_entry', 'unused', 0, 'details.jpg');
+$files = call('removable_files', $id);
+$moved = $failing('SELECT 1 FROM wp_postmeta', static function () use ($entry, $id, $files): int { return call('quarantine_attachment', $entry, $id, $files); });
+check('an image whose file details can\'t be read stays where it is, details and all', array($moved, get_post_status($id), get_post_meta($id, '_wp_attached_file', true), file_exists($uploads . '/2024/05/details.jpg')), array(-1, 'inherit', '2024/05/details.jpg', true));
+call('discard_if_empty', $entry);
+check('a file is only an image\'s alone when that is known', array($failing('SELECT MIN(post_id)', static function () use ($id): array { return call('removable_files', $id); }), count(call('removable_files', $id))), array(array(), 2));
+
+$made = $cleaned('refused');
+$wpdb->fail_inserts_into = 'wp_postmeta';
+$first = call('undo_entry', $made[0]);
+$wpdb->fail_inserts_into = '';
+$then = call('undo_entry', $made[0]);
+check('file details the database won\'t take back stay in the log too', array($first['done'], $then['done'], $whole($made, 'refused')), array(false, true, array('undone', 'before refused', 'inherit', '2024/05/refused.jpg', true)));
+
+$made = $cleaned('details-kept');
+age_entry($made[0], 300);
+update_post_meta($made[1], '_wp_attached_file', '2024/05/details.jpg'); // something else gave the record a file again
+$failing("SELECT 1 FROM wp_postmeta", static function () use ($made): void { call('purge_entries', (string) $made[0], microtime(true) + 5); });
+check('a record in the bin that may have files again isn\'t deleted with them', array(get_post_status($made[1]), file_exists($uploads . '/2024/05/details.jpg')), array('trash', true));
+$wpdb->delete('wp_posts', array('ID' => $made[1]));
+$wpdb->delete('wp_postmeta', array('post_id' => $made[1]));
+
+$keeps = make_attachment('2024/05/alt-kept.jpg', 'ALT');
+$gives = make_attachment('2024/05/alt-given.jpg', 'ALT');
+$entry = call('open_entry', 'merge', $keeps, 'alt-kept.jpg');
+prop('entry', $entry);
+$failing("SELECT meta_value FROM wp_postmeta WHERE post_id = {$keeps} AND meta_key = '_wp_attachment_image_alt'", static function () use ($gives, $keeps): void { call('carry_details', $gives, $keeps); });
+prop('entry', 0);
+check('alt text that can\'t be read isn\'t taken for none and written over', get_post_meta($keeps, '_wp_attachment_image_alt', true), 'Alt of alt-kept');
+
 // --- Expiry, and a whole run ----------------------------------------------------------------------------------------
 prop('run', 'run1');
 $run_entries = array();
@@ -188,7 +293,17 @@ $page_d = add_page('<img src="https://example.test/wp-content/uploads/2024/05/he
 check('files of this image that a clean-up of sizes or originals would remove', array(call('disk_clean_extras', $hero, 'sizes', wp_get_registered_image_subsizes()), call('disk_clean_extras', $hero, 'originals', wp_get_registered_image_subsizes())), array(array('hero-800x600.jpg'), array('hero-original.jpg')));
 $pass = array('names' => array('hero-640x480.jpg' => true, 'stray.jpg' => true, 'stray-linked.jpg' => true), 'hits' => array(), 'table' => 0, 'cursor' => 0);
 check('one read of the content finds which file names appear at all', array(call_ref('file_pass', $pass, microtime(true) + 5), array_keys($pass['hits'])), array(true, array('hero-640x480.jpg', 'stray-linked.jpg')));
-check('a path is looked for however the link is written', array(call('path_mentioned', '2024/05/stray-linked.jpg'), call('path_mentioned', '2024/05/stray.jpg'), call('path_mentioned', '2024/05/hero-640x480.jpg')), array(true, false, true));
+foreach (array('posts' => 'FROM wp_posts', 'fields' => 'FROM wp_postmeta') as $what => $reads) {
+    $pass = array('names' => array('stray.jpg' => true), 'hits' => array(), 'table' => 0, 'cursor' => 0);
+    $wpdb->fail_reads_of = $reads;
+    call_ref('file_pass', $pass, microtime(true) + 5);
+    $rows = call('rows_naming_file', '2024/05/stray.jpg', array($what === 'posts' ? array(1) : array(), $what === 'posts' ? array() : array(1)));
+    $wpdb->fail_reads_of = '';
+    $job = array('kind' => 'orphan', 'entry' => array(-1, 0));
+    $fate = call_ref('disk_clean_file', $job, array('path' => '2024/05/stray.jpg', 'owner' => 0), $pass['hits']['stray.jpg'], array());
+    check("a file counts as linked to while the {$what} can't be read, and stays", array($pass['hits'], $rows, $fate[0], file_exists($uploads . '/2024/05/stray.jpg')), array(array('stray.jpg' => false), null, 'linked', true));
+}
+check('a path is looked for however the link is written', array(call('rows_naming_file', '2024/05/stray-linked.jpg', array(array($page_d))), call('rows_naming_file', '2024/05/stray.jpg', array(array($page_d))), call('rows_naming_file', '2024/05/hero-640x480.jpg', array(array($page_d)))), array(array('wp_posts' => array($page_d)), array(), array('wp_posts' => array($page_d))));
 check('links to a leftover size go to the nearest size the image keeps, at least as big', array(call('disk_clean_target', $hero, 'hero-640x480.jpg', array()), call('disk_clean_target', $hero, 'hero-800x600.jpg', array('hero-800x600.jpg' => true)), call('disk_clean_target', 0, 'stray.jpg', array())), array('hero-800x600.jpg', 'hero-1024x683.jpg', ''));
 
 update_option('honeill_mdm_folders', array('stack' => array(), 'top' => array(), 'finished' => time(), 'media' => array(), 'dirs' => array('2024/05' => array('copy' => array(1, 20), 'sidecar' => array(0, 0), 'orphan' => array(2, 34)))));
@@ -222,10 +337,32 @@ check('the registered sizes and the main file never move', array(file_exists($up
 $sizes_entry = (int) $wpdb->get_var("SELECT id FROM wp_honeill_mdm_cleanups WHERE type = 'disk' AND keep_id = {$hero} ORDER BY id DESC LIMIT 1 OFFSET 1");
 check('undoing the sizes clean-up puts the file, the image\'s details and the link back', array(($sizes_undo = call('undo_entry', $sizes_entry))['done'], file_exists($uploads . '/2024/05/hero-800x600.jpg'), isset(wp_get_attachment_metadata($hero)['sizes']['old-theme']), strpos(get_post($page_d)->post_content, '/wp-content/uploads/2024/05/hero-800x600.jpg">') !== false), array(true, true, true, true));
 check('and the message speaks of a file, not of an attachment or of scans', array(strpos($sizes_undo['text'], 'back where') !== false, strpos($sizes_undo['text'], 'attachment') === false, strpos($sizes_undo['text'], 'scans') === false), array(true, true, true));
+foreach (array('one', 'two', 'three') as $loose) {
+    file_put_contents($uploads . "/2024/05/loose-{$loose}.jpg", 'nothing has this on record');
+}
+$left = static function () use ($uploads): int { return count(glob($uploads . '/2024/05/loose-*.jpg')); };
+call('disk_clean_run', 'orphan', microtime(true) - 1);
+while ($left() === 3) {
+    call('disk_clean_run', 'orphan', microtime(true) - 1);
+}
+$moved = 3 - $left();
+update_option('honeill_mdm_delete_mode', 'repoint');
+$stopped = call('disk_clean_run', 'orphan', microtime(true) + 5);
+$then = 3 - $left();
+update_option('honeill_mdm_delete_mode', 'delete');
+call('disk_clean_run', 'orphan', microtime(true) + 5);
+check('a clean-up under way stops when Safe mode is switched on, and carries on once it is off', array($moved, $stopped, $then, $left()), array(1, null, 1, 0));
 check('with Safe mode on, nothing can be cleaned up', array(update_option('honeill_mdm_delete_mode', 'repoint'), call('disk_clean_run', 'orphan', microtime(true) + 5)), array(true, null));
 
 // --- The CSV ----------------------------------------------------------------------------------------------------------
 check('a cell a spreadsheet would run as a formula is made harmless, and line breaks are flattened', array(call('csv_cell', '=HYPERLINK("x")'), call('csv_cell', '+1'), call('csv_cell', "a\nb"), call('csv_cell', 'photo.jpg'), call('csv_cell', 12)), array('\'=HYPERLINK("x")', "'+1", 'a | b', 'photo.jpg', '12'));
+
+$csv = fopen('php://memory', 'w+');
+$cells = array('12', 'a "quoted" title, with a comma', 'C:\\photos\\"best", first', 'kept');
+call('csv_line', $csv, $cells);
+rewind($csv);
+check('a line reads back as the cells it was made from, whatever quotes and backslashes they hold', fgetcsv($csv, 0, ',', '"', ''), $cells);
+fclose($csv);
 
 // --- 0.17.0: what the scans leave out ---------------------------------------------------------------------------
 $wpdb->query("ALTER TABLE wp_posts ADD COLUMN post_mime_type TEXT DEFAULT ''");
@@ -291,11 +428,20 @@ check('they go with the image and its sizes', $names, array('pic-300x200.jpg', '
 make_attachment('2024/05/pic.webp', 'an upload of its own');
 check('but never a name that is another attachment\'s own file', in_array('pic.webp', array_map('basename', call('removable_files', $pic)), true), false);
 
+// --- Imported thumbnails ----------------------------------------------------------------------------------------------
+$wall = make_attachment('2024/05/wall.jpg', 'wall');
+$thumb = make_attachment('2024/05/wall-150x150.jpg', 'a thumbnail of wall');
+update_post_meta($thumb, '_honeill_mdm_variant_of', (string) $wall);
+$result = call('run_family_task', (string) $wall, 'tidy');
+check('an action the Imported Thumbnails tab doesn\'t have does nothing', array($result['type'], $result['remove'], get_post_status($thumb)), array('error', false, 'inherit'));
+$result = call('run_family_task', (string) $wall, 'keep');
+check('one it has takes the record out and leaves its file', array($result['type'], get_post_status($thumb), file_exists($uploads . '/2024/05/wall-150x150.jpg')), array('success', 'trash', true));
+
 // --- Other addresses this site has had --------------------------------------------------------------------------------
 update_option('honeill_mdm_other_hosts', array('old.example'));
 $map = call('expand_url_pairs', array('https://example.test/wp-content/uploads/2024/05/a.jpg' => 'https://example.test/wp-content/uploads/2024/05/b.jpg'));
-check('a link on another address the site has had is repointed, keeping that address', $map['https://old.example/wp-content/uploads/2024/05/a.jpg'] ?? null, 'https://old.example/wp-content/uploads/2024/05/b.jpg');
-check('an address that was never the site\'s is not in the map', isset($map['https://elsewhere.example/wp-content/uploads/2024/05/a.jpg']), false);
+check('a link on another address the site has had is repointed, keeping that address', strtr('http://old.example/wp-content/uploads/2024/05/a.jpg', array_filter($map, static function ($from) { return $from[0] !== "\x01"; }, ARRAY_FILTER_USE_KEY)), 'http://old.example/wp-content/uploads/2024/05/b.jpg');
+check('an address that was never the site\'s is not in the map', count(array_filter(array_keys($map), static function ($from) { return strpos((string) $from, 'elsewhere.example') !== false; })), 0);
 delete_option('honeill_mdm_other_hosts');
 check('with no other address, only this site\'s links are', count(array_filter(array_keys(call('expand_url_pairs', array('https://example.test/wp-content/uploads/a.jpg' => 'https://example.test/wp-content/uploads/b.jpg'))), static function ($url) { return strpos((string) $url, 'old.example') !== false; })), 0);
 
@@ -332,9 +478,12 @@ call('job_control', 'dismiss');
 $late = make_attachment('2024/05/late.jpg', 'uploaded after the scan');
 $wpdb->update('wp_posts', array('post_mime_type' => 'image/jpeg'), array('ID' => $late));
 call('start_job', 'honeill_mdm_scan_exact');
+$GLOBALS['stub']['acting_as'] = array(0);
 Honeill_MDM::job_cron();
 $job = call('get_job');
-check('WP-Cron runs a background scan to the end, as the person who started it', array($job['state'], $job['remaining'], $GLOBALS['stub']['acting_as'], (string) (Honeill_MDM_Fingerprints::row($late)->stat ?? '') !== ''), array('done', 0, 7, true));
+check('WP-Cron runs a background scan to the end, as the person who started it', array($job['state'], $job['remaining'], $GLOBALS['stub']['acting_as'][1] ?? 0, (string) (Honeill_MDM_Fingerprints::row($late)->stat ?? '') !== ''), array('done', 0, 7, true));
+check('and then hands the request back to whoever it had, for the other scheduled tasks in it', get_current_user_id(), 0);
+$GLOBALS['stub']['acting_as'] = array(7);
 $job['state'] = 'running';
 $job['user'] = 99;
 update_option('honeill_mdm_job', $job);
@@ -377,6 +526,7 @@ $lookalike = $uploads . '/honeill-mdm-quarantine-notthisone';
 mkdir($lookalike);
 file_put_contents($lookalike . '/keep.txt', 'someone else\'s');
 $had = array(is_dir($dir), get_post_status($going), file_exists($uploads . '/2024/05/going.jpg'));
+set_transient('honeill_media_fingerprints_db_failed', 1);
 
 require dirname(__DIR__) . '/uninstall.php';
 
@@ -384,6 +534,7 @@ check('before the plugin is deleted, the copy is in quarantine', $had, array(tru
 check('deleting the plugin deletes the quarantine folder, and the record it had put in the bin', array(is_dir($dir), get_post($going)), array(false, null));
 check('a link out of the quarantine folder is not followed, and a folder that only looks like it is left', array(file_exists($outside . '/keep.txt'), file_exists($lookalike . '/keep.txt')), array(true, true));
 check('media that was never removed is untouched', array(get_post_status($staying), file_exists($uploads . '/2024/05/staying.jpg')), array('inherit', true));
+check('so is the note that the shared table couldn\'t be made, with that table', array(get_transient('honeill_media_fingerprints_db_failed'), $wpdb->get_var("SHOW TABLES LIKE 'wp_honeill_media_fingerprints'")), array(false, null));
 check('the log tables and the new settings are gone', array($wpdb->get_var("SHOW TABLES LIKE 'wp_honeill_mdm_cleanups'"), $wpdb->get_var("SHOW TABLES LIKE 'wp_honeill_mdm_cleanup_parts'"), get_option('honeill_mdm_quarantine_dir', 'gone'), get_option('honeill_mdm_quarantine_days', 'gone'), get_option('honeill_mdm_cleanup_db', 'gone'), get_option('honeill_mdm_disk_clean', 'gone')), array(null, null, 'gone', 'gone', 'gone', 'gone'));
 
 echo $failures ? "\n{$failures} quarantine check(s) failed.\n" : "\nAll quarantine checks passed.\n";

@@ -189,7 +189,7 @@ trait Honeill_MDM_Disk_Screen
                 }
                 $url = self::admin_url('disk', array('folder' => $dir === '' ? '.' : $dir, 'kind' => $kind));
                 /* translators: 1: kind of file (e.g. "Resized copies not on record"), 2: folder name. */
-                echo '<td><a href="' . esc_url($url) . '" aria-label="' . esc_attr(sprintf(__('%1$s in %2$s: list them', 'honeill-media-duplicate-manager'), $label, $shown_as)) . '">' . esc_html(self::files_and_size((int) $tally[$kind][0], (int) $tally[$kind][1])) . '</a></td>';
+                echo '<td><a href="' . esc_url($url) . '">' . esc_html(self::files_and_size((int) $tally[$kind][0], (int) $tally[$kind][1])) . '<span class="screen-reader-text">: ' . esc_html(sprintf(__('%1$s in %2$s: list them', 'honeill-media-duplicate-manager'), $label, $shown_as)) . '</span></a></td>';
             }
             echo '</tr>';
         }

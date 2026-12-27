@@ -99,11 +99,10 @@ function honeill_mdm_move_names(array $names) {
     }
 
     foreach ($names['user_meta'] as $old => $new) {
-        // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- once per site, and only the few administrators who dismissed a notice have it
-        foreach (get_users(array('blog_id' => 0, 'meta_key' => $old, 'fields' => 'ID')) as $user_id) {
-            add_user_meta((int) $user_id, $new, get_user_meta((int) $user_id, $old, true), true);
-            delete_user_meta((int) $user_id, $old);
-        }
+        // Straight in the table: this runs while plugins are still loading, and WordPress's user functions need
+        // get_user_by(), which it only loads after them. Calling one here stops the whole site.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- once per site
+        $wpdb->update($wpdb->usermeta, array('meta_key' => $new), array('meta_key' => $old));
     }
 
     // Events keep their time, schedule and arguments.

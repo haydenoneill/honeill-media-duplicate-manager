@@ -3,10 +3,11 @@
  * Opt-in usage statistics for Honeill Media Duplicate Manager.
  *
  * Nothing is sent unless an administrator explicitly opts in. Once they do, the plugin sends a
- * small report once a week (site address, WordPress/PHP/database versions, language, multisite,
- * user/post/page/media counts, web server type, theme name, memory limit), plus a few feature counts
- * only if the administrator also agrees to those (a separate question). When a later version adds to
- * the counts, a site that already agreed is asked once more and sends the additions only after a yes.
+ * small report once a week (a random ID, WordPress/PHP/database versions, language, multisite, test site,
+ * post and media counts, web server type, memory limit), plus a few feature counts only if the
+ * administrator also agrees to those (a separate question). When a later version adds to the counts,
+ * a site that already agreed is asked once more and sends the additions only after a yes. Nothing that
+ * says whose site it is may be added: not its address, not a name, not in the request's headers either.
  * Opting out — or deleting the plugin — asks the server to erase everything stored for this site.
  * What is sent and why: https://plugin-telemetry.haydenoneill.co.uk/privacy
  */
@@ -57,11 +58,16 @@ final class Honeill_MDM_Telemetry
         add_action(self::CRON, array(__CLASS__, 'send'));
         add_action('admin_init', array(__CLASS__, 'sync_schedule'));
         // The plugin's own screen asks first; another plugin's question on the same screen waits its turn.
+        add_action('admin_notices', array(__CLASS__, 'said'), 8);
         add_action('admin_notices', array(__CLASS__, 'notice_own'), 9);
         add_action('admin_notices', array(__CLASS__, 'notice_shared'), 10);
         add_action(self::FORGET_CRON, array(__CLASS__, 'retry_forget'));
         add_action('admin_enqueue_scripts', array(__CLASS__, 'enqueue'));
         add_action('admin_post_' . self::ACTION, array(__CLASS__, 'handle'));
+        // WordPress takes it out of the address once the page is open, so opening the page again doesn't say it again.
+        add_filter('removable_query_args', static function (array $names): array {
+            return array_merge($names, array(self::ACTION . '_said'));
+        });
         register_deactivation_hook($plugin_file, array(__CLASS__, 'unschedule'));
     }
 
@@ -175,6 +181,41 @@ final class Honeill_MDM_Telemetry
         }
     }
 
+    private static function on_own_screen(): bool
+    {
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+        return $screen && in_array($screen->id, self::$screens, true);
+    }
+
+    /** @return string[] What is sent at the moment: the statistics, and, once they are on, the feature counts of a plugin that has any. */
+    private static function state(): array
+    {
+        $on = self::opted_in();
+        $lines = array($on ? __('Usage statistics: on. A technical report without your site\'s address is sent once a week.', 'honeill-media-duplicate-manager') : __('Usage statistics: off. Nothing is sent.', 'honeill-media-duplicate-manager'));
+        if ($on && self::has_counts()) {
+            $counts = self::shares_counts();
+            /* translators: %s: what the feature counts are. */
+            $lines[] = sprintf($counts ? __('Feature counts: shared (%s).', 'honeill-media-duplicate-manager') : __('Feature counts: not shared (%s).', 'honeill-media-duplicate-manager'), $counts ? self::counts_text(1, self::agreed_list()) : self::counts_text());
+        }
+        return $lines;
+    }
+
+    /** After a choice, the page opens at the top, away from the button that was pressed: say there what holds now, with the focus on it. */
+    public static function said(): void
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- shows what the site's settings are, whatever the address says
+        if (!isset($_GET[self::ACTION . '_said']) || !current_user_can('manage_options') || !self::on_own_screen()) {
+            return;
+        }
+        // While the counts are still being asked about, the question below says it better.
+        $lines = self::open_question() === '' ? self::state() : array_slice(self::state(), 0, 1);
+        echo '<div id="honeill-mdm-telemetry-said" class="notice notice-success is-dismissible" role="status" tabindex="-1"><p>' . esc_html(implode(' ', $lines)) . '</p></div>';
+        // After "common", which moves notices below the heading: moving one would take the focus off it.
+        wp_register_script('honeill-mdm-telemetry-said', false, array('common'), self::$version, true);
+        wp_enqueue_script('honeill-mdm-telemetry-said');
+        wp_add_inline_script('honeill-mdm-telemetry-said', "jQuery(function(){document.getElementById('honeill-mdm-telemetry-said').focus();});");
+    }
+
     /** The one-time question: only for administrators, only on the plugin's own pages, until answered or dismissed. One Honeill question per page. */
     private static function notice(): void
     {
@@ -189,8 +230,7 @@ final class Honeill_MDM_Telemetry
         if ($later && time() - $later < self::LATER_PERIOD) {
             return;
         }
-        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
-        if (!$screen || !in_array($screen->id, self::$screens, true)) {
+        if (!self::on_own_screen()) {
             return;
         }
 
@@ -203,12 +243,12 @@ final class Honeill_MDM_Telemetry
         } elseif ($question === 'counts') {
             echo '<strong>' . esc_html__('Share feature counts too?', 'honeill-media-duplicate-manager') . '</strong> ';
             /* translators: %s: what the feature counts are. */
-            echo esc_html(sprintf(__('You already send basic usage statistics. Honeill Media Duplicate Manager can also send a few counts about how it is used: %s. Numbers only: no names, addresses or anything about your visitors. Nothing extra is sent unless you agree.', 'honeill-media-duplicate-manager'), self::counts_text()));
+            echo esc_html(sprintf(__('You already send basic usage statistics. Honeill Media Duplicate Manager can also send a few counts about how it is used: %s. No names, addresses or anything about individual visitors. Nothing extra is sent unless you agree.', 'honeill-media-duplicate-manager'), self::counts_text()));
         } else {
             echo '<strong>' . esc_html__('Help improve Honeill Media Duplicate Manager?', 'honeill-media-duplicate-manager') . '</strong> ';
-            echo esc_html__('Allow it to send some site information to its author once a week: your site address (which can identify you or your business), WordPress, PHP and database versions, language, theme, web server type, memory limit, and how many users, posts, pages and media items the site has. No content, passwords or anything about your visitors is sent. You can turn this off at any time in the plugin settings, and your data is then deleted.', 'honeill-media-duplicate-manager');
+            echo esc_html__('Allow it to send a short technical report to its author, Hayden O\'Neill, once a week: a random ID for this site, the plugin, WordPress, PHP and database versions, language, web server type, memory limit, whether it is a multisite network or a test site, and how many posts and media items it has. Your site\'s address, its content and anything about its users or visitors are left out. You can turn this off at any time in the plugin settings, which also asks for what was sent to be deleted.', 'honeill-media-duplicate-manager');
         }
-        echo ' <a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . ' <span class="screen-reader-text">' . esc_html__('(opens in a new tab)', 'honeill-media-duplicate-manager') . '</span></a></p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:0.5em 0">'; // a div, not a p: a form can't sit inside a p
+        echo ' <a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . ' <span class="screen-reader-text">' . esc_html__('(opens in a new tab)', 'honeill-media-duplicate-manager') . '</span></a></p><div style="display:flex;flex-wrap:wrap;gap:8px;margin:0.5em 0">'; // a div, not a p: a form can't sit inside a p
         if ($question === 'more') {
             self::button('more', __('Share this too', 'honeill-media-duplicate-manager'), 'button-primary');
             self::button('nomore', __('Keep what I share now', 'honeill-media-duplicate-manager'), 'button-secondary');
@@ -226,9 +266,9 @@ final class Honeill_MDM_Telemetry
      * Dismissing the question (the notice's X) hides it for this user for 90 days without answering.
      * The script is inline and only loaded while the question can show.
      */
-    public static function enqueue(string $hook): void
+    public static function enqueue(): void
     {
-        if (!in_array($hook, self::$screens, true) || self::open_question() === '') {
+        if (!self::on_own_screen() || self::open_question() === '') {
             return;
         }
         $handle = 'honeill-mdm-telemetry';
@@ -241,19 +281,19 @@ final class Honeill_MDM_Telemetry
     public static function render_setting(): void
     {
         $on = self::opted_in();
-        echo '<p>' . ($on ? esc_html__('Usage statistics: on. Your site address and basic technical details are sent once a week.', 'honeill-media-duplicate-manager') : esc_html__('Usage statistics: off. Nothing is sent.', 'honeill-media-duplicate-manager')) . '</p>';
+        $lines = self::state();
+        echo '<p>' . esc_html($on ? $lines[0] : $lines[0] . ' ' . __('Turned on, they send the plugin\'s author, Hayden O\'Neill, a technical report once a week: a random ID, software versions, language, server details, whether the site is a multisite network or a test site, and how many posts and media items it has. Never its address.', 'honeill-media-duplicate-manager')) . '</p>';
         echo '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:16px 0 0">';
         if ($on) {
             self::button('no', __('Turn off and delete my data', 'honeill-media-duplicate-manager'), 'button-secondary');
         } else {
             self::button('basic', __('Turn on', 'honeill-media-duplicate-manager'), 'button-secondary');
         }
-        echo '<a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . ' <span class="screen-reader-text">' . esc_html__('(opens in a new tab)', 'honeill-media-duplicate-manager') . '</span></a></div>';
+        echo '<a href="' . esc_url(self::PRIVACY_URL) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('What is sent and why', 'honeill-media-duplicate-manager') . ' <span class="screen-reader-text">' . esc_html__('(opens in a new tab)', 'honeill-media-duplicate-manager') . '</span></a></div>';
         if ($on && self::has_counts()) {
             $counts = self::shares_counts();
             $agreed = self::agreed_list();
-            /* translators: %s: what the feature counts are. */
-            echo '<p>' . esc_html(sprintf($counts ? __('Feature counts: shared (%s).', 'honeill-media-duplicate-manager') : __('Feature counts: not shared (%s).', 'honeill-media-duplicate-manager'), $counts ? self::counts_text(1, $agreed) : self::counts_text())) . '</p>';
+            echo '<p>' . esc_html($lines[1]) . '</p>';
             echo '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:16px 0 0">';
             self::button($counts ? 'nocounts' : 'counts', $counts ? __('Stop sharing feature counts', 'honeill-media-duplicate-manager') : __('Share feature counts', 'honeill-media-duplicate-manager'), 'button-secondary');
             echo '</div>';
@@ -279,7 +319,7 @@ final class Honeill_MDM_Telemetry
     public static function handle(): void
     {
         if (!current_user_can('manage_options')) {
-            wp_die(esc_html__('You do not have permission to do this.', 'honeill-media-duplicate-manager'));
+            wp_die(esc_html__('You do not have permission to do this.', 'honeill-media-duplicate-manager'), '', array('response' => 403));
         }
         check_admin_referer(self::ACTION);
 
@@ -336,7 +376,7 @@ final class Honeill_MDM_Telemetry
         }
 
         $back = wp_get_referer();
-        wp_safe_redirect($back ? $back : admin_url());
+        wp_safe_redirect(add_query_arg(self::ACTION . '_said', '1', $back ? $back : admin_url()));
         exit;
     }
 
@@ -351,35 +391,39 @@ final class Honeill_MDM_Telemetry
         global $wpdb;
 
         $posts = wp_count_posts('post');
-        $pages = wp_count_posts('page');
         $media = wp_count_posts('attachment');
-        // get_user_count() is network-wide on multisite; this site's own users are what was agreed to.
-        $users = is_multisite() || !function_exists('get_user_count') ? count_users()['total_users'] : get_user_count();
         $server = isset($_SERVER['SERVER_SOFTWARE']) ? sanitize_text_field(wp_unslash($_SERVER['SERVER_SOFTWARE'])) : '';
-        // The product only (Apache, nginx, LiteSpeed…): exact versions next to a site address would help attackers if ever leaked.
+        // The product only (Apache, nginx, LiteSpeed…): nothing needs its exact version.
         $server = preg_match('/^[A-Za-z][A-Za-z0-9._-]*/', $server, $m) ? $m[0] : '';
 
         return array(
             'install_id' => (string) get_option(self::OPTION_ID, ''),
             'plugin' => self::SLUG,
             'plugin_version' => self::$version,
-            'site_url' => home_url('/'),
             'wp_version' => get_bloginfo('version'),
             'php_version' => PHP_VERSION,
             'mysql_version' => method_exists($wpdb, 'db_server_info') ? (string) $wpdb->db_server_info() : '',
             'locale' => get_locale(),
             'multisite' => is_multisite(),
-            'users' => (int) $users,
+            'test_site' => self::is_test_site(),
             'posts' => isset($posts->publish) ? (int) $posts->publish : 0,
-            'pages' => isset($pages->publish) ? (int) $pages->publish : 0,
             'media' => isset($media->inherit) ? (int) $media->inherit : 0,
             'server_software' => substr($server, 0, 64),
-            'theme' => (string) wp_get_theme()->get('Name'),
             'memory_limit' => (string) ini_get('memory_limit'), // PHP's own limit (WP_MEMORY_LIMIT is always defined, so it said nothing)
             // Only with the separate yes. The plugin adds its counts through this filter; the server keeps
             // only the counts it lists for this plugin and drops anything else.
             'metrics' => self::shares_counts() ? (array) apply_filters('honeill_mdm_telemetry_metrics', array()) : null,
         );
+    }
+
+    /** A developer's own machine or a staging copy, which the totals leave out. Worked out here, so that the address stays here. */
+    private static function is_test_site(): bool
+    {
+        $host = strtolower((string) wp_parse_url(home_url(), PHP_URL_HOST));
+        return wp_get_environment_type() !== 'production'
+            || preg_match('/^(localhost|[\d.]+|\[.*\])$|\.(local|localhost|test|example|invalid)$/', $host) // an IP address is never a public site's
+            || preg_match('/(^|\.)(sg-host\.com|wpengine\.com|wpenginepowered\.com|kinsta\.cloud|pantheonsite\.io|flywheelsites\.com|cloudwaysapps\.com|myftpupload\.com|instawp\.xyz)$/', $host)
+            || preg_match('/(^|\.)(staging|stage|dev|test|sandbox|preprod|uat)\d*\./', $host);
     }
 
     /** Weekly (and once after opting in). Does nothing unless opted in. */
@@ -390,6 +434,7 @@ final class Honeill_MDM_Telemetry
         }
         wp_safe_remote_post(self::ENDPOINT . 'report', array(
             'timeout' => 10,
+            'user-agent' => self::SLUG . '/' . self::$version, // WordPress's own names the site
             'headers' => array('Content-Type' => 'application/json'),
             'body' => wp_json_encode(self::payload()),
         ));
@@ -433,6 +478,7 @@ final class Honeill_MDM_Telemetry
     {
         $response = wp_safe_remote_post(self::ENDPOINT . 'forget', array(
             'timeout' => 5,
+            'user-agent' => self::SLUG . '/' . self::$version,
             'headers' => array('Content-Type' => 'application/json'),
             'body' => wp_json_encode(array('install_id' => $id, 'plugin' => self::SLUG)),
         ));

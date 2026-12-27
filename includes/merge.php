@@ -57,7 +57,14 @@ trait Honeill_MDM_Merge
     private static function merge_group(string $mode, int $keep_id, array $merge_ids, float $deadline = 0.0, bool $continuing = false): array
     {
         $started = microtime(true);
+        $turn = self::take_turn();
+        self::file_twins(true);
         $group = self::merge_plan($mode, $keep_id, $merge_ids, $continuing);
+        if (!$turn || self::merge_run_busy()) {
+            // Two merges at once could each take away what the other keeps.
+            $group['ids'] = array();
+            $group['result']['skipped'] = array('running' => count($merge_ids));
+        }
         if ($group['ids']) {
             // One read finds every row that might refer to one of the copies; each copy is then looked for in those rows alone.
             $pass = self::new_find_pass($group['ids']);
@@ -69,6 +76,7 @@ trait Honeill_MDM_Merge
             self::merge_finish($group, self::merge_left($group));
         }
         $result = self::merge_end($group);
+        self::end_turn();
         self::note_timing('merge', microtime(true) - $started, !$continuing && $result['done'] > 0);
 
         return $result;
@@ -78,13 +86,14 @@ trait Honeill_MDM_Merge
      * What a merge of $merge_ids into $keep_id will work through, after the checks that stop anything but
      * true copies of a usable master being merged. Passed through merge_repoint(), merge_finish() and
      * merge_end(), which a batch of groups ("Merge all") calls in turn, over as many requests as it takes.
+     * $safe is for a run that was started in Safe mode: it removes nothing, whatever the setting is by now.
      *
      * @param int[] $merge_ids
      */
-    private static function merge_plan(string $mode, int $keep_id, array $merge_ids, bool $continuing = false): array
+    private static function merge_plan(string $mode, int $keep_id, array $merge_ids, bool $continuing = false, bool $safe = false): array
     {
         $merge_ids = array_values(array_diff(array_filter(array_unique(array_map('absint', $merge_ids))), array($keep_id)));
-        $delete_mode = self::get_delete_mode();
+        $delete_mode = $safe ? 'repoint' : self::get_delete_mode();
         $group = array(
             'mode' => $mode,
             'keep' => $keep_id,
@@ -104,7 +113,7 @@ trait Honeill_MDM_Merge
             'result' => array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0, 'remaining' => array()),
         );
 
-        if (!$keep_id || get_post_type($keep_id) !== 'attachment' || get_post_status($keep_id) === 'trash' || $group['keep_file'] === '' || !is_readable($group['keep_file'])) {
+        if (!self::is_usable($keep_id)) {
             // Never move references to an image whose file is gone: every page using it would break.
             self::merge_skip($group, 'nomaster', count($merge_ids));
             return $group;
@@ -125,6 +134,62 @@ trait Honeill_MDM_Merge
         $group['result']['skipped'][$reason] = ($group['result']['skipped'][$reason] ?? 0) + $n;
     }
 
+    /** Have an image's record and details read from the database again: another request may have changed them since this one began. */
+    private static function read_afresh(int $id): void
+    {
+        wp_cache_delete($id, 'posts');
+        wp_cache_delete($id, 'post_meta');
+    }
+
+    /** Whether an image's record and its file are both there, read afresh: either may have gone since this request began. */
+    private static function is_usable(int $id): bool
+    {
+        self::read_afresh($id);
+        $file = $id && get_post_type($id) === 'attachment' && get_post_status($id) !== 'trash' ? (string) get_attached_file($id) : '';
+        clearstatcache(true, $file);
+
+        return $file !== '' && is_readable($file);
+    }
+
+    /**
+     * Asked before each copy is touched, and again before it is taken away: is the image being kept still there, is it
+     * still the picture this copy was compared with, and is the log entry still this merge's own? If the image has gone
+     * or changed, what this merge has done so far is undone, so that no page is left pointing at it. If somebody has
+     * undone or closed the entry, there is nothing to put back. Either way every copy of the group stays.
+     *
+     * @param array{id:int,file:string,stat?:string}|null $copy The copy about to go, as merge_repoint() noted it.
+     */
+    private static function merge_goes_on(array &$group, ?array $copy = null): bool
+    {
+        $entry = $group['entry'] ? self::get_entry((int) $group['entry']) : null;
+        if ($group['entry'] && (!$entry || $entry->state !== 'active')) {
+            $reason = 'undone';
+        } elseif (!self::is_usable((int) $group['keep'])) {
+            $reason = 'nomaster';
+        } elseif (isset($copy['stat']) && is_file((string) $copy['file']) && $copy['stat'] !== self::merge_stat($group, (string) $copy['file']) && !self::files_still_identical((int) $group['keep'], (string) $group['keep_file'], (int) $copy['id'], (string) $copy['file'])) {
+            $reason = 'changed';
+        } else {
+            return true;
+        }
+        if ($entry && $reason !== 'undone') {
+            self::undo_with_later((int) $entry->id);
+        }
+        $group['next'] = count($group['ids']);
+        $group['repointed'] = array();
+        $group['merged'] = array();
+        $group['result'] = array('done' => 0, 'refs' => 0, 'skipped' => array_intersect_key($group['result']['skipped'], array('notingroup' => 1)) + array($reason => count($group['ids'])), 'freed' => 0, 'remaining' => array());
+
+        return false;
+    }
+
+    /** What the two files looked like when they were compared, so that they are only read again if either has changed. */
+    private static function merge_stat(array $group, string $file): string
+    {
+        clearstatcache();
+
+        return self::file_stat((string) $group['keep_file']) . ' ' . self::file_stat($file);
+    }
+
     /**
      * Repoint every reference to each copy in turn, from $group['next'] on. $rows says where each copy might
      * be referred to (run_find_pass()). With a deadline it stops between copies and says where it got to.
@@ -135,11 +200,17 @@ trait Honeill_MDM_Merge
      */
     private static function merge_repoint(array &$group, array $rows, float $deadline = 0.0, bool &$worked = false): bool
     {
+        global $wpdb;
+
         for ($index = (int) $group['next']; $index < count($group['ids']); $index++, $group['next'] = $index) {
             if ($deadline > 0 && $worked && microtime(true) >= $deadline) {
                 return false;
             }
+            if (!self::merge_goes_on($group)) {
+                return true;
+            }
             $old_id = (int) $group['ids'][$index];
+            self::read_afresh($old_id);
             if (get_post_type($old_id) !== 'attachment' || get_post_status($old_id) === 'trash') {
                 self::merge_skip($group, 'notattachment');
                 continue;
@@ -148,12 +219,18 @@ trait Honeill_MDM_Merge
                 self::merge_skip($group, 'excluded');
                 continue;
             }
+            if (self::shares_file($old_id)) {
+                // Its file is another record's too (a translation's, say): that isn't a copy, and may be needed as it is.
+                self::merge_skip($group, 'shared');
+                continue;
+            }
 
             $old_file = (string) get_attached_file($old_id);
             $orphan = $old_file === '' || !file_exists($old_file);
 
             // Stored hashes can be stale (a file replaced since the scan). Exact groups are only
             // merged when the files on disk are still byte-for-byte identical right now.
+            $stat = $orphan || $group['mode'] === 'similar' ? null : self::merge_stat($group, $old_file);
             if (!$orphan && $group['mode'] !== 'similar' && !self::files_still_identical((int) $group['keep'], (string) $group['keep_file'], $old_id, $old_file)) {
                 self::merge_skip($group, 'changed');
                 continue;
@@ -175,6 +252,9 @@ trait Honeill_MDM_Merge
             self::$entry = (int) $group['entry'];
             self::$copy = $old_id;
             self::$only_rows = $rows[$old_id] ?? array();
+            if ((self::$only_rows[$wpdb->posts] ?? null) !== false) {
+                self::$only_rows[$wpdb->posts][] = (int) $group['keep']; // it may be given the copy's description, with a link to the copy in it
+            }
             try {
                 self::carry_details($old_id, (int) $group['keep']);
                 $refs = self::replace_attachment_references($old_id, (int) $group['keep']);
@@ -185,7 +265,7 @@ trait Honeill_MDM_Merge
                 self::$copy = 0;
             }
             $group['result']['refs'] += $refs;
-            $group['repointed'][] = array('id' => $old_id, 'refs' => $refs, 'file' => $old_file, 'orphan' => $orphan);
+            $group['repointed'][] = array('id' => $old_id, 'refs' => $refs, 'file' => $old_file, 'orphan' => $orphan, 'stat' => $stat);
         }
 
         return true;
@@ -256,6 +336,9 @@ trait Honeill_MDM_Merge
             }
             $worked = true;
             $copy = $group['repointed'][$index];
+            if (!self::merge_goes_on($group, $copy)) {
+                return true;
+            }
             $old_id = (int) $copy['id'];
             $refs = (int) $copy['refs'];
             $part = self::copy_part($entry, $old_id);
@@ -288,13 +371,16 @@ trait Honeill_MDM_Merge
                 update_post_meta($old_id, self::USAGE_META, $still);
                 self::merge_skip($group, 'stillused');
                 $group['used_in'][$old_id] = (array) ($left['where'][$old_id] ?? array());
-            } elseif ($delete_mode === 'delete') {
+            } elseif ($delete_mode === 'delete' && self::get_delete_mode() === 'delete') { // Safe mode can be switched on part-way through a run
                 // Two attachment records can point at the very same file (e.g. after an import), and an
                 // orphan record's generated sizes may be the master's files: then only the record goes.
                 // A file the master itself uses never moves.
                 $same_file = (string) $copy['file'] !== '' && wp_normalize_path((string) $copy['file']) === wp_normalize_path((string) $group['keep_file']);
                 $files = $copy['orphan'] || $same_file ? array() : array_values(array_filter(array_diff(self::removable_files($old_id), (array) $group['keep_files']), 'is_file'));
                 $bytes = self::quarantine_attachment($entry, $old_id, $files);
+                if ($bytes < 0 && !self::merge_goes_on($group)) {
+                    return true;
+                }
                 if ($bytes < 0) {
                     self::merge_skip($group, 'noquarantine');
                     $group['not_moved'][$old_id] = self::$hold_problem;
@@ -305,7 +391,7 @@ trait Honeill_MDM_Merge
             if ($bytes < 0) {
                 // Still in the library: noted in the entry, so its details and undo know about it.
                 if (!$redone) {
-                    self::add_part($entry, 'attachment', 'kept', $old_id, (string) get_post_meta($old_id, '_wp_attached_file', true), 0, '', array());
+                    self::add_part($entry, 'attachment', 'kept', $old_id, (string) get_post_meta($old_id, '_wp_attached_file', true), 0, '', array('orphan' => (bool) $copy['orphan']));
                     self::bump_entry($entry, $delete_mode === 'delete' ? 0 : 1, 0, $refs, 0);
                 }
                 if ($delete_mode === 'delete') {
@@ -382,9 +468,9 @@ trait Honeill_MDM_Merge
         global $wpdb;
 
         $old_alt = (string) get_post_meta($old_id, '_wp_attachment_image_alt', true);
-        if ($old_alt !== '' && (string) get_post_meta($keep_id, '_wp_attachment_image_alt', true) === '') {
-            if (self::note_other('alt', $keep_id, mb_substr($old_alt, 0, 600), array(), $dry_run) && !$dry_run) {
-                update_post_meta($keep_id, '_wp_attachment_image_alt', $old_alt);
+        if ($old_alt !== '' && (string) get_post_meta($keep_id, '_wp_attachment_image_alt', true) === '' && $wpdb->last_error === '') {
+            if (self::note_other('alt', $keep_id, mb_substr($old_alt, 0, 600), array('hashes' => array('alt' => md5($old_alt))), $dry_run) && !$dry_run) {
+                update_post_meta($keep_id, '_wp_attachment_image_alt', wp_slash($old_alt));
             }
         }
 
@@ -399,11 +485,53 @@ trait Honeill_MDM_Merge
                 $fields[$field] = (string) $old->{$field};
             }
         }
-        if ($fields && self::note_other('fields', $keep_id, mb_substr(implode("\n", $fields), 0, 600), array('fields' => array_keys($fields)), $dry_run) && !$dry_run) {
+        if ($fields && self::note_other('fields', $keep_id, mb_substr(implode("\n", $fields), 0, 600), array('fields' => array_keys($fields), 'hashes' => array_map('md5', $fields)), $dry_run) && !$dry_run) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- the attachment's own caption/description; cache cleared below.
             $wpdb->update($wpdb->posts, $fields, array('ID' => $keep_id));
             clean_post_cache($keep_id);
         }
+    }
+
+    /**
+     * Take back what carry_details() gave the kept image, where it still holds exactly that: what somebody has written
+     * there since stays.
+     *
+     * @return bool False when something was left.
+     */
+    private static function take_back_details(object $part, array $data): bool
+    {
+        global $wpdb;
+
+        $id = (int) $part->object_id;
+        clean_post_cache($id);
+        $post = get_post($id);
+        if (!$post) {
+            return true; // gone, and these with it
+        }
+        $now = array('alt' => (string) get_post_meta($id, '_wp_attachment_image_alt', true));
+        if ($part->place !== 'alt') {
+            $now = array_intersect_key(array('post_excerpt' => (string) $post->post_excerpt, 'post_content' => (string) $post->post_content), array_flip((array) ($data['fields'] ?? array())));
+        }
+        // Entries from before 1.3.4 only have the start of the text, in their summary, and wrote an alt text without its backslashes.
+        $all = implode("\n", $now);
+        $as_noted = mb_strlen($all) < 600 && in_array($all, array((string) $part->summary, wp_unslash((string) $part->summary)), true);
+        $back = true;
+        foreach ($now as $field => $text) {
+            if ($text === '') {
+                continue;
+            }
+            if (isset($data['hashes'][$field]) ? md5($text) !== $data['hashes'][$field] : !$as_noted) {
+                $back = false;
+            } elseif ($field === 'alt') {
+                delete_post_meta($id, '_wp_attachment_image_alt');
+            } else {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the attachment's own caption or description; cache cleared below.
+                $wpdb->update($wpdb->posts, array($field => ''), array('ID' => $id));
+            }
+        }
+        clean_post_cache($id);
+
+        return $back;
     }
 
     /** A one-off message shown on the next page load. */
@@ -476,7 +604,7 @@ trait Honeill_MDM_Merge
                         $lines[] = $row->{$column} . ' → ' . $value;
                     }
                 }
-                if (!self::note_other('yoast', (int) $row->id, implode("\n", array_unique($lines)), array('before' => $before), $dry_run)) {
+                if (!self::note_other('yoast', (int) $row->id, implode("\n", array_unique($lines)), array('before' => $before, 'after' => $data), $dry_run)) {
                     continue;
                 }
                 if (!$dry_run) {
@@ -597,7 +725,7 @@ trait Honeill_MDM_Merge
         if (!function_exists('wp_add_privacy_policy_content')) {
             return;
         }
-        $content = '<p class="privacy-policy-tutorial">' . esc_html__('Honeill Media Duplicate Manager compares the files in your media library to find duplicates. It collects no information about visitors, sets no cookies and sends nothing anywhere, apart from the optional, opt-in usage statistics described in its readme, which contain no personal data. For its clean-up history and clean-up log it stores the user ID of the administrator who ran each clean-up. WordPress\'s Export Personal Data and Erase Personal Data tools cover both, and they are removed when the plugin is deleted. You don\'t normally need to add anything to your privacy policy for it.', 'honeill-media-duplicate-manager') . '</p>';
+        $content = '<p class="privacy-policy-tutorial">' . esc_html__('Honeill Media Duplicate Manager compares the files in your media library to find duplicates. It collects no information about visitors, sets no cookies and sends nothing anywhere, apart from the optional, opt-in usage statistics described in its readme, which hold neither your site\'s address nor anything about visitors. For its clean-up history and clean-up log it stores the user ID of the administrator who ran each clean-up. WordPress\'s Export Personal Data and Erase Personal Data tools cover both, and they are removed when the plugin is deleted. If your privacy policy covers the people who manage the site, mention that record.', 'honeill-media-duplicate-manager') . '</p>';
         wp_add_privacy_policy_content(__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'), wp_kses_post($content));
     }
 

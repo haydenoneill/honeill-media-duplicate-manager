@@ -2,7 +2,8 @@
 /**
  * WordPress, as far as the plugin's database and file work uses it, for the checks that need a real database
  * and real files: the uploads folder is a temporary one and WordPress's tables are stood in for by SQLite, so
- * the plugin's own SQL runs as written. Required by tests/quarantine.php and tests/batch-merge.php.
+ * the plugin's own SQL runs as written. Required by tests/quarantine.php, tests/batch-merge.php
+ * and tests/certain.php.
  */
 
 if (!class_exists('SQLite3')) {
@@ -15,6 +16,7 @@ define('MINUTE_IN_SECONDS', 60);
 define('HOUR_IN_SECONDS', 3600);
 define('DAY_IN_SECONDS', 86400);
 define('EMPTY_TRASH_DAYS', 30);
+define('DB_NAME', 'test');
 
 $root = sys_get_temp_dir() . '/honeill-mdm-q-' . getmypid();
 $uploads = $root . '/uploads';
@@ -36,8 +38,21 @@ final class Test_WPDB
     public $termmeta = 'wp_termmeta';
     public $usermeta = 'wp_usermeta';
     public $options = 'wp_options';
+    public $comments = 'wp_comments';
+    public $commentmeta = 'wp_commentmeta';
+    public $term_taxonomy = 'wp_term_taxonomy';
     public $insert_id = 0;
     public $fail_inserts_into = '';
+    public $fail_updates_to = '';
+    /** @var callable|null Run once, just after the clean-up log has been written to: somebody else's save, or the request dying. */
+    public $after_log = null;
+    /** The tables aren't in UTF-8: the server's MD5() of what they hold isn't PHP's. */
+    public $not_utf8 = false;
+    /** Another request has the database's named lock. */
+    public $locked_by_other = false;
+    /** Part of a query whose read fails, as when the connection drops: no rows, and why in last_error. */
+    public $fail_reads_of = '';
+    public $last_error = '';
     /** @var string[]|null Every query get_results() runs, while this is an array. */
     public $queries = null;
     /** @var SQLite3 */
@@ -47,14 +62,21 @@ final class Test_WPDB
     {
         $this->db = new SQLite3(':memory:');
         $this->db->exec('PRAGMA case_sensitive_like = ON');
-        $this->db->exec("CREATE TABLE wp_posts (ID INTEGER PRIMARY KEY AUTOINCREMENT, post_type TEXT DEFAULT 'post', post_status TEXT DEFAULT 'publish', post_title TEXT DEFAULT '', post_content TEXT DEFAULT '', post_excerpt TEXT DEFAULT '')");
+        $this->db->createFunction('MD5', function ($text) { return md5($this->not_utf8 ? $text . ' in another character set' : $text); }, 1);
+        $this->db->createFunction('GET_LOCK', function () { return $this->locked_by_other ? 0 : 1; }, 2);
+        $this->db->createFunction('RELEASE_LOCK', static function () { return 1; }, 1);
+        $this->db->exec("CREATE TABLE wp_posts (ID INTEGER PRIMARY KEY AUTOINCREMENT, post_type TEXT DEFAULT 'post', post_status TEXT DEFAULT 'publish', post_title TEXT DEFAULT '', post_content TEXT DEFAULT '', post_excerpt TEXT DEFAULT '', post_parent INTEGER DEFAULT 0)");
+        $this->db->exec("CREATE TABLE wp_term_taxonomy (term_taxonomy_id INTEGER PRIMARY KEY AUTOINCREMENT, term_id INTEGER, taxonomy TEXT, description TEXT DEFAULT '')");
         $this->db->exec('CREATE TABLE wp_postmeta (meta_id INTEGER PRIMARY KEY AUTOINCREMENT, post_id INTEGER, meta_key TEXT, meta_value TEXT)');
         $this->db->exec('CREATE TABLE wp_termmeta (meta_id INTEGER PRIMARY KEY AUTOINCREMENT, term_id INTEGER, meta_key TEXT, meta_value TEXT)');
+        $this->db->exec("CREATE TABLE wp_comments (comment_ID INTEGER PRIMARY KEY AUTOINCREMENT, comment_type TEXT DEFAULT 'comment', comment_content TEXT DEFAULT '')");
+        $this->db->exec('CREATE TABLE wp_commentmeta (meta_id INTEGER PRIMARY KEY AUTOINCREMENT, comment_id INTEGER, meta_key TEXT, meta_value TEXT)');
         $this->db->exec('CREATE TABLE wp_usermeta (umeta_id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, meta_key TEXT, meta_value TEXT)');
         $this->db->exec('CREATE TABLE wp_options (option_id INTEGER PRIMARY KEY AUTOINCREMENT, option_name TEXT UNIQUE, option_value TEXT, autoload TEXT DEFAULT \'yes\')');
     }
 
     public function get_charset_collate() { return ''; }
+    public function suppress_errors($on = true) { return false; }
     public function esc_like($text) { return addcslashes($text, '_%\\'); }
 
     private function quote($value): string
@@ -88,6 +110,10 @@ final class Test_WPDB
         if (is_array($this->queries)) {
             $this->queries[] = $sql;
         }
+        $this->last_error = $this->fail_reads_of !== '' && strpos($sql, $this->fail_reads_of) !== false ? 'Lost connection to server during query' : '';
+        if ($this->last_error !== '') {
+            return array();
+        }
         if (preg_match("/^SHOW TABLES LIKE '(.+)'$/", $sql, $m)) {
             $name = stripslashes($m[1]);
             $found = $this->db->querySingle("SELECT name FROM sqlite_master WHERE type = 'table' AND name = " . $this->quote($name));
@@ -102,13 +128,15 @@ final class Test_WPDB
     }
 
     public function get_row($sql) { return $this->get_results($sql)[0] ?? null; }
-    public function get_var($sql) { $row = $this->get_row($sql); return $row ? array_values((array) $row)[0] : null; }
+    /** As WordPress does it: an empty value comes back as null, like no row at all. */
+    public function get_var($sql) { $row = $this->get_row($sql); $value = $row ? array_values((array) $row)[0] : null; return $value === '' ? null : $value; }
     public function get_col($sql) { return array_map(static function ($row) { return array_values((array) $row)[0]; }, $this->get_results($sql)); }
     public $fail_queries_matching = '';
 
     public function query($sql)
     {
-        if ($this->fail_queries_matching !== '' && strpos($sql, $this->fail_queries_matching) !== false) {
+        $this->last_error = '';
+        if (($this->fail_queries_matching !== '' && strpos($sql, $this->fail_queries_matching) !== false) || ($this->fail_updates_to !== '' && strpos($sql, "UPDATE {$this->fail_updates_to} ") === 0)) {
             return false;
         }
         $this->db->exec($this->translate($sql));
@@ -117,11 +145,18 @@ final class Test_WPDB
 
     public function insert($table, $data)
     {
+        $this->last_error = '';
         if ($this->fail_inserts_into === $table) {
             return false;
         }
         $this->db->exec("INSERT INTO {$table} (" . implode(', ', array_keys($data)) . ') VALUES (' . implode(', ', array_map(array($this, 'quote'), $data)) . ')');
-        $this->insert_id = $this->db->lastInsertRowID();
+        $this->insert_id = $id = $this->db->lastInsertRowID();
+        if ($this->after_log && $table === 'wp_honeill_mdm_cleanup_parts') {
+            $then = $this->after_log;
+            $this->after_log = null;
+            $then();
+            $this->insert_id = $id;
+        }
         return 1;
     }
 
@@ -136,6 +171,10 @@ final class Test_WPDB
 
     public function update($table, $data, $where)
     {
+        $this->last_error = '';
+        if ($this->fail_updates_to === $table) {
+            return false;
+        }
         $set = array();
         foreach ($data as $column => $value) {
             $set[] = $column . ' = ' . $this->quote($value);
@@ -146,12 +185,13 @@ final class Test_WPDB
 
     public function delete($table, $where)
     {
+        $this->last_error = '';
         $this->db->exec("DELETE FROM {$table} WHERE " . $this->where($where));
         return $this->db->changes();
     }
 }
 $GLOBALS['wpdb'] = $wpdb = new Test_WPDB();
-$GLOBALS['stub'] = array('basedir' => $uploads, 'logged' => array(), 'actions' => array(), 'trash_blocked' => false);
+$GLOBALS['stub'] = array('basedir' => $uploads, 'logged' => array(), 'actions' => array(), 'trash_blocked' => false, 'acting_as' => array(7));
 
 // --- WordPress, as far as these parts of the plugin use it ---------------------------------------------
 function add_action(...$a) {}
@@ -180,24 +220,23 @@ function wp_get_registered_image_subsizes() { return array('thumbnail' => array(
 function validate_file($file) { return strpos($file, '..') !== false || strpos($file, '/') === 0 ? 1 : 0; }
 function wp_slash($value) { return is_array($value) ? array_map('wp_slash', $value) : (is_string($value) ? addslashes($value) : $value); }
 function wp_unslash($value) { return is_array($value) ? array_map('wp_unslash', $value) : (is_string($value) ? stripslashes($value) : $value); }
-function is_serialized($data) { return is_string($data) && (bool) preg_match('/^([adObis]):/', trim($data)) && (trim($data) === 'b:0;' || @unserialize(trim($data)) !== false); }
-function maybe_serialize($data) { return is_array($data) || is_object($data) ? serialize($data) : $data; }
-function maybe_unserialize($data) { return is_serialized($data) ? @unserialize(trim($data)) : $data; }
+require __DIR__ . '/wp-functions.php';
 function wp_json_encode($data, $options = 0, $depth = 512) { return json_encode($data, $options, $depth); }
-function get_current_user_id() { return 7; }
+function get_current_user_id() { return end($GLOBALS['stub']['acting_as']); }
 function do_action($hook, ...$args) { $GLOBALS['stub']['actions'][] = $hook; }
 function update_meta_cache(...$a) { return true; }
 function wp_cache_delete(...$a) { return true; }
 function clean_post_cache(...$a) {}
 function clean_user_cache(...$a) {}
+function clean_term_cache(...$a) {}
 function get_transient($name) { $v = get_option('_transient_' . $name, null); return $v === null ? false : $v; }
 function set_transient($name, $value, $expires = 0) { return update_option('_transient_' . $name, $value); }
-function delete_transient($k) { return true; }
+function delete_transient($name) { return delete_option('_transient_' . $name); }
 function wp_next_scheduled($hook) { return false; }
 function wp_clear_scheduled_hook($hook) { return 0; }
 function wp_doing_cron() { return false; }
 function user_can($user, $capability) { return (int) $user === 7; }
-function wp_set_current_user($user) { $GLOBALS['stub']['acting_as'] = (int) $user; }
+function wp_set_current_user($user) { $GLOBALS['stub']['acting_as'][] = (int) $user; }
 function home_url() { return 'https://example.test'; }
 function esc_sql($text) { return SQLite3::escapeString((string) $text); }
 if (!defined('MB_IN_BYTES')) {
@@ -222,6 +261,7 @@ function add_option($name, $value, $deprecated = '', $autoload = null) { return 
 function delete_option($name) { global $wpdb; return (bool) $wpdb->delete('wp_options', array('option_name' => $name)); }
 
 function get_post($id) { global $wpdb; return $wpdb->get_row($wpdb->prepare('SELECT * FROM wp_posts WHERE ID = %d', $id)); }
+function wp_get_post_parent_id($id) { return (int) (get_post($id)->post_parent ?? 0); }
 function get_post_type($id) { $post = get_post($id); return $post ? $post->post_type : false; }
 function get_post_status($id) { $post = get_post($id); return $post ? $post->post_status : false; }
 function metadata_exists($type, $id, $key) { global $wpdb; return (bool) $wpdb->get_var($wpdb->prepare('SELECT 1 FROM wp_postmeta WHERE post_id = %d AND meta_key = %s', $id, $key)); }
@@ -279,6 +319,12 @@ function wp_untrash_post($id)
     delete_post_meta($id, '_wp_trash_meta_time');
     return get_post($id);
 }
+function get_the_title($id) { return (string) (get_post($id)->post_title ?? ''); }
+function get_post_field($field, $id, $context = 'display') { $post = get_post($id); return $post ? (string) $post->$field : ''; }
+function get_post_mime_type($id) { return get_post_type($id) === 'attachment' ? 'image/jpeg' : false; }
+function get_the_date($format = '', $id = 0) { return '2024-05-01'; }
+function wp_get_attachment_image_url($id, $size = 'thumbnail') { return wp_get_attachment_url($id); }
+function wp_list_pluck($list, $field) { return array_map(static function ($item) use ($field) { return is_array($item) ? $item[$field] : $item->$field; }, $list); }
 function wp_update_post($data) { global $wpdb; return $wpdb->update('wp_posts', array('post_status' => $data['post_status']), array('ID' => $data['ID'])); }
 /** As WordPress does it: the hook fires, then the files its details list are deleted, then the record. */
 function wp_delete_attachment($id, $force = false)
@@ -406,6 +452,16 @@ function files_in(string $dir): array
 }
 function part_rows(int $entry): array { global $wpdb; return $wpdb->get_results("SELECT * FROM wp_honeill_mdm_cleanup_parts WHERE cleanup_id = {$entry} ORDER BY id"); }
 function entry_row(int $entry) { global $wpdb; return $wpdb->get_row("SELECT * FROM wp_honeill_mdm_cleanups WHERE id = {$entry}"); }
+/** Set an image's row in the shared fingerprint table, as a scan would have left it (read now). */
+function fp_set(int $id, array $values): void
+{
+    global $wpdb;
+    if (!Honeill_MDM_Fingerprints::row($id)) {
+        $file = (string) get_attached_file($id);
+        $wpdb->insert('wp_honeill_media_fingerprints', array('attachment_id' => $id, 'file_size' => is_readable($file) ? filesize($file) : 0, 'stat' => Honeill_MDM_Fingerprints::stat($file)));
+    }
+    $wpdb->update('wp_honeill_media_fingerprints', $values, array('attachment_id' => $id));
+}
 /** Make an entry look as if it was written $seconds ago (and, with $expired, as if its time in quarantine is up). */
 function age_entry(int $entry, int $seconds, bool $expired = false): void
 {

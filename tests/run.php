@@ -32,14 +32,7 @@ function get_attached_file($id) { return $GLOBALS['stub']['files'][$id] ?? false
 function get_post_meta($id, $key = '', $single = false) { return $GLOBALS['stub']['meta'][$id][$key] ?? ''; }
 function update_post_meta($id, $key, $value) { $GLOBALS['stub']['meta'][$id][$key] = $value; return true; }
 function wp_update_attachment_metadata($id, $meta) { $GLOBALS['stub']['metadata'][$id] = $meta; return true; }
-function is_serialized($data)
-{
-    if (!is_string($data)) {
-        return false;
-    }
-    $data = trim($data);
-    return $data === 'N;' || (bool) preg_match('/^([adObis]):/', $data) && @unserialize($data) !== false || $data === 'b:0;';
-}
+require __DIR__ . '/wp-functions.php';
 function wp_json_encode($data, $options = 0, $depth = 512) { return json_encode($data, $options, $depth); }
 function size_format($bytes, $decimals = 0) { return $bytes > 0 ? round($bytes / 1024, $decimals) . ' KB' : false; }
 function wp_normalize_path($p) { return str_replace('\\', '/', (string) $p); }
@@ -52,6 +45,7 @@ function wp_check_filetype($file)
 
 final class Stub_WPDB
 {
+    public $last_error = '';
     public $postmeta = 'wp_postmeta';
     public $posts = 'wp_posts';
     public $termmeta = 'wp_termmeta';
@@ -80,7 +74,7 @@ final class Stub_WPDB
         $prefix = stripslashes(substr($query[1][0], 0, -1)); // the folder and a slash, or nothing for the uploads folder itself
         $ids = array();
         foreach ($library as $id => $relative) {
-            if (strpos($relative, $prefix) === 0 && strpos(substr($relative, strlen($prefix)), '/') === false) {
+            if (strncmp($relative, $prefix, strlen($prefix)) === 0 && strpos(substr($relative, strlen($prefix)), '/') === false) {
                 $ids[] = $id;
             }
         }
@@ -217,11 +211,13 @@ for ($n = 0; $n < 25000; $n++) {
     $big[$n] = sprintf('%08x%08x', mt_rand(), mt_rand());
     $big_members[$n] = array($n);
 }
-$t = microtime(true);
+// Processor time, not the clock: a busy machine makes this wait, which says nothing about the grouping.
+$t = getrusage();
 call('cluster_by_anchor', $big, $big_members, 6, 12);
-$seconds = microtime(true) - $t;
-echo '     (25,000 distinct fingerprints grouped in ' . round($seconds, 2) . "s)\n";
-check('25,000 distinct fingerprints group in under 10 seconds', $seconds < 10, true);
+$now = getrusage();
+$seconds = $now['ru_utime.tv_sec'] - $t['ru_utime.tv_sec'] + ($now['ru_utime.tv_usec'] - $t['ru_utime.tv_usec']) / 1000000;
+echo '     (25,000 distinct fingerprints grouped in ' . round($seconds, 2) . "s of processor time)\n";
+check('25,000 distinct fingerprints group in under 10 seconds of processor time', $seconds < 10, true);
 
 // --- Skip reasons survive the redirect. -------------------------------------------------------
 $encoded = call('encode_skipped', array('changed' => 2, 'notingroup' => 1));
@@ -262,9 +258,25 @@ $expected = '<img src="https://example.test/wp-content/uploads/2021/02/master-14
     . '{"url":"https:\/\/example.test\/wp-content\/uploads\/2021\/02\/master.jpg"}';
 check('resized URLs move to the matching size, else the full master', call('replace_resized_urls', $content), $expected);
 
-$prop->setValue(null, call('build_resized_context', 5, 0));
-check('counting mode marks resized URLs as references', call('replace_resized_urls', 'x/wp-content/uploads/2020/01/photo-410x270.jpg') !== 'x/wp-content/uploads/2020/01/photo-410x270.jpg', true);
 $prop->setValue(null, null);
+/** Whether a text uses an image, as the usage check asks it. */
+$uses_image = static function (string $text, int $id): bool {
+    foreach (array_combine(array('seed', 'files', 'hint', 'counting'), array_merge(call('image_target', $id), array(true))) as $name => $value) {
+        $p = new ReflectionProperty('Honeill_MDM', $name);
+        $p->setAccessible(true);
+        $was[$name] = $p->getValue();
+        $p->setValue(null, $value);
+    }
+    $used = call('replace_in_string', $text, array(), $id, 0) !== $text;
+    foreach ($was as $name => $value) {
+        $p = new ReflectionProperty('Honeill_MDM', $name);
+        $p->setAccessible(true);
+        $p->setValue(null, $value);
+    }
+    return $used;
+};
+$GLOBALS['stub']['meta'][5]['_wp_attached_file'] = '2020/01/photo.jpg';
+check('a resized URL that the image\'s details don\'t list counts as a use', array($uses_image('x/wp-content/uploads/2020/01/photo-410x270.jpg', 5), $uses_image('x/wp-content/uploads/2020/01/photo-1-410x270.jpg', 5)), array(true, false));
 
 // --- Thumbnails keep their size when repointed (issue #21). -----------------------------------------
 $GLOBALS['stub']['urls'] = array(
@@ -629,14 +641,19 @@ check('a plain option is not an image', call('id_reference_mode', 'wp_options', 
 // Declared at run time: a top-level function would exist from the start and hide the "ACF off" checks above.
 eval('function acf_get_field($key) { $types = array("field_img" => "image", "field_gal" => "gallery", "field_num" => "number"); return isset($types[$key]) ? array("type" => $types[$key]) : false; }');
 check('ACF block: image, gallery and repeater image fields are repointed, numbers are not', call('replace_in_string', $acf_block, array(), 12, 99), '<!-- wp:acf/hero {"name":"acf/hero","data":{"image":99,"_image":"field_img","count":12,"_count":"field_num","gallery":["99","13"],"_gallery":"field_gal","rows_0_photo":"99","_rows_0_photo":"field_img"},"mode":"edit"} /-->');
-check('ACF gallery holding both copies keeps the master once', call('replace_in_string', '<!-- wp:acf/g {"data":{"g":[12,99],"_g":"field_gal"}} /-->', array(), 12, 99), '<!-- wp:acf/g {"data":{"g":[99],"_g":"field_gal"}} /-->');
+check('ACF gallery holding both copies keeps its length and order: only the copy\'s number changes', call('replace_in_string', '<!-- wp:acf/g {"data":{"g":[7, 12,99,7],"_g":"field_gal"}} /-->', array(), 12, 99), '<!-- wp:acf/g {"data":{"g":[7, 99,99,7],"_g":"field_gal"}} /-->');
 
 // Third-party blocks: counted when an image-like attribute holds the ID, never rewritten.
 $counting->setValue(null, true);
 check('a third-party block\'s imageId counts as a use', call('replace_in_string', '<!-- wp:kadence/image {"imageId":12} /-->', array(), 12, 0) !== '<!-- wp:kadence/image {"imageId":12} /-->', true);
 check('a third-party block\'s unrelated number does not', call('replace_in_string', '<!-- wp:kadence/rowlayout {"columns":12,"uniqueID":"_12a"} /-->', array(), 12, 0), '<!-- wp:kadence/rowlayout {"columns":12,"uniqueID":"_12a"} /-->');
 check('an ID inside a longer number does not count', call('replace_in_string', '<!-- wp:x/gallery {"ids":[120,312]} /-->', array(), 12, 0), '<!-- wp:x/gallery {"ids":[120,312]} /-->');
+// Page builders' shortcodes that hold only an image's number: the same.
+$uses = static function (string $text): bool { return call('replace_in_string', $text, array(), 12, 0) !== $text; };
+check('a shortcode that holds only the image\'s number counts as a use, alone or in a list', array_map($uses, array('[vc_row][vc_single_image image="12" img_size="full"][/vc_row]', '[vc_gallery type="grid" images="7, 12"]', "[av_image src='' attachment='12' /]", '[et_pb_gallery gallery_ids="7,12"]', '[playlist ids="12"]', '[fusion_gallery image_ids="7,12"]', '{"html":"[vc_single_image image=\\"12\\"]"}')), array_fill(0, 7, true));
+check('a size, another number, a link\'s own ID and an HTML attribute do not, nor does Avada\'s, which keeps the address too', array_map($uses, array('[vc_row image_width="12" icon_size="12"]', '[vc_gallery images="120,312"]', '[row columns="12"]', '[row css=".a{background-image: url(/x.jpg?id=12)}"]', '[b]x[/b] <img data-id="12" width="12">', '[fusion_imageframe image_id="12|full"]/x.jpg[/fusion_imageframe]')), array_fill(0, 6, false));
 $counting->setValue(null, false);
+check('that shortcode is never rewritten', call('replace_in_string', '[vc_single_image image="12"]', array(), 12, 99), '[vc_single_image image="12"]');
 check('a third-party block is never rewritten', call('replace_in_string', '<!-- wp:kadence/image {"imageId":12} /-->', array(), 12, 99), '<!-- wp:kadence/image {"imageId":12} /-->');
 
 // Custom fields from other plugins: an image-like key holding the ID counts, but isn't rewritten.
@@ -644,6 +661,8 @@ check('a custom image field may be an ID', call('id_reference_mode', 'wp_postmet
 check('a price never is', call('id_reference_mode', 'wp_postmeta', 'price', 1), 'none');
 $counting->setValue(null, true);
 check('"maybe" counts while counting', call('replace_in_value', '12', array(), 12, 0, 'maybe'), '0');
+$list = static function (string $value): bool { return call('replace_in_value', $value, array(), 12, 0, 'maybe') !== $value; };
+check('so does a list of numbers with it in, but not a longer number, or a number in some text', array($list('7,12'), $list('["12","7"]'), $list('112,120'), $list('Room 12, floor 7')), array(true, true, false, false));
 $counting->setValue(null, false);
 check('"maybe" is left alone when merging', call('replace_in_value', '12', array(), 12, 99, 'maybe'), '12');
 
@@ -654,6 +673,16 @@ check('Gallery and Image widgets are repointed', call('replace_in_value', array(
 // [caption id="attachment_12"].
 check('caption shortcodes follow the image', call('replace_in_string', '[caption id="attachment_12" align="alignnone"]x[/caption][caption id="attachment_123"]y[/caption]', array(), 12, 99), '[caption id="attachment_99" align="alignnone"]x[/caption][caption id="attachment_123"]y[/caption]');
 
+// A list of images is one whatever its keys are, and only the copy's number in it changes.
+check('an image field\'s list keeps its keys, order and repeats', call('replace_in_value', array(3 => '7', 5 => '12', 9 => '7', 'x' => 12), array(), 12, 99, 'id'), array(3 => '7', 5 => '99', 9 => '7', 'x' => 99));
+
+// Where another plugin serves the uploads from an address of its own, content can hold that one or this site's.
+$GLOBALS['stub']['urls'] = array(12 => 'https://cdn.test/media/a/photo-1.jpg', 99 => 'https://cdn.test/media/b/photo.jpg');
+$GLOBALS['stub']['meta'][12]['_wp_attached_file'] = 'a/photo-1.jpg';
+$GLOBALS['stub']['meta'][99]['_wp_attached_file'] = 'b/photo.jpg';
+$here = wp_get_upload_dir()['baseurl'];
+check('both the address an image is served from and its own on this site are moved', call('replace_in_string', '<img src="https://cdn.test/media/a/photo-1.jpg"><img src="' . $here . '/a/photo-1.jpg">', call('build_url_map', 12, 99), 12, 99), '<img src="https://cdn.test/media/b/photo.jpg"><img src="' . $here . '/b/photo.jpg">');
+
 // Double-serialised values stay readable.
 $map = array('https://example.test/wp-content/uploads/a/photo-1.jpg' => 'https://example.test/wp-content/uploads/b/photo.jpg');
 $double = serialize(serialize(array('img' => 'https://example.test/wp-content/uploads/a/photo-1.jpg')));
@@ -661,12 +690,50 @@ $out = call('replace_urls_in_value', unserialize($double), $map, 12, 99);
 check('a double-serialised URL is rewritten', unserialize($out), array('img' => 'https://example.test/wp-content/uploads/b/photo.jpg'));
 check('an unreadable serialised string is left alone', call('replace_urls_in_value', 'a:1:{s:3:"bad', $map, 12, 99), 'a:1:{s:3:"bad');
 
+// The file names in a stored value, and which attachments they and its numbers point at.
+check('file names are found however they are written, sizes and doubled endings included', call('file_names_in', '<img src="/2024/05/photo-300x200.jpg" srcset="a/photo.min.jpg 2x"> url(bg.jpg.webp) {"u":"https:\/\/x.test\/logo.png"} old.jpg-copy one.jpg-b.unknown .htaccess v1.2 end.'), array('photo-300x200.jpg', 'photo.min.jpg', 'bg.jpg.webp', 'x.test', 'logo.png', 'old.jpg', 'one.jpg'));
+$stems = array('brochure' => array(7), 'other' => array(8));
+$link = ' https://example.test/wp-content/uploads/2024/05/brochure-300x200.jpg';
+check('a link is found after a very long stretch of text with no break in it', call('row_candidates', str_repeat('abcdefghij', 110000) . $link, array(7 => 0, 8 => 1), $stems), array(7));
+$limit = ini_set('pcre.backtrack_limit', '0');
+$unread = call('row_candidates', $link, array(7 => 0, 8 => 1), $stems);
+ini_set('pcre.backtrack_limit', $limit);
+check('a value that can\'t be read may refer to any of them', array($unread, call('row_candidates', $link, array(7 => 0, 8 => 1), $stems)), array(array(7, 8), array(7)));
+
 // Site-relative paths change only on this site, never inside another site's link.
 $GLOBALS['stub']['urls'] = array(12 => 'https://example.test/wp-content/uploads/a/photo-1.jpg', 99 => 'https://example.test/wp-content/uploads/b/photo.jpg');
 $GLOBALS['stub']['metadata'] = array();
 $url_map = call('build_url_map', 12, 99);
 check('a site-relative link is repointed', call('replace_in_string', '<img src="/wp-content/uploads/a/photo-1.jpg">', $url_map, 12, 99), '<img src="/wp-content/uploads/b/photo.jpg">');
+check('a link escaped for JSON is repointed whichever scheme it has, and another site\'s isn\'t', call('replace_in_string', '["https:\/\/example.test\/wp-content\/uploads\/a\/photo-1.jpg","http:\/\/example.test\/wp-content\/uploads\/a\/photo-1.jpg","\/\/example.test\/wp-content\/uploads\/a\/photo-1.jpg","http:\/\/other.test\/wp-content\/uploads\/a\/photo-1.jpg"]', $url_map, 12, 99), '["https:\/\/example.test\/wp-content\/uploads\/b\/photo.jpg","http:\/\/example.test\/wp-content\/uploads\/b\/photo.jpg","\/\/example.test\/wp-content\/uploads\/b\/photo.jpg","http:\/\/other.test\/wp-content\/uploads\/a\/photo-1.jpg"]');
 check('another site\'s link is untouched', call('replace_in_string', '<a href="https://staging.example.com/wp-content/uploads/a/photo-1.jpg">', $url_map, 12, 99), '<a href="https://staging.example.com/wp-content/uploads/a/photo-1.jpg">');
+
+// What an object keeps to itself can be read as text, so it counts; it is never rewritten.
+final class Test_Slide
+{
+    protected $image;
+    private $title;
+    public function __construct(string $image, string $title) { $this->image = $image; $this->title = $title; }
+}
+$GLOBALS['stub']['meta'][12]['_wp_attached_file'] = 'a/photo-1.jpg';
+$row = static function (string $image): string { return serialize(array('slide' => new Test_Slide($image, 'One'))); };
+$hidden = static function (string $image) use ($row): bool {
+    foreach (array_combine(array('seed', 'files', 'hint', 'counting'), array_merge(call('image_target', 12), array(true))) as $name => $value) {
+        $p = new ReflectionProperty('Honeill_MDM', $name);
+        $p->setAccessible(true);
+        $was[$name] = $p->getValue();
+        $p->setValue(null, $value);
+    }
+    $used = call('meta_row_rewrite', 'wp_options', 'slider', null, $row($image), array(), 12, 0) !== null;
+    foreach ($was as $name => $value) {
+        $p = new ReflectionProperty('Honeill_MDM', $name);
+        $p->setAccessible(true);
+        $p->setValue(null, $value);
+    }
+    return $used;
+};
+check('a link in an object\'s protected property counts as a use, and another image\'s doesn\'t', array($hidden('https://example.test/wp-content/uploads/a/photo-1.jpg'), $hidden('https://example.test/wp-content/uploads/a/photo-19.jpg')), array(true, false));
+check('but isn\'t rewritten', call('meta_row_rewrite', 'wp_options', 'slider', null, $row('https://example.test/wp-content/uploads/a/photo-1.jpg'), $url_map, 12, 99), null);
 
 // Deleting an attachment never takes another attachment's file with it.
 $GLOBALS['stub']['meta'][40] = array('_wp_attached_file' => '2020/01/photo.jpg', '_wp_attachment_backup_sizes' => array('full-orig' => array('file' => 'photo-150x150.jpg'), 'x' => array('file' => 'photo-e1.jpg')));
@@ -694,6 +761,27 @@ Honeill_MDM::maybe_upgrade();
 check('a saved choice is never changed', get_option('honeill_mdm_delete_mode'), 'repoint');
 Honeill_MDM::maybe_upgrade();
 check('the upgrade runs once per version', get_option('honeill_mdm_version'), Honeill_MDM::VERSION);
+
+// --- Saving Settings. ----------------------------------------------------------------------------------
+function current_user_can($capability) { return true; }
+function check_admin_referer($action) { return 1; }
+function wp_unslash($value) { return $value; }
+function sanitize_text_field($text) { return (string) $text; }
+function sanitize_textarea_field($text) { return (string) $text; }
+function home_url() { return 'https://example.test'; }
+function admin_url($path = '') { return $path; }
+function add_query_arg($args, $url) { return $url; }
+function wp_safe_redirect($url) { throw new RuntimeException('redirected'); } // save_settings() exits after it
+$saved = static function (array $post): string {
+    $_POST = $post;
+    try {
+        Honeill_MDM::save_settings();
+    } catch (RuntimeException $e) {
+        $_POST = array();
+    }
+    return (string) get_option('honeill_mdm_delete_mode');
+};
+check('copies only go to quarantine when Settings says so: a save without that choice means Safe mode', array($saved(array('delete_mode' => 'delete')), $saved(array('delete_mode' => 'repoint')), $saved(array('delete_mode' => 'delete')), $saved(array('batch_size' => '50'))), array('delete', 'repoint', 'delete', 'repoint'));
 
 // --- 0.13 moves the generic honeill_ names to the plugin's own (issue #20). --------------------------
 $GLOBALS['stub']['options'] = array('honeill_mdm_version' => '0.12.0', 'honeill_delete_mode' => 'delete', 'honeill_space_freed' => 4096, 'honeill_dismissed_sets' => array(array(1, 2)), 'honeill_visual_distance' => 8, 'honeill_mdm_visual_distance' => 5);
@@ -729,9 +817,12 @@ check('only the quarantine ever deletes an attachment for good', $direct, array(
 $php = implode('', array_map('file_get_contents', glob(dirname(__DIR__) . '/includes/*.php')));
 $cli = (string) file_get_contents(__DIR__ . '/../includes/cli.php');
 check('WP-CLI: wp honeill-mdm has stats, diagnostics, scan, merge and report (Public API)', array_map(static function ($command) use ($cli) { return (bool) preg_match('/public function ' . $command . '\(\$args, \$assoc\): void/', $cli); }, array('stats', 'diagnostics', 'scan', 'merge', 'report')), array(true, true, true, true, true));
+check('WP-CLI: no command declares a flag as required, because WP-CLI then refuses the flag itself', preg_match_all('/^\s*\* --[a-z-]+\s*$/m', $cli), 0);
 check('WP-CLI: a merge needs --exact, and asks unless --yes', array(strpos($cli, "isset(\$assoc['exact'])") !== false, strpos($cli, "WP_CLI::confirm('Merge them?', \$assoc)") !== false), array(true, true));
 check('the browser\'s own pop-ups are only the fallback of the one dialog', array(substr_count((string) file_get_contents(__DIR__ . '/../assets/admin.js') . (string) file_get_contents(__DIR__ . '/../assets/admin-runs.js'), 'window.confirm('), substr_count((string) file_get_contents(__DIR__ . '/../assets/admin.js') . (string) file_get_contents(__DIR__ . '/../assets/admin-runs.js'), 'window.alert(')), array(1, 1));
 check('a merged copy\'s title is noted in the log, and never treated as a change to undo', array(strpos((string) file_get_contents(__DIR__ . '/../includes/merge.php'), "self::add_part(\$entry, 'note', 'kept', \$old_id, 'title'") !== false, strpos((string) file_get_contents(__DIR__ . '/../includes/log.php'), "'note'") === false), array(true, true));
+check('no link has a name that leaves out the words it shows (WCAG 2.5.3)', preg_match_all('/<a [^>]*aria-label=/', $php), 0);
+check('the two links of a row in the Clean-up Log are each 24px high (WCAG 2.5.8)', preg_match('/\.honeill-mdm-log th a \{\s+display: inline-block;\s+padding: 4px 0;\s+\}/', (string) file_get_contents(__DIR__ . '/../assets/admin.css')), 1);
 $js = file_get_contents(__DIR__ . '/../assets/admin.js') . file_get_contents(__DIR__ . '/../assets/admin-runs.js');
 preg_match_all("/add_action\('admin_post_([a-z0-9_]+)'/", $php, $m);
 $posted = $m[1];
@@ -781,8 +872,11 @@ check('the readme\'s Stable tag and the plugin header agree', preg_match('/^Stab
 // The one-time upgrade has its own stand-ins, so it runs in its own process
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/upgrade.php'), $upgrade_failed);
 $failures += $upgrade_failed ? 1 : 0;
-passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/telemetry.php'), $telemetry_failed);
-$failures += $telemetry_failed ? 1 : 0;
+// So have the checks of what every Honeill plugin shares
+foreach (array('telemetry', 'logger', 'uninstall') as $shared) {
+    passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/' . $shared . '.php'), $shared_failed);
+    $failures += $shared_failed ? 1 : 0;
+}
 // The old-names feature count needs hooks that behave as WordPress's do, so it has its own stand-ins as well
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/old-names.php'), $old_names_failed);
 $failures += $old_names_failed ? 1 : 0;
@@ -791,6 +885,8 @@ passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/quarantin
 $failures += $quarantine_failed ? 1 : 0;
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/batch-merge.php'), $batch_failed);
 $failures += $batch_failed ? 1 : 0;
+passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/certain.php'), $certain_failed);
+$failures += $certain_failed ? 1 : 0;
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fingerprint.php'), $fingerprint_failed);
 $failures += $fingerprint_failed ? 1 : 0;
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fingerprints-contract.php'), $contract_failed);

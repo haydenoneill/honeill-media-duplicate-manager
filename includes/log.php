@@ -211,6 +211,67 @@ trait Honeill_MDM_Log
         $wpdb->update(self::log_table(), array('state' => $state), array('id' => $entry));
     }
 
+    /** Whether an entry can still be added to: nobody has undone or closed it. */
+    private static function entry_open(int $entry): bool
+    {
+        $row = self::get_entry($entry);
+
+        return $row !== null && $row->state === 'active';
+    }
+
+    /**
+     * Taking images away, bringing them back and deleting them for good happen one at a time, whoever asks. A named lock
+     * of the database's sees to that: it ends with the request that has it, however that ends, so none is ever left
+     * behind. Where the database has no such locks each goes ahead, and hold_files() still looks at the entry.
+     *
+     * @param int $wait Seconds to wait for whoever has it.
+     * @return bool False when somebody else had it all that time: nothing may be changed then.
+     */
+    private static function take_turn(int $wait = 10): bool
+    {
+        global $wpdb;
+
+        if (self::$turns === 0) {
+            $quiet = $wpdb->suppress_errors(true);
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock has to be asked of the database itself.
+            $given = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', self::turn_name(), $wait));
+            $wpdb->suppress_errors($quiet);
+            $wpdb->last_error = '';
+            if ((string) $given === '0') {
+                return false;
+            }
+        }
+        self::$turns++;
+
+        return true;
+    }
+
+    /** Let the next one in. Nothing happens when the turn wasn't given. */
+    private static function end_turn(): void
+    {
+        global $wpdb;
+
+        if (self::$turns > 0 && --self::$turns === 0) {
+            $quiet = $wpdb->suppress_errors(true);
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- as above.
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', self::turn_name()));
+            $wpdb->suppress_errors($quiet);
+            $wpdb->last_error = '';
+        }
+    }
+
+    /** The lock's name: a server's are shared by every site on it, and can't be longer than 64 characters. */
+    private static function turn_name(): string
+    {
+        return 'honeill_mdm_' . md5((defined('DB_NAME') ? constant('DB_NAME') : '') . self::log_table());
+    }
+
+    /** What is said when the turn wasn't given. */
+    private static function turn_text(): string
+    {
+        return __('A merge or another clean-up is at work at the moment. Wait until it has finished, then try again. Nothing was changed.', 'honeill-media-duplicate-manager');
+    }
+
     /** The newest row this entry has about a copy, or null: a step cut short may have got that far. */
     private static function copy_part(int $entry, int $id): ?object
     {
@@ -251,7 +312,8 @@ trait Honeill_MDM_Log
 
         $parts = self::parts_table();
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
-        if ((int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$parts} WHERE cleanup_id = %d AND NOT (kind = 'attachment' AND state = 'kept')", $entry)) === 0) {
+        $left = $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$parts} WHERE cleanup_id = %d AND NOT (kind = 'attachment' AND state = 'kept')", $entry));
+        if ($left !== null && (int) $left === 0) { // null: it couldn't be counted
             // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the plugin's own tables.
             $wpdb->delete($parts, array('cleanup_id' => $entry));
             $wpdb->delete(self::log_table(), array('id' => $entry));
@@ -403,7 +465,7 @@ trait Honeill_MDM_Log
     {
         global $wpdb;
 
-        $names = array($wpdb->postmeta => 'postmeta', $wpdb->termmeta => 'termmeta', $wpdb->usermeta => 'usermeta', $wpdb->options => 'options');
+        $names = array($wpdb->postmeta => 'postmeta', $wpdb->termmeta => 'termmeta', $wpdb->usermeta => 'usermeta', $wpdb->options => 'options', $wpdb->posts => 'excerpt', $wpdb->term_taxonomy => 'description');
         return $names[$table] ?? '';
     }
 
@@ -424,15 +486,15 @@ trait Honeill_MDM_Log
 
     /**
      * Every stored value a clean-up rewrites comes through here just before it is changed. A real change
-     * is written to the entry in progress with the value as it was; false means that couldn't be done, and
-     * the caller must then leave the value alone. A dry run only notes it, when a preview is being made.
+     * is written to the entry in progress with the value as it was, and its part's ID returned; 0 means that couldn't
+     * be done, and the caller must then leave the value alone. A dry run only notes it, when a preview is being made.
      *
-     * @param string   $place posts | postmeta | termmeta | usermeta | options
+     * @param string   $place posts | postmeta | termmeta | usermeta | options | excerpt | description
      * @param int      $row   The row's ID in that table.
      * @param int|null $owner The post, term or user the row belongs to.
      * @param array    $extra Anything more undo should have ("removed": lines taken off an image's details).
      */
-    private static function note_change(string $place, int $row, string $key, ?int $owner, string $old, string $new, bool $dry_run, array $extra = array()): bool
+    private static function note_change(string $place, int $row, string $key, ?int $owner, string $old, string $new, bool $dry_run, array $extra = array()): int
     {
         $where = $place === 'posts' ? $place : $place . ':' . $key;
         $object = $place === 'posts' ? $row : (int) $owner;
@@ -441,10 +503,10 @@ trait Honeill_MDM_Log
             if (is_array(self::$preview)) {
                 self::$preview[] = array('place' => $where, 'object' => $object, 'summary' => self::summarise($old, $new));
             }
-            return true;
+            return 1;
         }
         if (!self::$entry || $place === '') {
-            return false;
+            return 0;
         }
 
         return self::add_part(self::$entry, 'change', 'done', $object, $where, 0, self::summarise($old, $new), $extra + array(
@@ -453,7 +515,7 @@ trait Honeill_MDM_Log
             'copy' => self::$copy,
             'old' => $old,
             'hash' => md5($new),
-        )) > 0;
+        ));
     }
 
     /**
@@ -474,6 +536,19 @@ trait Honeill_MDM_Log
         return self::add_part(self::$entry, 'change', 'done', $object, $place, 0, wp_check_invalid_utf8($summary, true), $data + array('copy' => self::$copy)) > 0;
     }
 
+    /** Undo one clean-up, once whatever is at work on it has finished (put_back()). @return array{type:string,text:string,done:bool} */
+    private static function undo_entry(int $id): array
+    {
+        if (!self::take_turn()) {
+            return array('type' => 'warning', 'text' => self::turn_text(), 'done' => false);
+        }
+        try {
+            return self::put_back($id);
+        } finally {
+            self::end_turn();
+        }
+    }
+
     /**
      * Undo one clean-up. Everything it put in quarantine comes back first: all of it, or nothing is
      * touched. Then each value it rewrote is put back as it was, unless that value has been edited since,
@@ -483,7 +558,7 @@ trait Honeill_MDM_Log
      *
      * @return array{type:string,text:string,done:bool}
      */
-    private static function undo_entry(int $id): array
+    private static function put_back(int $id): array
     {
         global $wpdb;
 
@@ -491,12 +566,20 @@ trait Honeill_MDM_Log
         if (!$entry || $entry->state !== 'active') {
             return array('type' => 'warning', 'text' => __('That clean-up can no longer be undone.', 'honeill-media-duplicate-manager'), 'done' => false);
         }
+        if ((string) $entry->run !== '' && self::merge_run_busy((string) $entry->run)) {
+            return array('type' => 'warning', 'text' => __('The "Merge all" run that made that clean-up hasn\'t finished. Wait for it or cancel it, then try again. Nothing was changed.', 'honeill-media-duplicate-manager'), 'done' => false);
+        }
+
+        $parts = self::get_parts($id);
+        if (!$parts && $wpdb->last_error !== '') {
+            return array('type' => 'error', 'text' => __('The Clean-up Log couldn\'t be read, so nothing was changed. Try again.', 'honeill-media-duplicate-manager'), 'done' => false);
+        }
 
         $held = array();
         $binned = array();
         $changes = array();
-        $images = (int) $entry->keep_id ? array((int) $entry->keep_id) : array();
-        foreach (self::get_parts($id) as $part) {
+        $images = array();
+        foreach ($parts as $part) {
             if ($part->kind === 'change') {
                 if ($part->state === 'done') {
                     $changes[] = $part;
@@ -510,13 +593,17 @@ trait Honeill_MDM_Log
             }
             if ((int) $part->object_id) {
                 $images[] = (int) $part->object_id;
+                self::read_afresh((int) $part->object_id);
             }
-        }
 
-        // Every image a reference would point at again must still exist, or putting references back would break pages.
-        foreach (array_unique($images) as $image) {
-            if (get_post_type($image) !== 'attachment') {
-                return array('type' => 'error', 'text' => __('That clean-up can\'t be undone because one of its images has since been deleted for good. Nothing was changed.', 'honeill-media-duplicate-manager'), 'done' => false);
+            // Every image a reference would point at again must still be there, or putting references back would break
+            // pages: its record, and its file unless that was missing already. The one that was kept may have gone.
+            $there = !(int) $part->object_id || get_post_type((int) $part->object_id) === 'attachment';
+            if ($there && $part->kind === 'attachment' && $part->state !== 'held') {
+                $there = $part->state !== 'deleted' && (!empty(self::part_data($part)['orphan']) || file_exists((string) get_attached_file((int) $part->object_id)));
+            }
+            if (!$there) {
+                return array('type' => 'error', 'text' => __('That clean-up can\'t be undone because one of its images, or its file, has since been deleted for good. Nothing was changed.', 'honeill-media-duplicate-manager'), 'done' => false);
             }
         }
         foreach ($held as $part) {
@@ -549,35 +636,38 @@ trait Honeill_MDM_Log
 
         $restored = 0;
         $edited = 0;
+        $refused = 0;
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- tables and columns come from the plugin's own fixed list (table_of_place()); values are prepared.
         foreach (array_reverse($changes) as $part) {
             $data = self::part_data($part);
             $place = (string) strtok((string) $part->place, ':');
             $done = false;
 
-            if ($place === 'alt') {
-                delete_post_meta((int) $part->object_id, '_wp_attachment_image_alt');
-                $done = true;
-            } elseif ($place === 'fields') {
-                $fields = array_intersect((array) ($data['fields'] ?? array()), array('post_excerpt', 'post_content'));
-                if ($fields) {
-                    $wpdb->update($wpdb->posts, array_fill_keys($fields, ''), array('ID' => (int) $part->object_id));
-                    clean_post_cache((int) $part->object_id);
-                }
-                $done = true;
+            if ($place === 'alt' || $place === 'fields') {
+                $done = self::take_back_details($part, $data);
             } elseif ($place === 'yoast') {
                 $before = array_intersect_key((array) ($data['before'] ?? array()), array_flip(array('open_graph_image', 'open_graph_image_id', 'open_graph_image_meta', 'twitter_image', 'twitter_image_id')));
                 if ($before) {
-                    $done = false !== $wpdb->update($wpdb->prefix . 'yoast_indexable', $before, array('id' => (int) $part->object_id));
+                    // While the row holds what the merge wrote (entries from before 1.3.4 don't say what that was).
+                    $done = (bool) $wpdb->update($wpdb->prefix . 'yoast_indexable', $before, array('id' => (int) $part->object_id) + array_intersect_key((array) ($data['after'] ?? array()), $before));
                 }
             } else {
                 $old = isset($data['old']) && is_string($data['old']) ? $data['old'] : null;
                 $row = (int) ($data['row'] ?? 0);
                 $t = $place === 'posts' ? array($wpdb->posts, 'ID', '', 'post_content', '') : self::table_of_place($place);
                 if ($t && $old !== null && $row) {
-                    $now = $wpdb->get_var($wpdb->prepare("SELECT {$t[3]} FROM {$t[0]} WHERE {$t[1]} = %d", $row));
-                    if ($now !== null && md5((string) $now) === (string) ($data['hash'] ?? '')) {
-                        $wpdb->update($t[0], array($t[3] => $old), array($t[1] => $row));
+                    // Not get_var(): it says null for an empty value too, and an empty value may be what undo has to put right.
+                    $found = $wpdb->get_row($wpdb->prepare("SELECT {$t[3]} AS row_value FROM {$t[0]} WHERE {$t[1]} = %d", $row));
+                    if (!$found && $wpdb->last_error !== '') {
+                        $refused++; // couldn't be read, which isn't the same as gone
+                        continue;
+                    }
+                    $now = $found ? (string) $found->row_value : null;
+                    if ($now !== null && md5($now) === (string) ($data['hash'] ?? '')) {
+                        if (!self::swap_value($t, $row, $now, $old)) {
+                            $refused++; // the log may hold the only copy of the old value, so it stays there
+                            continue;
+                        }
                         if ($place === 'posts') {
                             clean_post_cache($row);
                         } else {
@@ -587,7 +677,7 @@ trait Honeill_MDM_Log
                         $done = true;
                     } elseif ($now !== null && !empty($data['removed']) && is_array($data['removed'])) {
                         // An image's details that a later clean-up has changed again: put back just the lines this one took off.
-                        $meta = maybe_unserialize((string) $now);
+                        $meta = maybe_unserialize($now);
                         if (is_array($meta)) {
                             foreach ((array) ($data['removed']['sizes'] ?? array()) as $size_name => $size) {
                                 if (!isset($meta['sizes'][$size_name])) {
@@ -597,7 +687,10 @@ trait Honeill_MDM_Log
                             if (!empty($data['removed']['original']) && empty($meta['original_image'])) {
                                 $meta['original_image'] = $data['removed']['original'];
                             }
-                            $wpdb->update($t[0], array($t[3] => maybe_serialize($meta)), array($t[1] => $row));
+                            if (!self::swap_value($t, $row, $now, (string) maybe_serialize($meta))) {
+                                $refused++;
+                                continue;
+                            }
                             self::invalidate_meta_cache($t[0], (int) $part->object_id ?: null, (string) ($data['key'] ?? ''));
                             $done = true;
                         }
@@ -616,9 +709,14 @@ trait Honeill_MDM_Log
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         self::flush_elementor_css();
-        foreach (array_unique($images) as $image) {
+        foreach (array_unique(array_merge($images, array((int) $entry->keep_id))) as $image) {
             delete_transient('honeill_mdm_usage_' . $image);
             delete_post_meta($image, self::USAGE_META);
+        }
+        if ($refused > 0) {
+            Honeill_MDM_Logger::error('undo_refused', __('The database refused to put some values back as they were. They are still in the Clean-up Log, so the undo can be tried again.', 'honeill-media-duplicate-manager'), array('entry' => $id, 'places' => $refused));
+            /* translators: %d: number of places not put back. */
+            return array('type' => 'error', 'text' => sprintf(_n('The database refused to put %d place back as it was. Everything else is back. Press Undo again to try it once more.', 'The database refused to put %d places back as they were. Everything else is back. Press Undo again to try them once more.', $refused, 'honeill-media-duplicate-manager'), $refused), 'done' => false);
         }
         self::set_entry_state($id, 'undone');
         Honeill_MDM_Logger::info('cleanup_undone', 'Clean-up undone.', array('entry' => $id, 'type' => (string) $entry->type, 'kept' => (int) $entry->keep_id, 'back' => $back, 'files' => $files_back, 'restored' => $restored, 'edited' => $edited));
@@ -638,7 +736,10 @@ trait Honeill_MDM_Log
         }
         if ($edited > 0) {
             /* translators: %d: number of places left as they are. */
-            $text[] = sprintf(_n('%d place has been edited since, so it was left as it is.', '%d places have been edited since, so they were left as they are.', $edited, 'honeill-media-duplicate-manager'), $edited);
+            $text[] = sprintf(_n('%d place has been changed since (by somebody, or by a later clean-up), so it was left as it is.', '%d places have been changed since (by somebody, or by a later clean-up), so they were left as they are.', $edited, 'honeill-media-duplicate-manager'), $edited);
+        }
+        if (self::kept_image_gone($entry)) {
+            $text[] = __('The image that was kept no longer exists.', 'honeill-media-duplicate-manager');
         }
         // A restored image keeps its fingerprint, so it is back in its exact and similar groups at once; what
         // the other scans noted about it went when it was removed.
@@ -649,6 +750,23 @@ trait Honeill_MDM_Log
         }
 
         return array('type' => $edited ? 'warning' : 'success', 'text' => implode(' ', $text), 'done' => true);
+    }
+
+    /**
+     * Undo a clean-up that can't be left as it is (a merge whose kept image has just gone), after any later ones that
+     * changed the same places: a value goes back only when nothing has changed it since.
+     */
+    private static function undo_with_later(int $id): void
+    {
+        global $wpdb;
+
+        $table = self::parts_table();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
+        $later = $wpdb->get_col($wpdb->prepare("SELECT DISTINCT q.cleanup_id FROM {$table} p INNER JOIN {$table} q ON q.kind = 'change' AND q.object_id = p.object_id AND q.place = p.place AND q.state = 'done' AND q.id > p.id AND q.cleanup_id > p.cleanup_id WHERE p.cleanup_id = %d AND p.kind = 'change' AND p.state = 'done' ORDER BY q.cleanup_id DESC", $id));
+        foreach ($later as $other) {
+            self::undo_with_later((int) $other);
+        }
+        self::undo_entry($id);
     }
 
     /**

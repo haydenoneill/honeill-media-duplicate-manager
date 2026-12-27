@@ -15,7 +15,7 @@ trait Honeill_MDM_Preview
      *
      * @param int[] $merge_ids
      * @return array{error:string,keep:string,left:int,copies:array<int,array{id:int,file:string,outcome:string,changes:array<int,array{place:string,object:int,summary:string}>,files:array<int,array{0:string,1:int}>}>}
-     *         outcome: quarantine | record (only the record goes) | repoint (Safe mode) | kept (something may still show it) | changed | gone
+     *         outcome: quarantine | record (only the record goes) | repoint (Safe mode) | kept (something may still show it) | changed | shared | gone
      */
     private static function preview_merge(string $mode, int $keep_id, array $merge_ids, float $deadline): array
     {
@@ -23,7 +23,7 @@ trait Honeill_MDM_Preview
         $merge_ids = array_values(array_diff(array_filter(array_unique(array_map('absint', $merge_ids))), array($keep_id)));
 
         $keep_file = $keep_id ? (string) get_attached_file($keep_id) : '';
-        if (!$keep_id || get_post_type($keep_id) !== 'attachment' || get_post_status($keep_id) === 'trash' || $keep_file === '' || !is_readable($keep_file)) {
+        if (!self::is_usable($keep_id)) {
             $result['error'] = __('The master image or its file no longer exists. Pick another master.', 'honeill-media-duplicate-manager');
             return $result;
         }
@@ -49,6 +49,11 @@ trait Honeill_MDM_Preview
                 $result['copies'][] = $copy;
                 continue;
             }
+            if (self::shares_file($old_id)) {
+                $copy['outcome'] = 'shared';
+                $result['copies'][] = $copy;
+                continue;
+            }
             $orphan = $old_file === '' || !file_exists($old_file);
             if (!$orphan && $mode !== 'similar' && !self::files_still_identical($keep_id, $keep_file, $old_id, $old_file)) {
                 $copy['outcome'] = 'changed';
@@ -65,9 +70,13 @@ trait Honeill_MDM_Preview
             self::$preview = null;
             self::$copy = 0;
 
+            $uses = self::new_usage_pass(array($old_id), true);
+            if ($delete) {
+                self::run_usage_pass($uses);
+            }
             if (!$delete) {
                 $copy['outcome'] = 'repoint';
-            } elseif (self::still_used($old_id) > $rows) {
+            } elseif ($uses['counts'][$old_id] > $rows) {
                 // More places may show it than a merge can rewrite: it would be kept, as a merge would keep it.
                 $copy['outcome'] = 'kept';
             } else {
@@ -98,8 +107,9 @@ trait Honeill_MDM_Preview
             'quarantine' => __('Its references would move to the master, then it would go to quarantine with the files listed below.', 'honeill-media-duplicate-manager'),
             'record' => __('Its references would move to the master, then its record alone would go to quarantine. No file would move: the file is missing, or another image uses it.', 'honeill-media-duplicate-manager'),
             'repoint' => __('Its references would move to the master. Safe mode is on, so the copy itself stays in the library.', 'honeill-media-duplicate-manager'),
-            'kept' => __('The references below would move to the master, but the copy would be kept: something else may still show it that can\'t be moved automatically (for example a custom field, or an ACF field while ACF is switched off).', 'honeill-media-duplicate-manager'),
+            'kept' => __('The references below would move to the master, but the copy would be kept: something else may still show it that can\'t be moved automatically (for example a theme or plugin setting that only has its number, or an ACF field while ACF is switched off).', 'honeill-media-duplicate-manager'),
             'changed' => __('It would be skipped: its file is no longer identical to the master. Run the exact scan again.', 'honeill-media-duplicate-manager'),
+            'shared' => __('It would be left alone: it shares its file with another item in the media library (its translation, for example), so it isn\'t a copy.', 'honeill-media-duplicate-manager'),
             'gone' => __('It would be skipped: it has already been removed.', 'honeill-media-duplicate-manager'),
         );
 
@@ -107,7 +117,7 @@ trait Honeill_MDM_Preview
             /* translators: 1: file name, 2: attachment ID. */
             echo '<h4>' . esc_html(sprintf(__('%1$s (ID %2$d)', 'honeill-media-duplicate-manager'), $copy['file'], $copy['id'])) . '</h4>';
             echo '<p>' . esc_html($outcomes[$copy['outcome']] ?? '') . '</p>';
-            if (in_array($copy['outcome'], array('changed', 'gone'), true)) {
+            if (in_array($copy['outcome'], array('changed', 'shared', 'gone'), true)) {
                 continue;
             }
 

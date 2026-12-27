@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.3
+Stable tag: 1.3.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -45,15 +45,15 @@ You stay in control of every deletion:
 * On a live site the screen says so, and suggests trying on a staging copy first.
 * The master keeps the copy's alt text, caption and description when it has none of its own.
 
-Before removing a copy, the plugin repoints common references, including every generated image size (`-300x200`, etc., each moved to the master's same size, or its nearest larger one) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, image IDs in ACF blocks, captions, the Image and Gallery widgets, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages), and Elementor image, gallery and background widgets (Elementor's generated CSS is rebuilt afterwards). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
+Before removing a copy, the plugin repoints common references, including every generated image size (`-300x200`, etc., each moved to the master's same size, or its nearest larger one) and the original of a "scaled" upload: image URLs and `wp-image-{ID}` classes in post content, excerpts, category descriptions and in post/term/user meta and options, block editor image, cover, media & text and gallery blocks, image IDs in ACF blocks, captions, the Image and Gallery widgets, gallery shortcodes, featured images, WooCommerce product galleries and category images, the site icon, site logo, custom logo and header image, ACF image, gallery and file fields (including repeater and flexible content sub-fields, and options pages), and Elementor image, gallery and background widgets (Elementor's generated CSS is rebuilt afterwards). Plain numbers are only ever changed where they are known to be image references, so prices, counts and other settings are never touched.
 
 It is built for big libraries: the usage check reads your site once for every thousand images rather than once per image, and long merges and clean-ups run in short steps that carry on by themselves, so they stay inside your server's time limits.
 
 **Stop new duplicates too.** Its companion plugin, [Honeill Media Duplicate Guard](https://wordpress.org/plugins/honeill-media-duplicate-guard/), checks every image as it is uploaded and offers the one already in the media library instead. With both installed they share one set of fingerprints, so no image is fingerprinted twice. Each works on its own.
 
-**Always test on a staging site with a full database and uploads backup before removing anything on a live site.** Reference replacement is best-effort; some page builders store image IDs as plain numbers inside their own data, so copies they use are kept rather than removed, and some cache their own rendered output and may need a manual refresh.
+**Always test on a staging site with a full database and uploads backup before removing anything on a live site.** Reference replacement is best-effort. Some page builders store only an image's number: where the plugin recognises it the copy is kept rather than removed, but it can't recognise every builder's, so check pages made with one after a merge. Some also cache their own rendered output and may need a manual refresh.
 
-**Disclaimer:** You use this plugin entirely at your own risk. Always keep a current backup of your database and uploads, and double-check your site before and after merging. The author accepts no responsibility or liability for any data loss or site issues.
+**Disclaimer:** This plugin is free software, provided as is and with no warranty, as its GPL licence says. It removes files, so take a current backup of your database and uploads first, try it on a staging site, and check your site before and after merging. To the extent the law allows, the author accepts no liability for any loss or damage from using it.
 
 **An example**
 
@@ -78,10 +78,10 @@ Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the 
 
 == External services ==
 
-* **Service:** Honeill plugin usage statistics (`https://plugin-telemetry.haydenoneill.co.uk/api/v1/report` and `/api/v1/forget`), run by the plugin's author.
+* **Service:** Honeill plugin usage statistics (`https://plugin-telemetry.haydenoneill.co.uk/api/v1/report` and `/api/v1/forget`), run by the plugin's author, Hayden O'Neill.
 * **Only if you opt in.** Honeill Media Duplicate Manager sends nothing until an administrator clicks "Allow" on the one-time notice (or turns it on in the plugin settings). It is off by default and can be turned off at any time.
-* **When it connects:** once shortly after you opt in, then once a week. When you opt out or delete the plugin, it asks for your site's data to be erased, and keeps asking for up to a day if the request fails; anything not erased that way is deleted automatically after 12 months without a report.
-* **What is sent:** the plugin name and version, a random ID created for your site, your site address, WordPress/PHP/database versions, site language, whether it is a multisite, the number of users, published posts, published pages and media items, the web server type (for example Apache or nginx, without its version), the active theme's name and the PHP memory limit. Your site address can identify you or your business, so it is treated as personal data; no content, passwords or anything about your visitors is sent.
+* **When it connects:** shortly after you opt in, again about an hour later, then once a week, and when you change what you share. When you opt out, it asks for what it sent about your site to be erased, and keeps asking for up to a day if the request fails; when you delete the plugin, it asks once. Anything not erased that way is deleted automatically after 12 months without a report.
+* **What is sent:** the plugin name and version, a random ID created for your site, WordPress/PHP/database versions, site language, whether it is a multisite, whether it is a test site (a staging or local copy), the number of published posts and media items, the web server type (for example Apache or nginx, without its version) and the PHP memory limit. Your site's address is not sent, and neither is any content, password or information about your users or visitors. Like every request, it comes from your server's IP address, which is not stored with the report; the company that hosts the service may keep it in its request logs.
 * **Feature counts, only with a separate yes (asked as its own question after you allow usage statistics):** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. From 0.18.0 there is one more: whether anything on the site still uses the names this plugin's actions and filters had before 0.14.0 (yes or no, never which or how often), so the old names are only retired once nobody relies on them. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree. Whenever a count is added, sites that already share feature counts are asked again with the new one named, and send it only if they agree.
 * **Privacy policy:** https://plugin-telemetry.haydenoneill.co.uk/privacy?utm_source=honeill-media-duplicate-manager&utm_medium=wordpress-org&utm_campaign=usage-statistics
 * **Terms of use:** https://plugin-telemetry.haydenoneill.co.uk/terms?utm_source=honeill-media-duplicate-manager&utm_medium=wordpress-org&utm_campaign=usage-statistics
@@ -95,19 +95,23 @@ Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the 
 
 = Will removing a duplicate break images on my pages? =
 
-It shouldn't. Before removing a copy, the plugin points everything it can find that used it at the copy you keep: images in posts and blocks (including ACF blocks), featured images, galleries, image and gallery widgets, WooCommerce, ACF fields, captions, the site logo and icon, and every resized version. If something may still show the copy that it can't move automatically, such as another plugin's custom field or an ACF field while ACF is switched off, the copy is kept and the merge tells you. Some page builders keep their own copy of a page and may need refreshing, so try it on a staging site and take a backup first.
+It shouldn't. Before removing a copy, the plugin points everything it can find that used it at the copy you keep: images in posts and blocks (including ACF blocks), featured images, galleries, image and gallery widgets, WooCommerce, ACF fields, captions, the site logo and icon, and every resized version. If something may still show the copy that it can't move automatically, such as another plugin's setting, a comment or an ACF field while ACF is switched off, the copy is kept and the merge tells you. Some page builders keep their own copy of a page and may need refreshing, so try it on a staging site and take a backup first.
 
 = Can I undo a merge? =
 
-Yes. Every merge and removal is listed on the Clean-up Log tab with an Undo button. Undo brings back what was removed, with the same attachment ID and files in the same place, and puts back every reference that was moved; anything edited since is left as it is, and the log says which. It works while what was removed is still in quarantine: 30 days unless you change it in Settings. After that the files have been deleted for good and only a backup can bring them back.
+Yes. Every merge and removal is listed on the Clean-up Log tab with an Undo button. Undo brings back what was removed, with the same attachment ID and files in the same place, and puts back every reference that was moved; anything changed since, by somebody or by a later clean-up, is left as it is, and the log says which. So undo several clean-ups newest first. If the image that was kept has been deleted since, Undo still brings the copy back. It works while what was removed is still in quarantine: 30 days unless you change it in Settings. After that the files have been deleted for good and only a backup can bring them back.
 
 = What happens to alt text and captions? =
 
-If the image you keep has no alt text, caption or description, it takes them from the copy, so pages that showed the copy don't lose them.
+If the image you keep has no alt text, caption or description, it takes them from the copy, so pages that showed the copy don't lose them. Undo takes them off again, unless somebody has changed them since.
+
+= Does it work with WPML and Polylang? =
+
+Yes. They give an image a record of its own for each language, all on one file. Those aren't duplicates, so they are never offered or merged, and the file stays as long as any of them does. A real copy of the image can still be merged into it.
 
 = Does it delete anything automatically? =
 
-No. Nothing is removed unless you tick it and confirm, and new installs start in Safe mode, which never removes files. What you do remove waits in quarantine, and is only deleted for good when its time there is up. You can keep every version in a group, or just some.
+No. Nothing is removed unless you tick it and confirm, and new installs start in Safe mode, which never removes files. What you do remove waits in quarantine, and is only deleted for good when its time there is up. A copy whose kept image no longer exists isn't deleted even then: it may be the last one, so it waits for you to decide. You can keep every version in a group, or just some.
 
 = Which images can it compare visually? =
 
@@ -123,7 +127,7 @@ No. Merges and thumbnail clean-ups work in steps of about 10 seconds and carry o
 
 = Does it work with Elementor? =
 
-Yes. Images used in Elementor's image, gallery and background widgets are moved to the image you keep, at the same size, and Elementor's stored CSS is cleared so it's rebuilt with the new image on the next visit. Other page builders that store an image's address are covered too; if one stores only a number the plugin can't safely change, the copy is kept rather than deleted, and the merge tells you.
+Yes. Images used in Elementor's image, gallery and background widgets are moved to the image you keep, at the same size, and Elementor's stored CSS is cleared so it's rebuilt with the new image on the next visit. Other page builders that store an image's address are covered too. A number on its own can't safely be changed: where the plugin recognises it as an image (in a shortcode, a block, or a field or setting named like one) the copy is kept rather than removed, and the merge tells you. It can't recognise every builder's, so check those pages after a merge. Undo puts everything back.
 
 = I ignored a group by mistake. How do I get it back? =
 
@@ -149,9 +153,9 @@ Yes. Settings has three lists: folders inside the uploads folder, file types, an
 
 Scan results are stored with the site's content, so a copy brings them along, describing the other site's files. The plugin notices when the address or uploads folder is not the one the results were made on, says so, and offers to clear them and start again. A file whose size or date has changed since it was scanned is scanned again by itself.
 
-= Some copies are kept because of links to an old address =
+= My content still has links to an old address =
 
-If your content still has links written with a staging or temporary address, add that address under Settings → "Other addresses this site has had". Those links then count as the site's own, and a merge repoints them. Links to any other website are never changed.
+If links in your content are written with a staging, temporary or old address, add that address under Settings → "Other addresses this site has had" before you merge. Those links then count as the site's own, and a merge repoints them. Until then they are taken for another website's: a link like that doesn't keep a copy from being removed.
 
 = Can it stop duplicates being uploaded in the first place? =
 
@@ -177,7 +181,7 @@ Deleting the plugin deletes whatever is still in quarantine for good, along with
 
 Yes. The Clean-up Log tab lists every one: when it happened, who ran it, what was kept and removed, and every page, field and setting that was changed. It can be searched by file name and downloaded as a CSV file. The Overview tab has the totals.
 
-= Something didn't work. Where do I look? =
+= Where can I see what went wrong? =
 
 The Diagnostics tab. It records problems by default, such as images that couldn't be read or copies WordPress refused to delete, and you can switch on more detail for 24 hours while you look into it. "Copy for support" gives you everything as plain text. Site Health also flags problems from the last 24 hours.
 
@@ -198,6 +202,40 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 1.3.4 =
+* Fixed: updating from version 0.13.0 or earlier stopped the whole site with a critical error if an administrator had ever closed the usage statistics question with the X. The update now goes through, and a site it stopped works again as soon as this version is in place.
+* Fixed: in rare cases (a block holding a very large amount of data, or a stored value that was already damaged) a merge could save an empty value in its place. A merge now leaves a value like that exactly as it was and keeps the copy.
+* Fixed: Undo couldn't put back a value that a merge had emptied: it took it for one edited since, and let go of the original. If an earlier merge emptied something on your site, update first, then press Undo on that clean-up (Clean-up Log tab) while it can still be undone. If Undo has already been pressed on it, the page's revisions or a backup are the way back.
+* Fixed: if the database refuses a value that Undo is putting back, the original now stays in the Clean-up Log and Undo can be pressed again.
+* Fixed: if the database can't be read for a moment (a dropped connection, for example), that is no longer taken for "not used" or "deleted": copies are kept, and the Clean-up Log lets go of nothing.
+* Fixed: a merge could leave data that some plugins keep in a post's content, such as ACF field settings, unreadable. It is now rewritten safely.
+* Fixed: a link inside another plugin's stored data that a merge can't rewrite didn't always count as a use, so the copy it shows could go to quarantine. It counts now, and that copy is kept.
+* Fixed: an image that a page builder's shortcode refers to only by its number (WPBakery's image elements and Divi's gallery, for example), or that a field lists by number (WooCommerce's Additional Variation Images), didn't count as used. It does now, and its copy is kept.
+* Fixed: links written for JSON with http on an https site, or the other way round, were left behind by a merge. They are moved like the rest.
+* Fixed: an image whose file is kept outside the uploads folder could go to quarantine and then not be put back by Undo. Files like that are now left where they are.
+* Fixed: a "Merge all" carried on after Pause, or from a page opened an hour or more after it last moved, went by a check made before the break. It now checks again that nothing uses the copies, and switching Safe mode on part-way stops it moving any more of them. One that an earlier version left part-way is checked again too. A run started in Safe mode stays in it to the end, and a disk clean-up under way stops while Safe mode is on.
+* Fixed: in the Clean-up Log's CSV file, a title with both quotes and backslashes in it could spill into the next column.
+* Changed: when the plugin can't be certain, the image stays. An address it can't move exactly (percent-encoded inside another link, on another host name, a WebP copy's, a path on the server) and an image's number in a theme's or another plugin's settings, widgets and fields now count as uses. So do images in comments, photos sent with reviews, ACF fields of a kind that another plugin adds, and the images attached to a post whose `[gallery]` names none. More addresses are moved too: escaped ones without a host, encoded ones, and `[gallery include=…]`. So a merge may keep copies that an earlier version removed; it says how many, and the Diagnostics tab says where they are used.
+* Changed: records that share one file, as WPML and Polylang make for each language, are no longer offered or merged as duplicates of each other.
+* Changed: Imported Thumbnails and disk clean-ups check for uses exactly as a merge does.
+* Fixed: a gallery or list on the same page that didn't hold the copy could lose its repeated images. Only the copy's own number changes now.
+* Fixed: Undo took an alt text, caption or description off the kept image even if somebody had written a new one there. It now leaves what has changed, and says so.
+* Fixed: Undo works when the image that was kept has since been deleted, and copies whose kept image has gone are no longer deleted for good by themselves: they wait in the Clean-up Log until you decide.
+* Fixed: if the kept image goes missing, or is replaced, while a merge is running, its copies stay and the references go back.
+* Fixed: a page or setting that somebody saved while a merge was changing it could lose what they had just saved.
+* Fixed: images in excerpts (WooCommerce's short product descriptions) and in category and tag descriptions weren't looked at. A merge now moves them, Undo puts them back, and they count as uses everywhere.
+* Fixed: a merge could change a link to a file with a longer name (`photo.jpg.zip`), a link to a page in a web archive, or serialised data inside other text, which could then no longer be read. They are left alone now, and keep the copy.
+* Fixed: merges, "Undo" and "Delete for good now" now wait for each other, whoever starts them and also with WP-CLI, and nobody can undo or merge what a "Merge all" run is still working on. Pressed at the wrong moment they could leave images missing from pages.
+* Fixed: Undo gives an image's own file details back exactly, even damaged ones, and is refused if a file it would point pages at is no longer there.
+* Fixed: some plugins' stored data (PHP enums and read-only objects) could stop a merge. It is now left alone, and its images are kept.
+* Fixed: `wp honeill-mdm merge --exact` stopped with "unknown --exact parameter" before it did anything. It now merges, as the Help tab says.
+* Accessibility: the screens no longer scroll sideways on a small phone or zoomed in to 400%, and the message about what an action did stays in view. For screen readers and voice control, links to a list of files on the Disk Usage tab are named by the words they show, and the buttons on Imported Thumbnails name their file. The links in the Clean-up Log are easier to press on a touch screen.
+* Better: a very long stretch of unbroken text no longer slows the usage check down on some servers, or hides a link that comes after it.
+* Usage statistics (only if you allowed them) hold less: your site's address, the theme's name and the numbers of users and pages are no longer sent, and those already stored have been deleted. Instead of the address they say whether it is a test site. The question names the plugin's author, and opening "What is sent and why" no longer tells that page which site you came from.
+* The plugin's text in WordPress's privacy policy guide now suggests mentioning the record of clean-ups.
+* The Diagnostics tab is now the same in every Honeill plugin: entries can be filtered by level, and "Copy for support" is there before anything has been recorded.
+* After you turn usage statistics on or off, the page says at the top what holds now, and screen readers hear it.
 
 = 1.3.3 =
 * The External services section now links to the terms of use as well as the privacy policy. Links to the usage statistics pages say which plugin they came from. No other changes.
@@ -259,6 +297,9 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.3.4 =
+Fixes rare cases where a merge could empty a page or setting, and lets Undo put it back: update before you press Undo on one. A copy that anything may still use is now kept, so a merge can keep more than before. Undo never touches what somebody wrote since. Recommended for every site.
 
 = 1.3.3 =
 Readme and link updates only. Nothing else changes.

@@ -10,7 +10,7 @@ define('HONEILL_MDM_VERSION', '9.9.9');
 $GLOBALS['options'] = array();
 function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['options']) ? $GLOBALS['options'][$k] : $d; }
 $GLOBALS['upgrade_autoload'] = array();
-$GLOBALS['upgrade_user_meta'] = array();
+$GLOBALS['upgrade_user_meta'] = array(); // no stand-ins for WordPress's user functions: they don't work yet when the upgrade runs
 $GLOBALS['upgrade_cron'] = array();
 $GLOBALS['upgrade_tables'] = array();
 $GLOBALS['upgrade_rename_fails'] = false;
@@ -20,10 +20,6 @@ function add_option($k, $v, $d = '', $autoload = true) { if (array_key_exists($k
 function update_option($k, $v, $autoload = null) { $GLOBALS['options'][$k] = $v; if ($autoload !== null) { $GLOBALS['upgrade_autoload'][$k] = (bool) $autoload; } return true; }
 function delete_option($k) { unset($GLOBALS['options'][$k], $GLOBALS['upgrade_autoload'][$k]); return true; }
 function wp_load_alloptions() { return array_intersect_key($GLOBALS['options'], array_filter($GLOBALS['upgrade_autoload'])); }
-function get_users($args) { return array_keys(array_filter($GLOBALS['upgrade_user_meta'], static function ($meta) use ($args) { return isset($meta[$args['meta_key']]); })); }
-function get_user_meta($id, $key, $single = false) { return $GLOBALS['upgrade_user_meta'][$id][$key] ?? ''; }
-function add_user_meta($id, $key, $value, $unique = false) { if (isset($GLOBALS['upgrade_user_meta'][$id][$key])) { return false; } $GLOBALS['upgrade_user_meta'][$id][$key] = $value; return true; }
-function delete_user_meta($id, $key) { unset($GLOBALS['upgrade_user_meta'][$id][$key]); return true; }
 function is_multisite() { return $GLOBALS['upgrade_multisite']; }
 function get_site_option($k, $d = false) { return array_key_exists($k, $GLOBALS['upgrade_site_options']) ? $GLOBALS['upgrade_site_options'][$k] : $d; }
 function add_site_option($k, $v) { if (array_key_exists($k, $GLOBALS['upgrade_site_options'])) { return false; } $GLOBALS['upgrade_site_options'][$k] = $v; return true; }
@@ -36,9 +32,19 @@ function wp_schedule_single_event($time, $hook, $args = array()) { return wp_sch
 function wp_unschedule_event($time, $hook, $args = array()) { unset($GLOBALS['upgrade_cron'][$time][$hook][md5(serialize($args))]); return true; }
 $GLOBALS['wpdb'] = new class {
     public $prefix = 'wp_';
+    public $usermeta = 'wp_usermeta';
     public function esc_like($s) { return $s; }
     public function prepare($sql, ...$args) { return vsprintf(str_replace('%s', "'%s'", $sql), $args); }
     public function get_var($sql) { return preg_match("/LIKE '([^']+)'/", $sql, $m) && in_array($m[1], $GLOBALS['upgrade_tables'], true) ? $m[1] : null; }
+    public function update($table, $data, $where) {
+        foreach ($table === $this->usermeta ? $GLOBALS['upgrade_user_meta'] : array() as $id => $meta) {
+            if (isset($meta[$where['meta_key']])) {
+                $GLOBALS['upgrade_user_meta'][$id][$data['meta_key']] = $meta[$where['meta_key']];
+                unset($GLOBALS['upgrade_user_meta'][$id][$where['meta_key']]);
+            }
+        }
+        return true;
+    }
     public function suppress_errors($suppress = true) { return false; }
     public function query($sql) {
         if (!$GLOBALS['upgrade_rename_fails'] && preg_match('/ALTER TABLE `([^`]+)` RENAME TO `([^`]+)`/', $sql, $m)) {

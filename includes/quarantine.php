@@ -103,7 +103,7 @@ trait Honeill_MDM_Quarantine
     private static function removable_files(int $id): array
     {
         $relative = (string) get_post_meta($id, '_wp_attached_file', true);
-        if ($relative === '' || self::attachment_id_for_file($relative, $id) > 0) {
+        if ($relative === '' || self::attachment_id_for_file($relative, $id) !== 0) {
             return array();
         }
         $dir = dirname($relative);
@@ -178,10 +178,11 @@ trait Honeill_MDM_Quarantine
                 continue;
             }
             // A link, a file kept outside the uploads folder, or two files that would need one name: too unusual to move about.
+            // validate_file() is the test item_files() makes before putting a file back, so nothing goes in that couldn't come out.
             $problem = '';
             if ($base === '') {
                 $problem = __('The uploads folder couldn\'t be found.', 'honeill-media-duplicate-manager');
-            } elseif (strpos($file, $base . '/') !== 0) {
+            } elseif (strpos($file, $base . '/') !== 0 || validate_file(substr($file, strlen($base) + 1)) !== 0) {
                 /* translators: %s: file name. */
                 $problem = sprintf(__('%s is outside the uploads folder, so it was left alone.', 'honeill-media-duplicate-manager'), wp_basename($file));
             } elseif (is_link($file)) {
@@ -224,6 +225,13 @@ trait Honeill_MDM_Quarantine
             return null;
         }
 
+        // Undone or closed since this clean-up last looked: what goes now would never come back.
+        if (!self::entry_open($entry)) {
+            self::drop_part($part);
+            self::$hold_problem = __('The clean-up was undone, or closed, in the Clean-up Log meanwhile.', 'honeill-media-duplicate-manager');
+            return null;
+        }
+
         $target = $dir . '/' . $data['token'];
         $ok = !$moves || wp_mkdir_p($target);
         if (!$ok) {
@@ -261,6 +269,20 @@ trait Honeill_MDM_Quarantine
         self::drop_part($part);
     }
 
+    /** Take an attachment out of the library, once whatever else is at work has finished (take_away()). @param string[] $files */
+    private static function quarantine_attachment(int $entry, int $id, array $files): int
+    {
+        if (!self::take_turn()) {
+            self::$hold_problem = self::turn_text();
+            return -1;
+        }
+        try {
+            return self::take_away($entry, $id, $files);
+        } finally {
+            self::end_turn();
+        }
+    }
+
     /**
      * Take an attachment out of the library without deleting it. What is needed to put it back is written
      * to the log entry first. Then the files in $files move to the quarantine folder, the file details come
@@ -270,8 +292,11 @@ trait Honeill_MDM_Quarantine
      * @param string[] $files Full paths: the attachment's own files and nothing another attachment needs. Empty to take the record alone.
      * @return int Bytes moved, or -1 when it couldn't be done, in which case nothing has changed.
      */
-    private static function quarantine_attachment(int $entry, int $id, array $files): int
+    private static function take_away(int $entry, int $id, array $files): int
     {
+        global $wpdb;
+
+        self::read_afresh($id);
         $post = get_post($id);
         if (!$entry || !$post || $post->post_type !== 'attachment' || $post->post_status === 'trash') {
             self::$hold_problem = $entry ? __('It is no longer an attachment in the library, or is already in the bin.', 'honeill-media-duplicate-manager') : __('The Clean-up Log couldn\'t be written to.', 'honeill-media-duplicate-manager');
@@ -279,14 +304,27 @@ trait Honeill_MDM_Quarantine
             return -1;
         }
 
+        // Read again: details that couldn't be read look like none, and what isn't noted here can't be given back.
+        wp_cache_delete($id, 'post_meta');
         $data = array('status' => (string) $post->post_status, 'meta' => array());
+        $known = true;
         foreach (self::file_meta_keys() as $key) {
-            if (metadata_exists('post', $id, $key)) {
+            $exists = metadata_exists('post', $id, $key);
+            $known = $known && $wpdb->last_error === '';
+            if ($exists) {
                 $data['meta'][$key] = get_post_meta($id, $key, true);
             }
+            // Damaged data, or a detail stored twice, wouldn't be written back as it is: that is kept as it is stored.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the rows themselves are what is wanted.
+            $stored = $wpdb->get_col($wpdb->prepare("SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC", $id, $key));
+            $known = $known && $wpdb->last_error === '';
+            if ($exists && $stored !== array((string) maybe_serialize($data['meta'][$key]))) {
+                $data['raw'][$key] = $stored;
+            }
         }
+        self::$hold_problem = $known ? '' : __('Its file details couldn\'t be read from the database.', 'honeill-media-duplicate-manager');
 
-        $held = self::hold_files($entry, 'attachment', $id, (string) ($data['meta']['_wp_attached_file'] ?? ''), $files, $data);
+        $held = !$known ? null : self::hold_files($entry, 'attachment', $id, (string) ($data['meta']['_wp_attached_file'] ?? ''), $files, $data);
         if ($held) {
             self::detach_files($id);
             self::$handling = $id;
@@ -295,8 +333,9 @@ trait Honeill_MDM_Quarantine
             if ($binned) {
                 return $held[1];
             }
-            self::reattach($id, $held[2]);
-            self::release_files($held[0], $held[2]);
+            if (self::reattach($id, $held[2])) {
+                self::release_files($held[0], $held[2]);
+            }
             self::$hold_problem = __('Its record couldn\'t be put in the bin: another plugin may stop attachments going to the bin.', 'honeill-media-duplicate-manager');
         }
         Honeill_MDM_Logger::error('quarantine_failed', __('A copy couldn\'t be moved to quarantine, so it was left where it is, with nothing changed. The reason is below.', 'honeill-media-duplicate-manager'), array('attachment' => $id, 'reason' => self::$hold_problem));
@@ -344,14 +383,30 @@ trait Honeill_MDM_Quarantine
         return true;
     }
 
-    /** Give a record back the file details that were taken off it. */
-    private static function reattach(int $id, array $data): void
+    /** Give a record back the file details that were taken off it. False when the database didn't take them all. */
+    private static function reattach(int $id, array $data): bool
     {
+        global $wpdb;
+
+        $back = true;
         foreach ((array) ($data['meta'] ?? array()) as $key => $value) {
             if (in_array($key, self::file_meta_keys(), true)) {
-                update_post_meta($id, $key, wp_slash($value));
+                $raw = (array) ($data['raw'][$key] ?? array());
+                if ($raw) {
+                    delete_post_meta($id, $key);
+                } else {
+                    update_post_meta($id, $key, wp_slash($value));
+                }
+                foreach ($raw as $stored) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- written byte for byte, which update_post_meta() can't do; the cache is cleared below.
+                    $wpdb->insert($wpdb->postmeta, array('post_id' => $id, 'meta_key' => $key, 'meta_value' => $stored));
+                }
+                wp_cache_delete($id, 'post_meta');
+                $back = metadata_exists('post', $id, $key) && $back;
             }
         }
+
+        return $back;
     }
 
     /**
@@ -431,6 +486,9 @@ trait Honeill_MDM_Quarantine
             case 'failed':
                 /* translators: %s: file name. */
                 return sprintf(__('%s couldn\'t be moved back. Check that the uploads folder can be written to.', 'honeill-media-duplicate-manager'), $name);
+            case 'refused':
+                /* translators: %s: file name. */
+                return sprintf(__('%s is back in its folder, but the database refused its details.', 'honeill-media-duplicate-manager'), $name);
         }
         /* translators: %s: file name. */
         return sprintf(__('%s can\'t be put back because the log\'s note of where it was can\'t be read.', 'honeill-media-duplicate-manager'), $name);
@@ -440,10 +498,12 @@ trait Honeill_MDM_Quarantine
      * Put a quarantined attachment back: its files to where they were, its file details onto its record,
      * and (unless WordPress is already doing so) its record out of the bin.
      *
-     * @return string '' when done, otherwise why not (see restore_problem(), plus "failed": a file wouldn't move).
+     * @return string '' when done, otherwise why not (see restore_problem(), plus "failed": a file wouldn't move, and
+     *                "refused": the database wouldn't take its details). Its part stays as it was then, to try again.
      */
     private static function restore_item(object $part, bool $untrash = true): string
     {
+        self::read_afresh((int) $part->object_id);
         $problem = self::restore_problem($part);
         if ($problem !== '') {
             return $problem;
@@ -476,7 +536,9 @@ trait Honeill_MDM_Quarantine
             return '';
         }
 
-        self::reattach($id, $data);
+        if (!self::reattach($id, $data)) {
+            return 'refused';
+        }
         if ($untrash && get_post_status($id) === 'trash') {
             self::$handling = $id;
             wp_untrash_post($id);
@@ -499,6 +561,8 @@ trait Honeill_MDM_Quarantine
      */
     private static function purge_item(object $part): int
     {
+        global $wpdb;
+
         $id = (int) $part->object_id;
         list(, $held, $files) = self::item_files(self::part_data($part));
 
@@ -515,13 +579,14 @@ trait Honeill_MDM_Quarantine
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir, WordPress.PHP.NoSilencedErrors.Discouraged -- this copy's own folder in the quarantine, now empty.
             @rmdir($held);
         }
-        self::set_part((int) $part->id, 'deleted');
 
-        if ($part->kind === 'attachment' && $id !== self::$handling && get_post_type($id) === 'attachment' && get_post_status($id) === 'trash' && !metadata_exists('post', $id, '_wp_attached_file')) {
+        if ($part->kind === 'attachment' && $id !== self::$handling && get_post_type($id) === 'attachment' && get_post_status($id) === 'trash' && !metadata_exists('post', $id, '_wp_attached_file') && $wpdb->last_error === '') {
             self::$handling = $id;
             wp_delete_attachment($id, true);
             self::$handling = 0;
         }
+        // Last: cut short before this, it is still down as held, and the next attempt finishes it.
+        self::set_part((int) $part->id, 'deleted');
         if ($freed > 0) {
             update_option(self::OPT_FREED, (int) get_option(self::OPT_FREED, 0) + $freed, false);
         }
@@ -588,14 +653,18 @@ trait Honeill_MDM_Quarantine
      * go back, they stay in the quarantine folder and the entry is marked "stuck" until a person deletes them.
      *
      * @param bool $stuck Also delete the files of copies that couldn't be given back (only when a person asks).
-     * @return int Bytes freed.
+     * @return int Bytes freed, or -1 when the database couldn't be read: the entry is then left for another time.
      */
     private static function close_entry(int $id, bool $stuck = false): int
     {
         global $wpdb;
 
         $freed = 0;
-        foreach (self::get_parts($id) as $part) {
+        $parts = self::get_parts($id);
+        if (!$parts && $wpdb->last_error !== '') {
+            return -1;
+        }
+        foreach ($parts as $part) {
             if ($part->kind === 'change') {
                 continue;
             }
@@ -606,6 +675,9 @@ trait Honeill_MDM_Quarantine
                 continue;
             }
             $status = $part->kind === 'attachment' ? get_post_status((int) $part->object_id) : false;
+            if ($status === false && $wpdb->last_error !== '') {
+                return -1;
+            }
             if ($status !== false && $status !== 'trash') {
                 $problem = self::restore_item($part, false);
                 if ($problem !== '') {
@@ -628,17 +700,44 @@ trait Honeill_MDM_Quarantine
     }
 
     /**
-     * Close log entries until the time is up.
-     *
-     * @param string $which expired (past their date: what the daily job does) | all (everything that holds
-     *                      something in quarantine) | an entry's ID
-     * @return array{left:int,closed:int,freed:int} "left" is how many are still to do.
+     * Whether the image a clean-up's copies were merged into is no longer there, record and file: what it holds in
+     * quarantine may then be the last of the picture. One that was itself merged into another since counts as that one.
      */
-    private static function purge_entries(string $which, float $deadline): array
+    private static function kept_image_gone(object $entry): bool
     {
         global $wpdb;
 
-        $result = array('left' => 0, 'closed' => 0, 'freed' => 0);
+        $keep = (int) $entry->keep_id;
+        if (!$keep || $entry->type === 'disk') {
+            return false;
+        }
+        $log = self::log_table();
+        $parts = self::parts_table();
+        for ($i = 0; $i < 10 && !self::is_usable($keep); $i++) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; the value is prepared.
+            $keep = (int) $wpdb->get_var($wpdb->prepare("SELECT c.keep_id FROM {$parts} p INNER JOIN {$log} c ON c.id = p.cleanup_id WHERE p.kind = 'attachment' AND p.object_id = %d AND p.state IN ('held', 'deleted') AND c.type = 'merge' ORDER BY p.id DESC LIMIT 1", $keep));
+            if (!$keep) {
+                return true;
+            }
+        }
+
+        return $i === 10;
+    }
+
+    /**
+     * Close log entries until the time is up. Unless one is asked for by itself, those whose kept image has gone are left
+     * for a person to undo or delete.
+     *
+     * @param string $which  expired (past their date: what the daily job does) | all (everything that holds
+     *                       something in quarantine) | an entry's ID
+     * @param bool   $ticked That entry was one of several ticked in the log.
+     * @return array{left:int,closed:int,freed:int,kept:int} "left" is how many are still to do, "kept" how many were left for a person.
+     */
+    private static function purge_entries(string $which, float $deadline, bool $ticked = false): array
+    {
+        global $wpdb;
+
+        $result = array('left' => 0, 'closed' => 0, 'freed' => 0, 'kept' => 0);
         if (!self::log_ready()) {
             return $result;
         }
@@ -654,6 +753,11 @@ trait Honeill_MDM_Quarantine
             $where = "state IN ('active', 'stuck') AND created < %s AND id = %d";
             $args[] = (int) $which;
         }
+        if (self::merge_run_busy()) {
+            // Nor may anything that a "Merge all" run is still at work on go.
+            $where .= ' AND run <> %s';
+            $args[] = (string) (self::get_job()['run'] ?? '');
+        }
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table; $where is one of the fixed strings above and every value is a placeholder.
         $last = 0;
@@ -661,8 +765,16 @@ trait Honeill_MDM_Quarantine
             $ids = array_map('intval', (array) $wpdb->get_col($wpdb->prepare("SELECT id FROM {$table} WHERE {$where} AND id > %d ORDER BY id ASC LIMIT 25", array_merge($args, array($last)))));
             foreach ($ids as $id) {
                 $last = $id;
-                $result['freed'] += self::close_entry($id, $which !== 'expired');
-                $result['closed']++;
+                $entry = $ticked || !ctype_digit($which) ? self::get_entry($id) : null;
+                if ($entry && self::kept_image_gone($entry)) {
+                    $result['kept']++;
+                } else {
+                    // -1 too while something else is at work, perhaps on this very entry.
+                    $freed = self::take_turn(5) ? self::close_entry($id, $which !== 'expired') : -1;
+                    self::end_turn();
+                    $result['freed'] += max(0, $freed);
+                    $result['closed'] += $freed < 0 ? 0 : 1;
+                }
                 if (microtime(true) >= $deadline) {
                     break 2;
                 }
@@ -703,10 +815,13 @@ trait Honeill_MDM_Quarantine
         }
         $table = self::log_table();
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; no input.
-        $row = $wpdb->get_row("SELECT COUNT(*) AS entries, COALESCE(SUM(files), 0) AS files, COALESCE(SUM(bytes), 0) AS bytes, MIN(expires) AS next FROM {$table} WHERE state IN ('active', 'stuck') AND type <> 'repoint'");
+        $row = $wpdb->get_row($wpdb->prepare("SELECT COUNT(*) AS entries, COALESCE(SUM(files), 0) AS files, COALESCE(SUM(bytes), 0) AS bytes, MIN(CASE WHEN expires >= %s THEN expires END) AS next FROM {$table} WHERE state IN ('active', 'stuck') AND type <> 'repoint'", self::log_time(time())));
         if ($row) {
             $totals = array('entries' => (int) $row->entries, 'files' => (int) $row->files, 'bytes' => (int) $row->bytes, 'next' => $row->next ? (int) strtotime($row->next . ' UTC') : 0, 'overdue' => 0);
-            $totals['overdue'] = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$table} WHERE state = 'active' AND expires < %s", self::log_time(time() - DAY_IN_SECONDS)));
+            // Those left for a person to decide about aren't late. ponytail: the first 200 are looked at, enough to know whether any is.
+            $totals['overdue'] = count(array_filter((array) $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE state = 'active' AND expires < %s ORDER BY id ASC LIMIT 200", self::log_time(time() - DAY_IN_SECONDS))), static function (object $entry): bool {
+                return !self::kept_image_gone($entry);
+            }));
         }
         // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
 

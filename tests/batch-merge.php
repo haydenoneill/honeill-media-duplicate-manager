@@ -7,29 +7,12 @@
 
 require __DIR__ . '/harness.php';
 
-function get_post_field($field, $id, $context = 'display') { $post = get_post($id); return $post ? (string) $post->$field : ''; }
-
-function get_post_mime_type($id) { return get_post_type($id) === 'attachment' ? 'image/jpeg' : false; }
-function get_the_date($format = '', $id = 0) { return '2024-05-01'; }
-function wp_get_attachment_image_url($id, $size = 'thumbnail') { return wp_get_attachment_url($id); }
-
-function wp_list_pluck($list, $field) { return array_map(static function ($item) use ($field) { return is_array($item) ? $item[$field] : $item->$field; }, $list); }
 $wpdb->db->exec("ALTER TABLE wp_posts ADD post_date_gmt TEXT DEFAULT '2024-05-01 00:00:00'");
 
 call('install_log');
 Honeill_MDM_Fingerprints::install();
 update_option('honeill_mdm_fingerprints_moved', array('done' => time()));
 
-/** Set an image's row in the shared fingerprint table, as a scan would have left it (read now). */
-function fp_set(int $id, array $values): void
-{
-    global $wpdb;
-    if (!Honeill_MDM_Fingerprints::row($id)) {
-        $file = (string) get_attached_file($id);
-        $wpdb->insert('wp_honeill_media_fingerprints', array('attachment_id' => $id, 'file_size' => is_readable($file) ? filesize($file) : 0, 'stat' => Honeill_MDM_Fingerprints::stat($file)));
-    }
-    $wpdb->update('wp_honeill_media_fingerprints', $values, array('attachment_id' => $id));
-}
 $log_db = (new ReflectionClassConstant('Honeill_MDM', 'OPT_LOG_DB'))->getValue();
 
 /** A site with four groups of exact copies, used in pages, blocks, a gallery shared by two groups, featured images, a setting and a revision. */
@@ -139,7 +122,7 @@ function one_at_a_time(): array
         $left = array();
         if ($group['delete_mode'] === 'delete') {
             foreach (array_column($group['repointed'], 'id') as $copy) {
-                $left[$copy] = call('still_used', $copy);
+                $left[$copy] = call('replace_attachment_references', $copy, 0, true);
             }
         }
         call_ref('merge_finish', $group, array('counts' => $left, 'where' => array()));
@@ -479,6 +462,188 @@ foreach (array('finish' => 'moving copies to quarantine', 'repoint' => 'moving r
     $undone = snapshot();
     check("and undoing it puts everything back ({$doing})", array($undone['posts'], $own($undone['meta']), array_values(array_filter($undone['files'], static function (string $f): bool { return strpos($f, 'quarantine/') !== 0; }))), array($before['posts'], $own($before['meta']), $before['files']));
 }
+
+prop('run', '');
+
+// --- 1.3.4: what a merge can't rewrite stays exactly as it was, and its copy is kept ---------------------
+/** A site with one image and one copy of it. @return int[] The two. */
+function one_copy(string $mode): array
+{
+    reset_site();
+    update_option('honeill_mdm_delete_mode', $mode);
+    $ids = array();
+    foreach (array('photo', 'photo-1') as $name) {
+        $ids[] = $id = make_attachment("2024/05/{$name}.jpg", 'the same photo');
+        fp_set($id, array('sha256' => hash('sha256', 'the same photo')));
+    }
+    return $ids;
+}
+/** What became of a copy after a merge: its status, and whether its file is still in uploads. */
+function fate(int $copy, string $name): array
+{
+    global $uploads;
+    return array(get_post_status($copy), file_exists($uploads . '/2024/05/' . $name));
+}
+ini_set('pcre.backtrack_limit', '1000000'); // PHP's own default
+foreach (array('delete' => 'to quarantine', 'repoint' => 'in Safe mode') as $mode => $how) {
+    list($keep, $copy) = one_copy($mode);
+    $block = static function (int $id, string $file): string { return '<!-- wp:image {"id":' . $id . '} --><img src="https://example.test/wp-content/uploads/2024/05/' . $file . '" class="wp-image-' . $id . '"/><!-- /wp:image -->'; };
+    $image = $block($copy, 'photo-1.jpg');
+    $large = $image . "\n" . '<!-- wp:example/map {"points":[' . rtrim(str_repeat('[51.5,-0.1],', 100000), ',') . "]} /-->\n<p>The rest of the page.</p>";
+    $page = add_page($large);
+    $ordinary = add_page($image);
+    $wpdb->insert('wp_postmeta', array('post_id' => $page, 'meta_key' => 'saved_layout', 'meta_value' => $large));
+    if ($mode === 'delete') {
+        check('a preview says the copy would be kept', call('preview_merge', 'exact', $keep, array($copy), microtime(true) + 60)['copies'][0]['outcome'], 'kept');
+    }
+    $result = call('merge_group', 'exact', $keep, array($copy));
+    check("merging {$how}: a page and a field with a block too large to search keep every byte", array(get_post($page)->post_content === $large, get_post_meta($page, 'saved_layout', true) === $large), array(true, true));
+    check("an ordinary page is still repointed ({$how})", array($result['refs'], get_post($ordinary)->post_content), array(1, $block($keep, 'photo.jpg')));
+    check("and the copy stays where it is ({$how})", array($result['skipped'], fate($copy, 'photo-1.jpg')), array($mode === 'delete' ? array('stillused' => 1) : array(), array('inherit', true)));
+}
+
+/** Values that hold a link where a merge can't rewrite it. @return array<string,string> */
+$hidden = static function (string $address): array {
+    $damaged = 'a:2:{s:5:"title";s:4:"Home";s:5:"image";s:99:"' . $address . '";}'; // it isn't 99 characters long
+    $object = 'O:13:"Unknown_Slide":1:{s:5:"image";s:' . strlen($address) . ':"' . $address . '";}';
+    return array(
+        'damaged serialised data' => $damaged,
+        'damaged serialised data inside data that isn\'t' => serialize(array('slides' => $damaged, 'speed' => 5)),
+        'an object whose class isn\'t loaded' => $object,
+        'a list of such objects' => 'a:1:{i:0;' . $object . '}',
+    );
+};
+foreach ($hidden('https://example.test/wp-content/uploads/2024/05/photo-1.jpg') as $what => $value) {
+    foreach (array('delete' => 'to quarantine', 'repoint' => 'in Safe mode') as $mode => $how) {
+        list($keep, $copy) = one_copy($mode);
+        update_option('slider', 'x');
+        $wpdb->update('wp_options', array('option_value' => $value), array('option_name' => 'slider'));
+        $counts = array(call('replace_attachment_references', $copy, 0, true), call('count_usage_batch', array($copy, $keep))[$copy]);
+        $result = call('merge_group', 'exact', $keep, array($copy));
+        check("a link in {$what} counts as a use, and is left as it was by a merge {$how}", array($counts, $wpdb->get_var("SELECT option_value FROM wp_options WHERE option_name = 'slider'") === $value, $result['refs'], fate($copy, 'photo-1.jpg')), array(array(1, 1), true, 0, array('inherit', true)));
+    }
+}
+// A copy whose ID isn't also the length of some string in the data: the number itself is what is looked for.
+foreach (array('as a number' => 'i:%d;', 'as text' => 's:4:"%d";', 'in a list' => 's:9:"4521,%d";') as $how => $form) {
+    list($keep, $copy) = one_copy('delete');
+    $wpdb->db->exec("UPDATE wp_posts SET ID = 4522 WHERE ID = {$copy}");
+    $wpdb->db->exec("UPDATE wp_postmeta SET post_id = 4522 WHERE post_id = {$copy}");
+    $wpdb->db->exec("UPDATE wp_honeill_media_fingerprints SET attachment_id = 4522 WHERE attachment_id = {$copy}");
+    $value = 'a:2:{s:9:"title";s:4:"Home";s:5:"image";' . sprintf($form, 4522) . '}'; // "title" isn't 9 characters long
+    $wpdb->insert('wp_options', array('option_name' => 'slider', 'option_value' => $value));
+    $used = call('count_usage_batch', array(4522, $keep))[4522];
+    call('merge_group', 'exact', $keep, array(4522));
+    check("damaged data that holds the copy's ID {$how} counts as a use, and is left as it was", array($used, $wpdb->get_var("SELECT option_value FROM wp_options WHERE option_name = 'slider'") === $value, fate(4522, 'photo-1.jpg')), array(1, true, array('inherit', true)));
+}
+
+list($keep, $copy) = one_copy('delete');
+foreach (array_values($hidden('https://example.test/wp-content/uploads/2024/05/photo-12.jpg')) as $n => $value) {
+    $wpdb->insert('wp_options', array('option_name' => 'other_' . $n, 'option_value' => $value));
+}
+$used = call('replace_attachment_references', $copy, 0, true);
+call('merge_group', 'exact', $keep, array($copy));
+check('the same data about another image is no reason to keep the copy', array($used, fate($copy, 'photo-1.jpg')), array(0, array('trash', false)));
+
+// References that are only a number, which a merge can't move: the copy stays, and an image used only that way isn't unused.
+$numbers = array(
+    'a page builder\'s shortcode' => static function (int $id): void { add_page('[vc_row][vc_single_image image="' . $id . '" img_size="full"][/vc_row]'); },
+    'a shortcode in a widget' => static function (int $id) use ($wpdb): void { $wpdb->insert('wp_options', array('option_name' => 'widget_text', 'option_value' => serialize(array(2 => array('text' => '[vc_gallery images="' . $id . '"]'))))); },
+    'a field that lists images' => static function (int $id) use ($wpdb): void { $wpdb->insert('wp_postmeta', array('post_id' => add_page('A shop page'), 'meta_key' => '_wc_additional_variation_images', 'meta_value' => '900,' . $id)); },
+);
+foreach ($numbers as $where => $use) {
+    list($keep, $copy) = one_copy('delete');
+    $use($copy);
+    update_post_meta($copy, '_honeill_mdm_usage', '0');
+    $unused = call('delete_unused', array($copy));
+    $result = call('merge_group', 'exact', $keep, array($copy));
+    check("an image used only by its number in {$where} is not unused, and a merge keeps it", array($unused['kept'], $result['skipped'], fate($copy, 'photo-1.jpg')), array(1, array('stillused' => 1), array('inherit', true)));
+}
+
+// A table that can't be read may use any of them, so nothing is removed on the strength of it.
+foreach (array('posts' => 'FROM wp_posts WHERE ID >', 'fields' => 'FROM wp_postmeta WHERE meta_id >', 'settings' => 'FROM wp_options WHERE option_id >') as $what => $reads) {
+    list($keep, $copy) = one_copy('delete');
+    update_post_meta($copy, '_honeill_mdm_usage', '0');
+    $other = make_attachment('2024/05/other.jpg', 'another');
+    update_post_meta($other, '_honeill_mdm_usage', '0');
+    $wpdb->fail_reads_of = $reads;
+    $unused = call('delete_unused', array($copy, $other));
+    $result = call('merge_group', 'exact', $keep, array($copy));
+    $wpdb->fail_reads_of = '';
+    check("while the {$what} can't be read, no image is unused and a merge keeps its copies", array($unused['deleted'], $result['skipped'], fate($copy, 'photo-1.jpg'), get_post_status($other)), array(array(), array('stillused' => 1), array('inherit', true), 'inherit'));
+}
+foreach (array('SELECT ID FROM wp_posts', 'SELECT ID, post_content', 'SELECT meta_id') as $reads) {
+    list($keep, $copy) = one_copy('delete');
+    add_page('The word photo, which is worth a look.');
+    $wpdb->fail_reads_of = $reads;
+    $used = call('replace_attachment_references', $copy, 0, true);
+    $wpdb->fail_reads_of = '';
+    check('the same goes for the search for one image (' . $reads . ')', array($used > 0, call('replace_attachment_references', $copy, 0, true)), array(true, 0));
+}
+
+list($keep, $copy) = one_copy('delete');
+$settings = array('type' => 'message', 'message' => '<img src="https://example.test/wp-content/uploads/2024/05/photo-1.jpg">');
+$field = add_page(serialize($settings));
+call('merge_group', 'exact', $keep, array($copy));
+check('serialised data kept as a post\'s content is repointed and can still be read', array(unserialize(get_post($field)->post_content), fate($copy, 'photo-1.jpg')), array(str_replace('photo-1.jpg', 'photo.jpg', $settings), array('trash', false)));
+
+// --- 1.3.4: a run carried on after a break checks its copies again, and Safe mode stops it removing more ---
+/** "Merge all" over three pairs, a row at a time, until $until says to stop. @return int[][] The pairs: the copy that will go, then the image a page shows. */
+function run_until(callable $until, string $mode = 'delete'): array
+{
+    reset_site();
+    update_option('honeill_mdm_delete_mode', $mode);
+    $pairs = many_pairs(3);
+    call('start_job', 'merge_all');
+    $steps = 0;
+    while (!$until(call('get_job')['batch']) && ++$steps < 5000) {
+        call('job_run', 0.0);
+    }
+    return $pairs;
+}
+$to_the_end = static function (): array {
+    $steps = 0;
+    while (call('job_run', 1.0) && ++$steps < 5000);
+    return call('get_job');
+};
+$breaks = array(
+    'a pause' => static function (): void {
+        call('job_control', 'pause');
+        call('job_control', 'resume');
+    },
+    'two hours with no page open' => static function (): void {
+        $job = call('get_job');
+        $job['last_step'] = time() - 2 * HOUR_IN_SECONDS;
+        update_option('honeill_mdm_job', $job);
+    },
+);
+$points = array(
+    'part-way through its check' => static function (?array $batch): bool { return ($batch['phase'] ?? '') === 'check' && ($batch['check']['table'] ?? 0) > 0; },
+    'after its check' => static function (?array $batch): bool { return ($batch['phase'] ?? '') === 'finish'; },
+);
+foreach ($breaks as $break => $take) {
+    foreach ($points as $point => $reached) {
+        $pairs = run_until($reached);
+        $before = $binned();
+        $last = $pairs[2][0];
+        $shows = '<img class="wp-image-' . $last . '" src="https://example.test/wp-content/uploads/2024/05/pair-2-0.jpg">';
+        $page = add_page($shows);
+        $take();
+        $job = $to_the_end();
+        check("a copy that a page started to use during {$break}, {$point}, is kept, and the rest still go", array($before, $job['state'], $job['skipped'], fate($last, 'pair-2-0.jpg'), get_post($page)->post_content === $shows, $binned()), array(0, 'done', array('stillused' => 1), array('inherit', true), true, 2));
+    }
+}
+$pairs = run_until(static function () use ($binned): bool { return $binned() === 1; });
+call('job_control', 'pause');
+update_option('honeill_mdm_delete_mode', 'repoint');
+call('job_control', 'resume');
+$job = $to_the_end();
+check('once Safe mode is switched on, the run it finds part-way moves nothing more to quarantine', array($job['state'], $job['merged'], $binned(), file_exists($uploads . '/2024/05/pair-1-0.jpg'), file_exists($uploads . '/2024/05/pair-2-0.jpg')), array('done', 1, 1, true, true));
+
+// The other way round: a run confirmed with "no file is removed" keeps to that, whatever Settings says later.
+$pairs = run_until(static function (?array $batch): bool { return ($batch['phase'] ?? '') === 'prime'; }, 'repoint');
+update_option('honeill_mdm_delete_mode', 'delete');
+$job = $to_the_end();
+check('a run started in Safe mode removes nothing, even when Safe mode is switched off part-way', array($job['state'], $binned(), file_exists($uploads . '/2024/05/pair-0-0.jpg'), strpos(call('job_view', $job)['text'], 'no file was removed') !== false), array('done', 0, true, true));
 
 prop('run', '');
 echo $failures ? "\n{$failures} batch merge check(s) failed.\n" : "\nAll batch merge checks passed.\n";

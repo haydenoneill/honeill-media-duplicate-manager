@@ -15,7 +15,7 @@ trait Honeill_MDM_Unused
 
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Unused media', 'honeill-media-duplicate-manager') . '</h2>';
-        echo '<p>' . esc_html__('Attachments that no post, page, field or setting refers to, found with the same checks a merge uses to repoint references: post content (including resized copies), all post meta (including ACF fields in repeaters, flexible content and options pages), options, and term and user meta.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p>' . esc_html__('Attachments that no post, page, field or setting refers to, found with the same checks a merge uses to repoint references: post content and excerpts (including resized copies), all post meta (including ACF fields in repeaters, flexible content and options pages), options, term descriptions, term and user meta, and comments with their fields.', 'honeill-media-duplicate-manager') . '</p>';
         echo '<p class="honeill-mdm-card__warning">' . esc_html__('"Unused" means no reference was found, not that it is safe to delete. Images can also be used by theme files, CSS, custom database tables, other websites or emails, and some page builders store images in ways that can\'t be checked. Look through the list before deleting anything.', 'honeill-media-duplicate-manager') . '</p>';
         /* translators: 1: attachments checked, 2: total attachments. */
         $complete = self::render_survey_form('honeill_mdm_scan_usage', self::USAGE_META, __('Usage checked for %1$s of %2$s attachments', 'honeill-media-duplicate-manager'), __('Check next batch', 'honeill-media-duplicate-manager'), __('Check all remaining', 'honeill-media-duplicate-manager'));

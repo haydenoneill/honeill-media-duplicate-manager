@@ -55,8 +55,9 @@ trait Honeill_MDM_Merge_All
         if (!$batch) {
             return array('', 0.0);
         }
-        $tables = array_merge(array(array($wpdb->posts, 'ID')), self::meta_tables());
-        $read = static function (?array $pass) use ($wpdb, $tables): array {
+        $read = static function (?array $pass) use ($wpdb): array {
+            // What finds references reads the tables they can be moved in; what counts uses reads them all.
+            $tables = array_slice(self::content_tables(), 0, isset($pass['counts']) ? null : 1 + count(self::meta_tables()));
             $t = min((int) ($pass['table'] ?? 0), count($tables) - 1);
             list($table, $column) = $tables[$t];
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- a core table and its key column from meta_tables(), a fixed list.
@@ -98,7 +99,7 @@ trait Honeill_MDM_Merge_All
      * and carries on from $state next time. $state also holds the groups already dealt with, so a group that
      * couldn't be fully merged (or any group in Safe mode, where the copies stay) is never picked twice.
      *
-     * @param array{skip:array<string,bool>,resume:?array,current:string,batch?:?array} $state
+     * @param array{skip:array<string,bool>,resume:?array,current:string,batch?:?array,safe?:bool} $state
      * @return array{finished:bool,result:array,left:int}
      */
     private static function merge_all_step(array &$state, float $deadline): array
@@ -209,6 +210,24 @@ trait Honeill_MDM_Merge_All
     }
 
     /**
+     * That step, unless somebody is merging by hand, undoing or deleting for good at this moment: then nothing is done yet,
+     * and the next step tries again.
+     *
+     * @return array{finished:bool,result:array,left:int}
+     */
+    private static function merge_all_in_turn(array &$state, float $deadline): array
+    {
+        if (!self::take_turn(2)) {
+            return self::merge_all_progress($state, array('done' => 0, 'refs' => 0, 'skipped' => array(), 'freed' => 0, 'remaining' => array(), 'groups' => 0), microtime(true));
+        }
+        try {
+            return self::merge_all_step($state, $deadline);
+        } finally {
+            self::end_turn();
+        }
+    }
+
+    /**
      * The groups "Merge all" works through: the exact duplicate groups, or for similar images the groups the
      * Similar Images tab shows.
      *
@@ -266,6 +285,7 @@ trait Honeill_MDM_Merge_All
             $resume = array('key' => (string) $state['resume']['key'], 'keep' => (int) $state['resume']['keep'], 'copies' => array_map('absint', (array) $state['resume']['ids']));
         }
         $state['resume'] = null;
+        self::file_twins(true);
 
         $copies = $resume ? count($resume['copies']) : 0;
         $chosen = array();
@@ -336,7 +356,7 @@ trait Honeill_MDM_Merge_All
 
         $ids = array();
         foreach ($pending as $key => $plan) {
-            $batch['groups'][$key] = self::merge_plan(($state['mode'] ?? 'exact') === 'similar' ? 'similar' : 'exact', $plan['keep'], $plan['copies'], $plan['continuing']);
+            $batch['groups'][$key] = self::merge_plan(($state['mode'] ?? 'exact') === 'similar' ? 'similar' : 'exact', $plan['keep'], $plan['copies'], $plan['continuing'], !empty($state['safe']));
             $ids = array_merge($ids, $batch['groups'][$key]['ids']);
         }
         $batch['phase'] = 'find';

@@ -160,6 +160,7 @@
     border-radius: 999px;
     color: #fff;
     content: attr(data-master-label);
+    content: attr(data-master-label) / ""; /* for the eye only: a screen reader has the radio button's own words */
     text-transform: uppercase;
     font-size: 10px;
     font-weight: 700;
@@ -474,28 +475,6 @@
     }
 }
 
-.honeill-mdm-diag-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin: 8px 0 0;
-}
-
-.honeill-mdm-log-context {
-    white-space: pre-wrap;
-}
-
-/* Wide tables scroll inside their own box, so the page itself never scrolls sideways on a phone. */
-.honeill-mdm-scroll {
-    overflow-x: auto;
-}
-
-.honeill-mdm-scroll:focus {
-    outline: 2px solid #2271b1;
-    outline-offset: 2px;
-}
-
 /* Clean-up Log, quarantine and the merge preview */
 .honeill-mdm-inline-form {
     display: inline-block;
@@ -684,6 +663,12 @@
     width: 2.2em;
 }
 
+/* One link above the other: each at least 24px high, so it can be pressed without hitting the other (WCAG 2.5.8). */
+.honeill-mdm-log th a {
+    display: inline-block;
+    padding: 4px 0;
+}
+
 .honeill-mdm-similar-min input {
     width: 5em;
 }
@@ -726,36 +711,89 @@
     margin: 0;
 }
 
+/* What an action on this page did: in view wherever the page is scrolled to, as the button can be far down. Not in
+   a low window, such as one zoomed in to 400%, where it would cover what has the focus. */
+@media (min-height: 500px) {
+    .honeill-mdm-wrap .notice.honeill-mdm-said {
+        position: sticky;
+        top: calc(var(--wp-admin--admin-bar--height, 32px) + 8px);
+        z-index: 10;
+    }
+}
+
+/* On a phone, or zoomed in: long buttons and lists go over more lines instead of making the page wider */
+@media (max-width: 782px) {
+    .honeill-mdm-wrap .button {
+        height: auto;
+        line-height: 1.5;
+        max-width: 100%;
+        padding-bottom: 8px;
+        padding-top: 8px;
+        white-space: normal;
+    }
+
+    .honeill-mdm-wrap label,
+    .honeill-mdm-wrap select,
+    .honeill-mdm-wrap input[type="search"],
+    .honeill-mdm-wrap input[type="text"],
+    .honeill-mdm-inline-form {
+        max-width: 100%;
+    }
+}
+
 /* Spacing: the same rules in each Honeill plugin with screens of its own, apart from the prefix. A button has
    room under what is above it, and a new section has room above its heading. */
-.honeill-mdm-wrap .form-table + .button,
-.honeill-mdm-wrap .form-table + input[type="submit"] {
+.honeill-mdm-page .form-table + .button,
+.honeill-mdm-page .form-table + input[type="submit"] {
     margin-top: 16px;
 }
 
-.honeill-mdm-wrap p + .button,
-.honeill-mdm-wrap p + input[type="submit"] {
+.honeill-mdm-page p + .button,
+.honeill-mdm-page p + input[type="submit"] {
     margin-top: 4px;
 }
 
-.honeill-mdm-wrap .description + .button,
-.honeill-mdm-wrap .description + input[type="submit"] {
+.honeill-mdm-page .description + .button,
+.honeill-mdm-page .description + input[type="submit"] {
     margin-top: 8px;
 }
 
-.honeill-mdm-wrap form + h2,
-.honeill-mdm-wrap p + h2,
-.honeill-mdm-wrap table + h2,
-.honeill-mdm-wrap div + h2,
-.honeill-mdm-wrap .button + h2,
-.honeill-mdm-wrap input[type="submit"] + h2,
-.honeill-mdm-wrap form + h3,
-.honeill-mdm-wrap p + h3,
-.honeill-mdm-wrap table + h3,
-.honeill-mdm-wrap div + h3,
-.honeill-mdm-wrap .button + h3,
-.honeill-mdm-wrap input[type="submit"] + h3 {
+.honeill-mdm-page form + h2,
+.honeill-mdm-page p + h2,
+.honeill-mdm-page table + h2,
+.honeill-mdm-page div + h2,
+.honeill-mdm-page .button + h2,
+.honeill-mdm-page input[type="submit"] + h2,
+.honeill-mdm-page form + h3,
+.honeill-mdm-page p + h3,
+.honeill-mdm-page table + h3,
+.honeill-mdm-page div + h3,
+.honeill-mdm-page .button + h3,
+.honeill-mdm-page input[type="submit"] + h3 {
     margin-top: 32px;
+}
+
+/* Diagnostics tab, and any wide table: the same rules in every Honeill plugin apart from the prefix. */
+.honeill-mdm-scroll {
+    overflow-x: auto;
+}
+
+.honeill-mdm-scroll:focus {
+    outline: 2px solid #2271b1;
+    outline-offset: 2px;
+}
+
+.honeill-mdm-log-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0 16px;
+}
+
+.honeill-mdm-log-context {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 /* Help tab: the same rules in every Honeill plugin apart from the prefix. */
