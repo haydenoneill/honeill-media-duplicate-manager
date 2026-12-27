@@ -3,3 +3,17 @@ Thumbs.db
 *.zip
 .idea/
 .vscode/
+.env
+.env.*
+!.env.example
+*.log
+*.sql
+*.sql.gz
+*.sqlite
+*.mmdb
+*.pem
+*.key
+node_modules/
+/tests/tools/vendor/
+/tests/e2e/test-results/
+/tests/e2e/playwright-report/

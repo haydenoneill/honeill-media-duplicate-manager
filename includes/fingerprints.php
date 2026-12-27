@@ -526,15 +526,20 @@ final class Honeill_MDM_Fingerprints
     /** @return array{hash:string,info:string}|null The dHash (64 bits as hex) and "detail|colour|ratio". */
     public static function fingerprint_file(string $file, string &$reason = ''): ?array
     {
-        $grids = self::read_pixel_grids($file, $reason);
-        if ($grids === null) {
+        try {
+            $grids = self::read_pixel_grids($file, $reason);
+            if ($grids === null) {
+                return null;
+            }
+
+            return array(
+                'hash' => self::dhash_from_grid($grids['dhash']),
+                'info' => self::detail_score($grids['stats']) . '|' . self::colour_signature($grids['stats']) . '|' . $grids['ratio'],
+            );
+        } catch (Throwable $e) {
+            $reason = 'corrupt'; // skipped, like any image that can't be read: it must never stop the upload it came with
             return null;
         }
-
-        return array(
-            'hash' => self::dhash_from_grid($grids['dhash']),
-            'info' => self::detail_score($grids['stats']) . '|' . self::colour_signature($grids['stats']) . '|' . $grids['ratio'],
-        );
     }
 
     /**

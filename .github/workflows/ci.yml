@@ -1,17 +1,22 @@
 name: CI
 
-# Runs on every push and pull request, and as the gate inside the release workflow.
+# Runs on every push to main and every pull request, once a week, and as the gate inside the release workflow.
+# Every job but the syntax and Plugin Check ones runs one part of tests/check.sh, the command that runs them all on a
+# development machine. A required status check refers to a job by its name, so a job is renamed only together with
+# the branch rule that names it.
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '23 5 * * 1'   # Mondays, 05:23 UTC: a new WordPress or tool is noticed within a week
   workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -41,23 +46,29 @@ jobs:
           exit $fail
 
   logic:
-    name: Logic checks
+    name: Logic checks (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['7.4', '8.4']   # the same two as the syntax job
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
-          php-version: '8.4'
+          php-version: ${{ matrix.php }}
           tools: none
           coverage: none
-      - name: php tests/run.php
-        run: php tests/run.php
+      - name: tests/run.php, and any tests/*.test.js
+        run: bash tests/check.sh unit
 
   standards:
     name: PHP 7.4+ compatibility, WordPress style report
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,18 +76,37 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
-          tools: cs2pr
+          tools: composer:v2
           coverage: none
-      - name: Install PHPCS standards
-        run: |
-          composer global config allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
-          composer global require --quiet wp-coding-standards/wpcs:"^3" phpcompatibility/phpcompatibility-wp:"*"
-      - name: PHP compatibility (blocking)
-        run: |
-          ~/.composer/vendor/bin/phpcs --standard=PHPCompatibilityWP --runtime-set testVersion 7.4- \
-            --extensions=php --ignore=vendor/ --report=checkstyle . | cs2pr
-      - name: WordPress security, database and translation checks (.phpcs.xml.dist)
-        run: ~/.composer/vendor/bin/phpcs --standard=.phpcs.xml.dist --report=checkstyle | cs2pr
+      - name: PHPCompatibilityWP and .phpcs.xml.dist, with the tools pinned in tests/tools
+        run: bash tests/check.sh standards
+
+  analysis:
+    name: Static analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer:v2
+          coverage: none
+      - name: PHPStan, as pinned in tests/tools
+        run: bash tests/check.sh analysis
+
+  guards:
+    name: Guards and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Nothing confidential, no staging host, and the package is exactly tests/ships.txt
+        run: bash tests/check.sh guards
 
   plugin-check:
     name: WordPress Plugin Check
@@ -94,3 +124,58 @@ jobs:
       - uses: wordpress/plugin-check-action@10857da14b6c2246d15402b3e69f777edcf8c12e # v1.1.9
         with:
           build-dir: build/${{ github.event.repository.name }}
+
+  e2e:
+    name: Browser tests (WordPress ${{ matrix.wordpress }})
+    # This image by its name: the job uses the MySQL, the PHP and the browser libraries that come with it, and
+    # "ubuntu-latest" is moved to the next image every couple of years.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The weekly run also tries the next WordPress. That job exists only in the weekly run, so a failure
+        # there is seen (the run fails) without ever standing in the way of a pull request or a release.
+        wordpress: ${{ fromJSON(github.event_name == 'schedule' && '["latest", "nightly"]' || '["latest"]') }}
+    env:
+      WP_VERSION: ${{ matrix.wordpress }}
+      WP_DB_PASSWORD: root   # the image's own MySQL: root / root on 127.0.0.1:3306
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: mysqli, gd
+          tools: none
+          coverage: none
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Start MySQL, and wait until it answers
+        run: |
+          sudo systemctl start mysql.service
+          mysqladmin --host=127.0.0.1 --user=root --password=root --wait=12 ping
+      - name: pnpm and Playwright as pinned in tests/e2e, and the libraries its browser needs
+        working-directory: tests/e2e
+        run: |
+          corepack enable pnpm
+          pnpm install --frozen-lockfile
+          # The image has Chrome, so it has these libraries: worth making sure, not worth a failed run when apt is down.
+          timeout 300 pnpm exec playwright install-deps chromium || echo '::warning::apt could not check the browser libraries; carrying on with the ones in the image'
+      - name: The plugin as it ships, on a real WordPress
+        timeout-minutes: 20   # less than the job's, so that a run that hangs still leaves its report below
+        run: bash tests/check.sh browser
+      - name: Keep the report and the site's logs when a test fails
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-tests-wordpress-${{ matrix.wordpress }}
+          path: |
+            tests/e2e/playwright-report/
+            tests/e2e/test-results/
+            ~/.cache/honeill-e2e/*/debug.log
+            ~/.cache/honeill-e2e/*/server.log
+          retention-days: 7
+          if-no-files-found: ignore
