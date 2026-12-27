@@ -5,8 +5,8 @@ name: Release to WordPress.org
 #     and points at a commit on main
 #   - the tag, plugin header Version and readme.txt Stable tag all match,
 #     and readme.txt has a changelog entry for it
-#   - PHP lints cleanly on the oldest and newest supported versions
-#   - WordPress Plugin Check reports no errors
+#   - everything in ci.yml passes: PHP syntax on the oldest and newest supported versions, the tests,
+#     coding standards, static analysis, the guards, WordPress Plugin Check and the browser tests
 # Then it deploys to plugins.svn.wordpress.org and attaches the zip to a GitHub release.
 
 on:

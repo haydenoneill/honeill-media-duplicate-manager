@@ -1,0 +1,74 @@
+parameters:
+	ignoreErrors:
+		-
+			message: '#^Action callback returns bool but should not return anything\.$#'
+			identifier: return.void
+			count: 1
+			path: includes/core.php
+
+		-
+			message: '#^Cannot unset offset ''groups_now'' on array\{skip\: array\<string, bool\>, resume\: array\|null, current\: string, batch\?\: array\|null, safe\?\: bool\}\.$#'
+			identifier: unset.offset
+			count: 1
+			path: includes/core.php
+
+		-
+			message: '#^Parameter \#2 \$callback of function array_filter expects \(callable\(string\)\: bool\)\|null, ''strlen'' given\.$#'
+			identifier: argument.type
+			count: 3
+			path: includes/core.php
+
+		-
+			message: '#^Parameter \#4 \$autoload of function add_option expects bool\|null, string given\.$#'
+			identifier: argument.type
+			count: 2
+			path: includes/core.php
+
+		-
+			message: '#^Parameter &\$state by\-ref type of method Honeill_MDM\:\:merge_all_step\(\) expects array\{skip\: array\<string, bool\>, resume\: array\|null, current\: string, batch\?\: array\|null, safe\?\: bool\}, array given\.$#'
+			identifier: parameterByRef.type
+			count: 10
+			path: includes/core.php
+
+		-
+			message: '#^Parameter &\$state by\-ref type of method Honeill_MDM\:\:merge_all_step\(\) expects array\{skip\: array\<string, bool\>, resume\: array\|null, current\: string, batch\?\: array\|null, safe\?\: bool\}, non\-empty\-array given\.$#'
+			identifier: parameterByRef.type
+			count: 7
+			path: includes/core.php
+
+		-
+			message: '#^Parameter &\$state by\-ref type of method Honeill_MDM\:\:run_find_pass\(\) expects array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: array\<int, array\<string, array\<int\>\|false\>\>\}, array\{ids\: array\<int\>, table\: int, cursor\: 0, rows\: array\<int, array\<array\<int\>\|false\>\>\} given\.$#'
+			identifier: parameterByRef.type
+			count: 1
+			path: includes/core.php
+
+		-
+			message: '#^Parameter &\$state by\-ref type of method Honeill_MDM\:\:run_find_pass\(\) expects array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: array\<int, array\<string, array\<int\>\|false\>\>\}, array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: array\<int, array\<array\<int\>\|false\>\>\} given\.$#'
+			identifier: parameterByRef.type
+			count: 2
+			path: includes/core.php
+
+		-
+			message: '#^Parameter &\$state by\-ref type of method Honeill_MDM\:\:run_find_pass\(\) expects array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: array\<int, array\<string, array\<int\>\|false\>\>\}, array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: non\-empty\-array\<int, array\<array\<int\>\|false\>\>\} given\.$#'
+			identifier: parameterByRef.type
+			count: 1
+			path: includes/core.php
+
+		-
+			message: '#^Function imagecreatefromavif not found\.$#'
+			identifier: function.notFound
+			count: 1
+			path: includes/fingerprints.php
+
+		-
+			message: '#^Negated boolean expression is always true\.$#'
+			identifier: booleanNot.alwaysTrue
+			count: 1
+			path: includes/jobs.php
+
+		-
+			message: '#^Negated boolean expression is always true\.$#'
+			identifier: booleanNot.alwaysTrue
+			count: 1
+			path: includes/library.php
+

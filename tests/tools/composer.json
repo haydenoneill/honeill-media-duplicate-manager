@@ -1,0 +1,19 @@
+{
+    "description": "Development tools for this plugin, never shipped: PHP_CodeSniffer with the WordPress and PHPCompatibility standards, and PHPStan with the WordPress stubs. The same file in every Honeill plugin.",
+    "type": "project",
+    "license": "GPL-2.0-or-later",
+    "require-dev": {
+        "php-stubs/wp-cli-stubs": "^2.11",
+        "phpcompatibility/phpcompatibility-wp": "^2.1",
+        "phpstan/phpstan": "^2.1",
+        "squizlabs/php_codesniffer": "^3.13",
+        "szepeviktor/phpstan-wordpress": "^2.0",
+        "wp-coding-standards/wpcs": "^3.1"
+    },
+    "config": {
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true
+        },
+        "sort-packages": true
+    }
+}
