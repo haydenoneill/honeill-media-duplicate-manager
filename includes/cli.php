@@ -51,17 +51,7 @@ final class Honeill_MDM_CLI
      */
     public function diagnostics($args, $assoc): void
     {
-        if (($args[0] ?? '') === 'clear') {
-            Honeill_MDM_Logger::clear();
-            WP_CLI::success('Diagnostics cleared.');
-            return;
-        }
-        $names = array(1 => 'error', 2 => 'warning', 3 => 'info', 4 => 'debug');
-        $rows = array();
-        foreach (Honeill_MDM_Logger::entries(Honeill_MDM_Logger::DEBUG, max(1, (int) ($assoc['limit'] ?? 50))) as $row) {
-            $rows[] = array('time' => $row->logged_at, 'level' => $names[(int) $row->level] ?? '', 'code' => $row->code, 'message' => $row->message, 'context' => $row->context);
-        }
-        WP_CLI\Utils\format_items($assoc['format'] ?? 'table', $rows, array('time', 'level', 'code', 'message', 'context'));
+        Honeill_MDM_Logger::cli($args, $assoc);
     }
 
     /**
@@ -138,8 +128,8 @@ final class Honeill_MDM_CLI
      *
      * ## OPTIONS
      *
-     * --exact
-     * : Exact duplicates (similar images are only ever merged by hand).
+     * [--exact]
+     * : Exact duplicates (similar images are only ever merged by hand). It has to be given: the command says so without it.
      *
      * [--dry-run]
      * : Say what would be merged and stop.
@@ -161,6 +151,9 @@ final class Honeill_MDM_CLI
             WP_CLI::error('Say what to merge: --exact merges every exact duplicate group into its suggested master.');
         }
         $plan = Honeill_MDM::cli_merge_plan();
+        if ($plan['busy']) {
+            WP_CLI::error('A "Merge all" run started on the plugin\'s screen hasn\'t finished, and two merges at once could take the same image. Wait for it or cancel it there, then try again.');
+        }
         if ($plan['groups'] < 1) {
             WP_CLI::success('There are no exact duplicate groups. If the library has changed, run: wp honeill-mdm scan --exact');
             return;

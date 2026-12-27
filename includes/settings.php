@@ -19,7 +19,7 @@ trait Honeill_MDM_Settings
         $batch = self::post_int('batch_size', self::DEFAULT_BATCH_SIZE);
         update_option(self::OPT_BATCH, max(10, min(300, $batch)));
 
-        $delete_mode = self::post_key('delete_mode') === 'repoint' ? 'repoint' : 'delete';
+        $delete_mode = self::post_key('delete_mode') === 'delete' ? 'delete' : 'repoint';
         update_option(self::OPT_DELETE_MODE, $delete_mode);
 
         update_option(self::OPT_DEEP_USAGE, self::post_flag('deep_usage') ? 1 : 0);

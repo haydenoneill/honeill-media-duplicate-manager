@@ -349,7 +349,7 @@ trait Honeill_MDM_Disk
     {
         $meta = wp_get_attachment_metadata($id);
         $file = (string) get_attached_file($id);
-        if (!is_array($meta) || $file === '') {
+        if (!is_array($meta) || $file === '' || self::shares_file($id)) {
             return;
         }
         $dir = dirname($file);

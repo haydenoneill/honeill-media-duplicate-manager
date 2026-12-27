@@ -13,7 +13,7 @@ trait Honeill_MDM_Screen
     public static function render_page(): void
     {
         if (!current_user_can('manage_options')) {
-            wp_die(esc_html__('You do not have permission to access this page.', 'honeill-media-duplicate-manager'));
+            wp_die(esc_html__('You do not have permission to access this page.', 'honeill-media-duplicate-manager'), '', array('response' => 403));
         }
 
         $tab = self::get_key('tab', 'overview');
@@ -22,9 +22,9 @@ trait Honeill_MDM_Screen
             $tab = 'overview';
         }
 
-        echo '<div class="wrap honeill-mdm-wrap">';
+        echo '<div class="wrap honeill-mdm-wrap honeill-mdm-page">';
         echo '<h1>' . esc_html__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
-        echo '<p class="honeill-mdm-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. Use entirely at your own risk — no liability is accepted for any data loss.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p class="honeill-mdm-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. This plugin is provided as is and with no warranty, as its GPL licence says.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_notices();
         self::render_copy_note($tab);
         self::render_job_panel($tab);
@@ -229,7 +229,16 @@ trait Honeill_MDM_Screen
                 return sprintf(_n('%d copy was kept because it couldn\'t be moved to quarantine (see the Diagnostics tab). Its references were moved.', '%d copies were kept because they couldn\'t be moved to quarantine (see the Diagnostics tab). Their references were moved.', $n, 'honeill-media-duplicate-manager'), $n);
             case 'stillused':
                 /* translators: %d: number of copies kept. */
-                return sprintf(_n('%d copy was kept because something may still show it that couldn\'t be moved to the master automatically (for example a custom field, or an ACF field while ACF is switched off). Its other references were moved.', '%d copies were kept because something may still show them that couldn\'t be moved to the master automatically (for example a custom field, or an ACF field while ACF is switched off). Their other references were moved.', $n, 'honeill-media-duplicate-manager'), $n);
+                return sprintf(_n('%d copy was kept because something may still show it that couldn\'t be moved to the master automatically (for example a theme or plugin setting that only has its number, or an ACF field while ACF is switched off). Its other references were moved. The Diagnostics tab says where it is used.', '%d copies were kept because something may still show them that couldn\'t be moved to the master automatically (for example a theme or plugin setting that only has their number, or an ACF field while ACF is switched off). Their other references were moved. The Diagnostics tab says where they are used.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'shared':
+                /* translators: %d: number of copies left alone. */
+                return sprintf(_n('%d item was left alone because it shares its file with another one in the media library (its translation, for example), so it isn\'t a copy.', '%d items were left alone because they share their file with another one in the media library (a translation, for example), so they aren\'t copies.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'undone':
+                /* translators: %d: number of copies left alone. */
+                return sprintf(_n('%d copy was left alone because its merge was undone, or closed, in the Clean-up Log meanwhile.', '%d copies were left alone because their merge was undone, or closed, in the Clean-up Log meanwhile.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'running':
+                /* translators: %d: number of copies left alone. */
+                return sprintf(_n('%d copy was left alone because another merge or clean-up hasn\'t finished, and two at once could take the same image. Wait for it (a "Merge all" run can also be cancelled), then try again.', '%d copies were left alone because another merge or clean-up hasn\'t finished, and two at once could take the same image. Wait for it (a "Merge all" run can also be cancelled), then try again.', $n, 'honeill-media-duplicate-manager'), $n);
         }
         return '';
     }
@@ -338,15 +347,15 @@ trait Honeill_MDM_Screen
         echo '<h2>' . esc_html__('Scanning', 'honeill-media-duplicate-manager') . '</h2>';
         echo '<table class="form-table" role="presentation">';
         echo '<tr><th scope="row"><label for="honeill-mdm-visual-distance">' . esc_html__('Visual match strictness', 'honeill-media-duplicate-manager') . '</label></th><td>';
-        echo '<input id="honeill-mdm-visual-distance" type="number" min="1" max="20" name="visual_distance" value="' . esc_attr((string) $distance) . '">';
-        echo '<p class="description">' . esc_html__('Lower is stricter. Start at 6. Increase only if too few similar images are found.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<input id="honeill-mdm-visual-distance" type="number" min="1" max="20" name="visual_distance" value="' . esc_attr((string) $distance) . '" aria-describedby="honeill-mdm-visual-distance-help">';
+        echo '<p class="description" id="honeill-mdm-visual-distance-help">' . esc_html__('Lower is stricter. Start at 6. Increase only if too few similar images are found.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
         echo '<tr><th scope="row"><label for="honeill-mdm-batch-size">' . esc_html__('Scan batch size', 'honeill-media-duplicate-manager') . '</label></th><td>';
-        echo '<input id="honeill-mdm-batch-size" type="number" min="10" max="300" name="batch_size" value="' . esc_attr((string) $batch) . '">';
-        echo '<p class="description">' . esc_html__('Images processed per request. Lower this if scans time out on large images or slow hosting.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<input id="honeill-mdm-batch-size" type="number" min="10" max="300" name="batch_size" value="' . esc_attr((string) $batch) . '" aria-describedby="honeill-mdm-batch-size-help">';
+        echo '<p class="description" id="honeill-mdm-batch-size-help">' . esc_html__('Images processed per request. Lower this if scans time out on large images or slow hosting.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
         echo '<tr><th scope="row">' . esc_html__('Deep usage scan', 'honeill-media-duplicate-manager') . '</th><td>';
-        echo '<label><input type="checkbox" name="deep_usage" value="1"' . checked($deep, true, false) . '> ' . esc_html__('Also scan term meta and user meta when counting usage (for example category images and author fields). Post content, post meta and options, including ACF fields inside repeaters, flexible content and options pages, are always counted. Slower on big sites.', 'honeill-media-duplicate-manager') . '</label>';
+        echo '<label><input type="checkbox" name="deep_usage" value="1"' . checked($deep, true, false) . '> ' . esc_html__('Also scan term meta, user meta and comments when counting usage (for example category images and descriptions, author fields and photos sent with reviews). Post content, excerpts, post meta and options, including ACF fields inside repeaters, flexible content and options pages, are always counted. Slower on big sites.', 'honeill-media-duplicate-manager') . '</label>';
         echo '</td></tr>';
         echo '<tr><th scope="row"><label for="honeill-mdm-exclude-folders">' . esc_html__('Folders to leave out', 'honeill-media-duplicate-manager') . '</label></th><td>';
         echo '<textarea id="honeill-mdm-exclude-folders" name="exclude_folders" rows="3" cols="40" class="code" aria-describedby="honeill-mdm-exclude-help">' . esc_textarea(implode("\n", $exclusions['folders'])) . '</textarea>';
@@ -382,12 +391,12 @@ trait Honeill_MDM_Screen
         echo '</td></tr>';
         echo '<tr><th scope="row"><label for="honeill-mdm-other-hosts">' . esc_html__('Other addresses this site has had', 'honeill-media-duplicate-manager') . '</label></th><td>';
         echo '<textarea id="honeill-mdm-other-hosts" name="other_hosts" rows="3" cols="40" class="code" aria-describedby="honeill-mdm-other-hosts-help">' . esc_textarea(implode("\n", self::get_other_hosts())) . '</textarea>';
-        echo '<p class="description" id="honeill-mdm-other-hosts-help">' . esc_html__('One a line, such as example.sg-host.com or staging.example.com: a staging or temporary address whose links are still in the content. A link to the uploads folder on one of these is then treated as this site\'s own: it counts as a use, and a merge repoints it (keeping the address it was written with). Leave empty if the site has only ever had one address. Links to any other website are never touched.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p class="description" id="honeill-mdm-other-hosts-help">' . esc_html__('One a line, such as example.sg-host.com or staging.example.com: a staging or temporary address whose links are still in the content. A link to the uploads folder on one of these is then treated as this site\'s own, so a merge repoints it (keeping the address it was written with). Leave empty if the site has only ever had one address. Links to any other address are never changed, but they keep the copy they seem to point at.', 'honeill-media-duplicate-manager') . '</p>';
         echo '</td></tr>';
         echo '</table>';
         echo '</section>';
 
-        submit_button(__('Save Settings', 'honeill-media-duplicate-manager'), 'primary', 'submit', true, array('id' => ''));
+        submit_button(__('Save settings', 'honeill-media-duplicate-manager'), 'primary', 'submit', true, array('id' => ''));
         echo '</form>';
 
         echo '<section class="honeill-mdm-panel">';

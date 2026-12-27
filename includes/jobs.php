@@ -38,6 +38,25 @@ trait Honeill_MDM_Jobs
         return $job !== null && in_array($job['state'], array('running', 'paused'), true);
     }
 
+    /**
+     * Whether a "Merge all" run is still at work: any, or the one that made the clean-ups of $run. A cancelled one is until
+     * the step it was in the middle of ends. Not asked of the run by itself (its steps hold the lock).
+     */
+    private static function merge_run_busy(string $run = ''): bool
+    {
+        global $wpdb;
+
+        $job = self::$lock === '' ? self::fresh_job() : null;
+        if (!$job || $job['kind'] !== 'merge' || ($run !== '' && (string) ($job['run'] ?? '') !== $run)) {
+            return false;
+        }
+        if (self::job_active($job)) {
+            return true;
+        }
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the lock row (job_lock()).
+        return (int) $wpdb->get_var($wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::JOB_LOCK)) > time() - 2 * MINUTE_IN_SECONDS;
+    }
+
     private static function job_label(array $job): string
     {
         if ($job['kind'] === 'merge' && ($job['mode'] ?? 'exact') === 'similar') {
@@ -187,14 +206,20 @@ trait Honeill_MDM_Jobs
             self::save_job($job);
             return;
         }
+        // Only for these steps: whatever else runs in this request (other plugins' scheduled tasks) gets the user it had.
+        $before = get_current_user_id();
         wp_set_current_user((int) $job['user']);
 
         $limit = (int) ini_get('max_execution_time');
         $slice = (float) ($job['kind'] === 'merge' ? self::MERGE_TIME_BUDGET : self::STEP_TIME_BUDGET);
         $end = microtime(true) + max($slice, min(20, $limit > 0 ? $limit - 10 : 20));
-        do {
-            $more = self::job_run($slice);
-        } while ($more && microtime(true) + $slice < $end);
+        try {
+            do {
+                $more = self::job_run($slice);
+            } while ($more && microtime(true) + $slice < $end);
+        } finally {
+            wp_set_current_user($before);
+        }
     }
 
     /**
@@ -310,12 +335,24 @@ trait Honeill_MDM_Jobs
             return;
         }
 
+        // Carried on after a pause (no last step), or by a page opened after an hour without a step: something may have
+        // started to use a copy since, so the batch is checked again. So it is after an update: this version may know
+        // of uses that the one before didn't. Not for WP-Cron's own gaps: on a quiet site
+        // every step could follow one, and the check would never end.
+        $last = (int) ($job['last_step'] ?? 0);
+        if (in_array($job['batch']['phase'] ?? '', array('check', 'finish'), true) && (!$last || ($job['version'] ?? '') !== self::VERSION || (!wp_doing_cron() && time() - $last > HOUR_IN_SECONDS))) {
+            $job['batch']['check'] = self::merge_check_pass((array) $job['batch']['groups']);
+            $job['batch']['phase'] = 'check';
+        }
+
+        $job['version'] = self::VERSION;
+
         self::$run = (string) $job['run'];
-        $state = array('skip' => (array) $job['skip'], 'resume' => $job['resume'], 'current' => '', 'batch' => $job['batch'] ?? null, 'mode' => $job['mode'] ?? 'exact', 'min' => (int) ($job['min'] ?? 0), 'size' => (int) ($job['size'] ?? self::MERGE_BATCH_START));
+        $state = array('skip' => (array) $job['skip'], 'resume' => $job['resume'], 'current' => '', 'batch' => $job['batch'] ?? null, 'mode' => $job['mode'] ?? 'exact', 'min' => (int) ($job['min'] ?? 0), 'size' => (int) ($job['size'] ?? self::MERGE_BATCH_START), 'safe' => ($job['delete_mode'] ?? '') === 'repoint');
         $deadline = microtime(true) + $budget;
         do {
             try {
-                $step = self::merge_all_step($state, $deadline);
+                $step = self::merge_all_in_turn($state, $deadline);
             } catch (Throwable $e) {
                 // One group that can't be merged doesn't stop the rest: it is passed over, and said so.
                 foreach (array_filter(explode(',', (string) $state['current'])) as $key) {
@@ -444,6 +481,7 @@ trait Honeill_MDM_Jobs
         } elseif ($do === 'resume' && $job['state'] === 'paused') {
             $job['state'] = 'running';
             $job['stalls'] = 0;
+            $job['last_step'] = 0;
             self::save_job($job);
             self::job_schedule(0);
             return $job;
@@ -592,14 +630,14 @@ trait Honeill_MDM_Jobs
 
     /**
      * @internal For WP-CLI: what "merge --exact" would do, and what it does with the copies.
-     * @return array{groups:int,copies:int,bytes:int,mode:string}
+     * @return array{groups:int,copies:int,bytes:int,mode:string,busy:bool}
      */
     public static function cli_merge_plan(): array
     {
         $groups = self::get_exact_duplicate_groups();
         $savings = self::potential_savings($groups);
 
-        return array('groups' => count($groups), 'copies' => (int) $savings['count'], 'bytes' => (int) $savings['bytes'], 'mode' => self::get_delete_mode());
+        return array('groups' => count($groups), 'copies' => (int) $savings['count'], 'bytes' => (int) $savings['bytes'], 'mode' => self::get_delete_mode(), 'busy' => self::merge_run_busy());
     }
 
     /**
@@ -611,7 +649,7 @@ trait Honeill_MDM_Jobs
         $state += array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => null, 'run' => substr(md5(uniqid((string) wp_rand(), true)), 0, 16));
         self::$run = (string) $state['run'];
         try {
-            $step = self::merge_all_step($state, microtime(true) + self::MERGE_TIME_BUDGET);
+            $step = self::merge_all_in_turn($state, microtime(true) + self::MERGE_TIME_BUDGET);
         } finally {
             self::$run = '';
         }

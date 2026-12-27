@@ -160,7 +160,7 @@ trait Honeill_MDM_Helpers
     private static function verify_action(string $action): void
     {
         if (!current_user_can('manage_options')) {
-            wp_die(esc_html__('You do not have permission to perform this action.', 'honeill-media-duplicate-manager'));
+            wp_die(esc_html__('You do not have permission to do this.', 'honeill-media-duplicate-manager'), '', array('response' => 403));
         }
         check_admin_referer($action);
     }

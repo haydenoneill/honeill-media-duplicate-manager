@@ -133,7 +133,8 @@ trait Honeill_MDM_Overview
             }
             update_meta_cache('post', $ids);
             foreach ($ids as $id) {
-                update_post_meta($id, $meta_key, self::attachment_bytes($id));
+                // Records that share one file have its size once between them.
+                update_post_meta($id, $meta_key, (self::file_twins()[$id] ?? $id) === $id ? self::attachment_bytes($id) : 0);
                 self::measure_extras($id, $extra);
                 $finished++;
                 if (microtime(true) >= $deadline) {

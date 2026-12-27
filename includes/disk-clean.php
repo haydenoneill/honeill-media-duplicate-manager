@@ -106,7 +106,8 @@ trait Honeill_MDM_Disk_Clean
         $meta = wp_get_attachment_metadata($id);
         $file = (string) get_attached_file($id);
         $relative = (string) get_post_meta($id, '_wp_attached_file', true);
-        if (!is_array($meta) || $file === '' || $relative === '') {
+        // With another record on the same file, that one's details would still list what goes.
+        if (!is_array($meta) || $file === '' || $relative === '' || self::shares_file($id)) {
             return array();
         }
         $dir = dirname($file);
@@ -142,18 +143,25 @@ trait Honeill_MDM_Disk_Clean
     }
 
     /**
-     * One read of the site's content for a batch of file names: which of them appear anywhere at all. A
-     * name that never appears can't be linked to; one that does is looked at properly afterwards. With a
-     * deadline the read stops between chunks and carries on from $pass next time.
+     * One read of the site's content for a batch of file names: the rows each of them appears in, however it is
+     * written there. A name that never appears can't be linked to; one that does is looked at properly afterwards.
+     * One with more than FIND_ROWS_MAX rows, or that a table which couldn't be read may hold, gets false: its file
+     * is left alone. With a deadline the read stops between chunks and carries on from $pass next time.
      *
-     * @param array{names:array<string,bool>,hits:array<string,bool>,table:int,cursor:int} $pass
+     * @param array{names:array<string,bool>,hits:array<string,array<int,int[]>|false>,table:int,cursor:int} $pass
      * @return bool True once every table has been read.
      */
     private static function file_pass(array &$pass, float $deadline): bool
     {
         global $wpdb;
 
-        $tables = array_merge(array(array($wpdb->posts, 'ID', '', 'post_content', '')), self::meta_tables());
+        // A name with a space or a bracket in it comes apart in content, so it is looked up by its last piece.
+        $names = array();
+        foreach (array_keys($pass['names']) as $name) {
+            $pieces = preg_split(self::NAME_BREAK, strtolower((string) $name)) ?: array('');
+            $names[(string) end($pieces)][] = (string) $name;
+        }
+        $tables = self::content_tables();
         // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is built from fixed fragments and the core table list only, and run through $wpdb->prepare() with every value as a placeholder.
         for ($t = (int) $pass['table']; $t < count($tables); $t++, $pass['table'] = $t, $pass['cursor'] = 0) {
             list($table, $id_column, $key_column, $value_column) = $tables[$t];
@@ -166,11 +174,20 @@ trait Honeill_MDM_Disk_Clean
             }
             do {
                 $rows = $wpdb->get_results($wpdb->prepare($sql, (int) $pass['cursor'], $limit));
+                if ($wpdb->last_error !== '') {
+                    $pass['hits'] = array_fill_keys(array_keys($pass['names']), false);
+                }
                 foreach ($rows as $row) {
-                    if (preg_match_all('#[^/\\\\\s"\'<>()=,;:?&|*]+\.[A-Za-z0-9]{2,5}(?![A-Za-z0-9])#', (string) $row->row_value, $m)) {
-                        foreach (array_unique($m[0]) as $name) {
-                            if (isset($pass['names'][$name])) {
-                                $pass['hits'][$name] = true;
+                    foreach (self::readings((string) $row->row_value) as $text) {
+                        // A row PCRE couldn't read may link to any of them: each is then looked for by its path.
+                        foreach (array_unique(array_map('strtolower', self::file_names_in($text) ?? array_keys($names))) as $piece) {
+                            foreach ($names[$piece] ?? array() as $name) {
+                                if (($pass['hits'][$name] ?? null) !== false) {
+                                    $pass['hits'][$name][$t][(int) $row->row_id] = (int) $row->row_id;
+                                    if (count($pass['hits'][$name][$t]) > self::FIND_ROWS_MAX) {
+                                        $pass['hits'][$name] = false;
+                                    }
+                                }
                             }
                         }
                     }
@@ -199,35 +216,45 @@ trait Honeill_MDM_Disk_Clean
             $where .= " AND {$key_column} NOT IN ('_wp_attached_file', '_wp_attachment_metadata', '_wp_attachment_backup_sizes')";
         } elseif ($table === $wpdb->options) {
             $where .= " AND {$key_column} NOT LIKE '\\_transient\\_%' AND {$key_column} NOT LIKE '\\_site\\_transient\\_%' AND {$key_column} NOT LIKE 'honeill\\_mdm\\_%'";
+        } elseif ($table === $wpdb->comments) {
+            $where .= " AND comment_content LIKE '%/%'"; // as in run_usage_pass()
         }
-        return $where;
+        return $where . self::live_rows($table);
     }
 
-    /** Whether anything in the site's content mentions this path in the uploads folder, however the link is written. */
-    private static function path_mentioned(string $relative): bool
+    /**
+     * Which of the rows a file's name was found in have its address, however the link is written, by table name.
+     *
+     * @param string           $relative Its path in the uploads folder.
+     * @param array<int,int[]> $hits     What file_pass() found for the name.
+     * @return array<string,int[]>|null Null when a row couldn't be read.
+     */
+    private static function rows_naming_file(string $relative, array $hits): ?array
     {
         global $wpdb;
 
-        $forms = array_unique(array($relative, str_replace('/', '\\/', $relative), implode('/', array_map('rawurlencode', explode('/', $relative)))));
-        $likes = array();
-        foreach ($forms as $form) {
-            $likes[] = '%' . $wpdb->esc_like($form) . '%';
-        }
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- built from fixed fragments and the core table list only; every value is a placeholder.
-        $any = static function (string $column) use ($likes): string {
-            return '(' . implode(' OR ', array_fill(0, count($likes), "CAST({$column} AS BINARY) LIKE %s")) . ')';
-        };
-        if ($wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->posts} WHERE post_type <> 'revision' AND " . $any('post_content') . ' LIMIT 1', $likes))) {
-            return true;
-        }
-        foreach (self::meta_tables() as $t) {
-            if ($wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$t[0]} WHERE " . self::content_rows($t[0], $t[2]) . ' AND ' . $any($t[3]) . ' LIMIT 1', $likes))) {
-                return true;
+        $name = wp_basename($relative);
+        $folder = $relative === $name ? '' : dirname($relative) . '/';
+        self::$files = array('id' => 0, 'own' => array(strtolower($name) => $name), 'folder' => $folder, 'pattern' => '#(?<![\w-])' . preg_quote($folder !== '' ? $folder : wp_basename(self::uploads_basedir()) . '/', '#') . '(' . preg_quote($name, '#') . ')(?![a-z0-9])#i');
+        self::$hint = '';
+        $tables = self::content_tables();
+        $found = array();
+        foreach ($hits as $t => $ids) {
+            foreach (array_chunk(array_map('intval', $ids), 100) as $chunk) {
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- table and column names come from meta_tables(), a fixed list; the rest is whole numbers.
+                $rows = $wpdb->get_results("SELECT {$tables[$t][1]} AS row_id, {$tables[$t][3]} AS row_value FROM {$tables[$t][0]} WHERE {$tables[$t][1]} IN (" . implode(',', $chunk) . ')');
+                if ($wpdb->last_error !== '') {
+                    return null;
+                }
+                foreach ($rows as $row) {
+                    if (self::file_mentioned((string) $row->row_value)) {
+                        $found[$tables[$t][0]][] = (int) $row->row_id;
+                    }
+                }
             }
         }
-        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
-        return false;
+        return $found;
     }
 
     /**
@@ -269,10 +296,11 @@ trait Honeill_MDM_Disk_Clean
      * it to quarantine. A file that something still links to afterwards is left exactly where it is.
      *
      * @param array{path:string,owner:int} $file
+     * @param array<int,int[]>|false       $hits  The rows its name was found in (false: they can't all be looked at).
      * @param array<string,bool>           $going Other file names of the same image going in this batch.
      * @return array{0:string,1:int} moved | linked | failed, and the bytes moved.
      */
-    private static function disk_clean_file(array &$job, array $file, bool $seen, array $going): array
+    private static function disk_clean_file(array &$job, array $file, $hits, array $going): array
     {
         global $wpdb;
 
@@ -281,19 +309,18 @@ trait Honeill_MDM_Disk_Clean
         $path = $base . '/' . $relative;
         $name = wp_basename($relative);
         $owner = (int) $file['owner'];
-        if ($base === '' || validate_file($relative) !== 0 || !is_file($path) || is_link($path) || self::attachment_id_for_file($relative) > 0) {
+        if ($base === '' || validate_file($relative) !== 0 || !is_file($path) || is_link($path) || self::attachment_id_for_file($relative) !== 0) {
             return array('failed', 0);
         }
 
-        $plain = preg_match('/^[A-Za-z0-9._@-]+$/', $name) === 1;
-        $mentioned = ($seen || !$plain) && self::path_mentioned($relative);
-        $target = $mentioned ? self::disk_clean_target($owner, $name, $going) : '';
-        if ($mentioned && $target === '') {
+        $rows = is_array($hits) ? self::rows_naming_file($relative, $hits) : null;
+        $target = $rows ? self::disk_clean_target($owner, $name, $going) : '';
+        if ($rows === null || ($rows && $target === '')) {
             return array('linked', 0);
         }
 
         // One log entry per image (or per file that has none), shared by its files in this batch.
-        if (!$owner || ($job['entry'][0] ?? -1) !== $owner) {
+        if (!$owner || ($job['entry'][0] ?? -1) !== $owner || !self::entry_open((int) $job['entry'][1])) {
             $label = $owner ? wp_basename((string) get_attached_file($owner)) : $name;
             $job['entry'] = array($owner, self::open_entry('disk', $owner, $label !== '' ? $label : $name));
         }
@@ -305,20 +332,21 @@ trait Honeill_MDM_Disk_Clean
         self::$copy = $owner;
         $refs = 0;
 
-        if ($mentioned) {
+        if ($rows) {
             $uploads = untrailingslashit((string) wp_get_upload_dir()['baseurl']);
             $dir = dirname($relative);
-            $old_url = $uploads . '/' . $relative;
-            $map = self::expand_url_pairs(array($old_url => $uploads . '/' . ($dir === '.' ? '' : $dir . '/') . $target));
-            $seed = (string) preg_replace('/\.[^.\/]+$/', '', (string) wp_parse_url($old_url, PHP_URL_PATH));
-            $refs += self::replace_in_posts($owner, $owner, $map, $seed);
+            $map = self::expand_url_pairs(array($uploads . '/' . $relative => $uploads . '/' . ($dir === '.' ? '' : $dir . '/') . $target));
+            self::$only_rows = $rows;
+            // No image's number changes, only the address.
+            $refs += self::replace_in_posts(0, 0, $map);
             foreach (self::meta_tables() as $t) {
-                $refs += self::replace_in_meta_table($t[0], $t[1], $t[2], $t[3], $t[4], $owner, $owner, $map, $seed);
+                $refs += self::replace_in_meta_table($t[0], $t[1], $t[2], $t[3], $t[4], 0, 0, $map);
             }
+            self::$only_rows = null;
             self::flush_elementor_css();
         }
 
-        $ok = !$mentioned || !self::path_mentioned($relative);
+        $ok = !$rows || self::rows_naming_file($relative, $hits) === array();
         $why = $ok ? 'failed' : 'linked';
         if ($ok && $owner && ($job['kind'] === 'sizes' || $job['kind'] === 'originals')) {
             // Off the image's details, written as a logged change so that undo puts the line back exactly.
@@ -368,6 +396,11 @@ trait Honeill_MDM_Disk_Clean
     private static function disk_clean_step(array &$job, float $deadline): void
     {
         self::$run = (string) $job['run'];
+        if (($job['version'] ?? '') !== self::VERSION) {
+            // Files looked up by the version before an update are left for the next clean-up: this one may know of links it didn't.
+            $job['batch'] = array();
+            $job['version'] = self::VERSION;
+        }
         do {
             if (empty($job['batch'])) {
                 $job['batch'] = self::disk_clean_list($job);
@@ -397,10 +430,14 @@ trait Honeill_MDM_Disk_Clean
             }
             for ($i = (int) $job['index']; $i < count($job['batch']); $i++) {
                 $file = $job['batch'][$i];
-                $result = self::disk_clean_file($job, $file, isset($job['pass']['hits'][wp_basename($file['path'])]), (int) $file['owner'] ? $going[(int) $file['owner']] : array());
+                if (!self::take_turn()) {
+                    break;
+                }
+                $result = self::disk_clean_file($job, $file, $job['pass']['hits'][wp_basename($file['path'])] ?? array(), (int) $file['owner'] ? $going[(int) $file['owner']] : array());
                 $job[$result[0]] = (int) ($job[$result[0]] ?? 0) + 1;
                 $job['bytes'] = (int) ($job['bytes'] ?? 0) + $result[1];
                 $job['index'] = $i + 1;
+                self::end_turn();
                 if (microtime(true) >= $deadline) {
                     break;
                 }
@@ -411,6 +448,7 @@ trait Honeill_MDM_Disk_Clean
             }
         } while (microtime(true) < $deadline);
         self::$run = '';
+        self::$files = null;
 
         if (!empty($job['finished'])) {
             self::note_cleanup((int) ($job['bytes'] ?? 0), 'disk', (int) ($job['moved'] ?? 0));
@@ -428,9 +466,12 @@ trait Honeill_MDM_Disk_Clean
      */
     private static function disk_clean_run(string $kind, float $deadline): ?array
     {
+        if (self::get_delete_mode() !== 'delete') {
+            return null; // one already under way waits until Safe mode is off again
+        }
         $job = self::disk_clean_job();
         if (!$job) {
-            if (!isset(self::disk_clean_kinds()[$kind]) || self::get_delete_mode() !== 'delete' || !self::log_ready()) {
+            if (!isset(self::disk_clean_kinds()[$kind]) || !self::log_ready()) {
                 return null;
             }
             $found = self::disk_clean_found(self::folder_scan())[$kind];

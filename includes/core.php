@@ -18,6 +18,7 @@ final class Honeill_MDM
     use Honeill_MDM_Ajax;
     use Honeill_MDM_Merge;
     use Honeill_MDM_Usage;
+    use Honeill_MDM_Mentions;
     use Honeill_MDM_Replace;
     use Honeill_MDM_Replace_Values;
     use Honeill_MDM_Groups;
@@ -207,10 +208,12 @@ final class Honeill_MDM
 
     /** @var array<int,int> Per-request usage memo. */
     private static $usage_memo = array();
+    /** @var array<int,int>|null What file_twins() read. */
+    private static $twins = null;
     /** @var array{folders:string[],types:string[],ids:int[]}|null What the scans leave alone, read once per request. */
     private static $exclusions = null;
 
-    /** @var array<string,string>|null Resized-URL context for the merge in progress. */
+    /** @var array{id:int,old:string,ext:string,new_noext:string,new_ext:string,new_full:string,new_dir:string,new_meta:mixed,uploads:string,hosts:string[]}|null Resized-URL context for the merge in progress. */
     private static $resized = null;
 
     /**
@@ -219,6 +222,18 @@ final class Honeill_MDM
      * show it. Rewriting only changes what is certainly a reference.
      */
     private static $counting = false;
+
+    /** @var bool PCRE gave up part-way through the string being rewritten, so the string is left as it was. */
+    private static $pcre_failed = false;
+
+    /** @var bool The value being counted names the image inside something that can only be read as text (note_hidden_use()). */
+    private static $hidden_use = false;
+
+    /** @var array{id:int,own:array<string,string>,folder:string,pattern:string}|null How the files of the image being repointed or counted are found in a text (null when they stay where they are, so only its number counts). */
+    private static $files = null;
+
+    /** @var string Something every address of those files has in it ('' when there is no such thing). */
+    private static $hint = '';
 
     /** @var int The clean-up log entry that the clean-up in progress writes each change to (0 when none is running). */
     private static $entry = 0;
@@ -234,6 +249,9 @@ final class Honeill_MDM
 
     /** @var string What this request wrote into the background run's lock row, so it only ever removes its own lock. */
     private static $lock = '';
+
+    /** @var int How many parts of this request are inside a turn (take_turn()): the lock is asked for and let go of once. */
+    private static $turns = 0;
 
     /** @var string Why the last attempt to hold files in quarantine failed, for the log. */
     private static $hold_problem = '';
@@ -252,6 +270,23 @@ final class Honeill_MDM
 
     /** Meta keys whose bare-number values may be an image ID (custom fields from plugins other than ACF). */
     private const MAYBE_IMAGE_KEY = '/(image|img|photo|picture|logo|icon|thumb|banner|background|avatar|media|gallery|attachment|poster|cover|hero|slide)/i';
+    /** Names that have one of those in them and hold a measurement. */
+    private const NOT_IMAGE_KEY = '/(?<!full)(?<!full[_-])(?:width|height|size|speed|columns?)$|[_-]per[_-][a-z]+$/i';
+
+    /** Kinds of ACF field in which a number is never an image's. Its icons and post fields, and what other plugins add, aren't here. */
+    private const ACF_NO_IMAGE = array('text', 'textarea', 'number', 'range', 'email', 'url', 'password', 'wysiwyg', 'oembed', 'select', 'checkbox', 'radio', 'button_group', 'true_false', 'link', 'taxonomy', 'user', 'google_map', 'date_picker', 'date_time_picker', 'time_picker', 'color_picker', 'message', 'accordion', 'tab', 'group', 'repeater', 'flexible_content', 'clone');
+
+    /** What can't be in a file name as it is found in content, so a name that has one comes apart there (PCRE). */
+    private const NAME_BREAK = '#[/\\\\\s"\'<>()=,;:?&|*]#';
+
+    /** Before an address that has no host of its own: not the end of another site's address (PCRE). */
+    private const NO_HOST = '(?<![A-Za-z0-9.\-_~%:\]])';
+
+    /** After an address: another ending, so it is another file's name that goes on, "photo.jpg.zip" (PCRE). */
+    private const MORE_NAME = '\.[A-Za-z0-9]{2,5}(?![A-Za-z0-9])';
+
+    /** What WordPress and retina plugins add to an image's file name for the versions of it they make (PCRE). */
+    private const FILE_SUFFIX = '(?:-\d+x\d+|-scaled|-rotated|-e\d{6,})*(?:@\dx)?';
 
     /** Filename ending "-{W}x{H}.{ext}" (MySQL REGEXP form, for the candidate query). */
     private const SIZE_SUFFIX_REGEXP = '-[0-9]+x[0-9]+[.][A-Za-z0-9]+$';
@@ -389,7 +424,6 @@ final class Honeill_MDM
                 /* translators: %d: visual similarity to the master, as a percentage. */
                 'similarText' => __('%d%% similar', 'honeill-media-duplicate-manager'),
                 'dismissNotice' => __('Dismiss this notice.', 'honeill-media-duplicate-manager'),
-                'copied' => __('Copied.', 'honeill-media-duplicate-manager'),
                 'cancelling' => __('Cancelling… the step in progress finishes first, which can take up to half a minute.', 'honeill-media-duplicate-manager'),
                 'scanRunning' => __('Scanning in the background. You can leave this tab open; it reloads with the results when it finishes.', 'honeill-media-duplicate-manager'),
                 'scanStop' => __('Stop', 'honeill-media-duplicate-manager'),

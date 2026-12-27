@@ -62,6 +62,9 @@ trait Honeill_MDM_Log_Screen
         $holds = $entry->type !== 'repoint';
         switch ($entry->state) {
             case 'active':
+                if (self::kept_image_gone($entry)) {
+                    return __('Stays until you undo it or delete it: the image that was kept no longer exists', 'honeill-media-duplicate-manager');
+                }
                 /* translators: %s: a date. */
                 return sprintf($holds ? __('In quarantine until %s', 'honeill-media-duplicate-manager') : __('Can be undone until %s', 'honeill-media-duplicate-manager'), self::log_date((string) $entry->expires, false));
             case 'undone':
@@ -75,6 +78,10 @@ trait Honeill_MDM_Log_Screen
     /** The two things that can be done to an entry, as small forms. $tab is where to come back to. */
     private static function render_entry_actions(object $entry, string $tab = 'log'): void
     {
+        if ((string) $entry->run !== '' && self::merge_run_busy((string) $entry->run)) {
+            echo '<span class="honeill-mdm-muted">' . esc_html__('The run that made it hasn\'t finished.', 'honeill-media-duplicate-manager') . '</span>';
+            return;
+        }
         if ($entry->state === 'active') {
             echo '<form class="honeill-mdm-inline-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Undo this clean-up? What it removed comes back, and the references it moved are put back unless they have been edited since.', 'honeill-media-duplicate-manager') . '">';
             self::nonce_field('honeill_mdm_undo_merge');
@@ -83,7 +90,7 @@ trait Honeill_MDM_Log_Screen
             echo '<button type="submit" class="button button-small">' . esc_html__('Undo', 'honeill-media-duplicate-manager') . '<span class="screen-reader-text">: ' . esc_html(self::log_entry_text($entry)) . '</span></button></form> ';
         }
         if ($entry->type !== 'repoint' && in_array($entry->state, array('active', 'stuck'), true)) {
-            echo '<form class="honeill-mdm-inline-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Delete what this clean-up put in quarantine for good, now? This cannot be undone.', 'honeill-media-duplicate-manager') . '">';
+            echo '<form class="honeill-mdm-inline-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr(self::kept_image_gone($entry) ? __('The image that was kept no longer exists, so what this clean-up put in quarantine may be the last of it. Delete it for good, now? This cannot be undone.', 'honeill-media-duplicate-manager') : __('Delete what this clean-up put in quarantine for good, now? This cannot be undone.', 'honeill-media-duplicate-manager')) . '">';
             self::nonce_field('honeill_mdm_purge');
             echo '<input type="hidden" name="action" value="honeill_mdm_purge"><input type="hidden" name="which" value="' . esc_attr((string) (int) $entry->id) . '">';
             echo '<button type="submit" class="button button-small button-link-delete">' . esc_html__('Delete for good now', 'honeill-media-duplicate-manager') . '<span class="screen-reader-text">: ' . esc_html(self::log_entry_text($entry)) . '</span></button></form>';
@@ -313,6 +320,12 @@ trait Honeill_MDM_Log_Screen
             case 'posts':
                 /* translators: 1: title of a post or page, 2: its ID. */
                 return sprintf(__('Content of "%1$s" (ID %2$d)', 'honeill-media-duplicate-manager'), $title($object), $object);
+            case 'excerpt':
+                /* translators: 1: title of a post or product, 2: its ID. */
+                return sprintf(__('Excerpt or short description of "%1$s" (ID %2$d)', 'honeill-media-duplicate-manager'), $title($object), $object);
+            case 'description':
+                /* translators: %d: a term's ID. */
+                return sprintf(__('Description of term %d', 'honeill-media-duplicate-manager'), $object);
             case 'postmeta':
                 /* translators: 1: name of a custom field, 2: title of a post or page, 3: its ID. */
                 return sprintf(__('Field %1$s of "%2$s" (ID %3$d)', 'honeill-media-duplicate-manager'), $key, $title($object), $object);
@@ -525,6 +538,7 @@ trait Honeill_MDM_Log_Screen
         $purge = self::post_key('do') === 'purge';
         $deadline = microtime(true) + self::SCAN_TIME_BUDGET;
         $done = 0;
+        $kept = 0;
         $left = 0;
         foreach ($ids as $index => $id) {
             if ($index > 0 && microtime(true) >= $deadline) {
@@ -532,7 +546,9 @@ trait Honeill_MDM_Log_Screen
                 break;
             }
             if ($purge) {
-                $done += self::purge_entries((string) $id, $deadline)['closed'];
+                $result = self::purge_entries((string) $id, $deadline, true);
+                $done += $result['closed'];
+                $kept += $result['kept'];
             } else {
                 $done += self::undo_entry($id)['done'] ? 1 : 0;
             }
@@ -548,9 +564,10 @@ trait Honeill_MDM_Log_Screen
             if ($left > 0) {
                 /* translators: %d: number of clean-ups not reached. */
                 $text .= ' ' . sprintf(_n('%d was not reached in time: tick it and apply again.', '%d were not reached in time: tick them and apply again.', $left, 'honeill-media-duplicate-manager'), $left);
-            } elseif ($done < count($ids)) {
-                $text .= ' ' . __('The others had already been dealt with, or were made in the last minute and are left alone for now.', 'honeill-media-duplicate-manager');
+            } elseif ($done + $kept < count($ids)) {
+                $text .= ' ' . __('The others had already been dealt with, or were made in the last minute or by a run that hasn\'t finished, and are left alone for now.', 'honeill-media-duplicate-manager');
             }
+            $text .= self::purge_kept_text($kept);
             self::flash($done > 0 ? 'success' : 'warning', $text);
         }
         wp_safe_redirect(self::admin_url('log', array('honeill_mdm_notice' => 'message')));
@@ -603,14 +620,21 @@ trait Honeill_MDM_Log_Screen
         return in_array($which, array('all', 'expired'), true) || ($which !== '' && ctype_digit($which)) ? $which : '';
     }
 
+    /** What is said of clean-ups that "delete for good" left out ('' for none). */
+    private static function purge_kept_text(int $kept): string
+    {
+        /* translators: %d: number of clean-ups. */
+        return $kept ? ' ' . sprintf(_n('%d was left out because the image it kept no longer exists, so what it holds may be the last of it: undo it, or delete it by itself.', '%d were left out because the image they kept no longer exists, so what they hold may be the last of it: undo them, or delete them one by one.', $kept, 'honeill-media-duplicate-manager'), $kept) : '';
+    }
+
     /**
-     * @param array{left:int,closed:int,freed:int} $result
+     * @param array{left:int,closed:int,freed:int,kept:int} $result
      * @return array{type:string,text:string}
      */
     private static function purge_message(array $result): array
     {
         if ($result['closed'] === 0) {
-            return array('type' => 'warning', 'text' => __('Nothing was deleted. A clean-up made in the last minute is left alone for now; anything else has already been dealt with.', 'honeill-media-duplicate-manager'));
+            return array('type' => 'warning', 'text' => $result['kept'] ? __('Nothing was deleted.', 'honeill-media-duplicate-manager') . self::purge_kept_text($result['kept']) : __('Nothing was deleted. A clean-up made in the last minute, or while a merge is still at work, is left alone for now; anything else has already been dealt with.', 'honeill-media-duplicate-manager'));
         }
         /* translators: 1: number of clean-ups, 2: disk space freed. */
         $text = sprintf(_n('What %1$d clean-up put in quarantine was deleted for good, freeing %2$s.', 'What %1$d clean-ups put in quarantine was deleted for good, freeing %2$s.', $result['closed'], 'honeill-media-duplicate-manager'), $result['closed'], size_format($result['freed'], 1) ?: '0 B');
@@ -618,7 +642,7 @@ trait Honeill_MDM_Log_Screen
             /* translators: %d: number of clean-ups still to do. */
             $text .= ' ' . sprintf(_n('%d more to go: press the button again.', '%d more to go: press the button again.', $result['left'], 'honeill-media-duplicate-manager'), $result['left']);
         }
-        return array('type' => 'success', 'text' => $text);
+        return array('type' => 'success', 'text' => $text . self::purge_kept_text($result['kept']));
     }
 
     /** "Delete for good now": one clean-up, or everything in quarantine. */
@@ -656,6 +680,17 @@ trait Honeill_MDM_Log_Screen
         return preg_match('/^[=+\-@\t]/', $value) ? "'" . $value : $value;
     }
 
+    /**
+     * One line of the CSV. No escape character: spreadsheets only know doubled quotes, and PHP's default (a
+     * backslash) leaves some undoubled.
+     *
+     * @param resource $out
+     */
+    private static function csv_line($out, array $cells): void
+    {
+        fputcsv($out, array_map(array(__CLASS__, 'csv_cell'), $cells), ',', '"', '');
+    }
+
     /** The whole log as a CSV file: a line for every copy and every change, in batches so its size doesn't matter. */
     public static function export_log(): void
     {
@@ -672,10 +707,7 @@ trait Honeill_MDM_Log_Screen
         if (!$out) {
             exit;
         }
-        $line = static function (array $cells) use ($out): void {
-            fputcsv($out, array_map(array(__CLASS__, 'csv_cell'), $cells), ',', '"', '\\');
-        };
-        $line(array('Clean-up', 'When (UTC)', 'By', 'Kind', 'State', 'Kept ID', 'File', 'Line', 'ID', 'File or place', 'Bytes', 'Detail', 'Line state'));
+        self::csv_line($out, array('Clean-up', 'When (UTC)', 'By', 'Kind', 'State', 'Kept ID', 'File', 'Line', 'ID', 'File or place', 'Bytes', 'Detail', 'Line state'));
 
         $table = self::log_table();
         $parts_table = self::parts_table();
@@ -702,10 +734,10 @@ trait Honeill_MDM_Log_Screen
                 $head = array((int) $entry->id, (string) $entry->created, $users[$user_id], (string) $entry->type, (string) $entry->state, (int) $entry->keep_id, (string) $entry->label);
                 $rows = $by_entry[(int) $entry->id] ?? array();
                 if (!$rows) {
-                    $line(array_merge($head, array('', '', '', '', '', '')));
+                    self::csv_line($out, array_merge($head, array('', '', '', '', '', '')));
                 }
                 foreach ($rows as $part) {
-                    $line(array_merge($head, array($part->kind === 'change' ? 'reference' : ($part->kind === 'note' ? 'title' : 'copy'), (int) $part->object_id, (string) $part->place, (int) $part->bytes, (string) $part->summary, (string) $part->state)));
+                    self::csv_line($out, array_merge($head, array($part->kind === 'change' ? 'reference' : ($part->kind === 'note' ? 'title' : 'copy'), (int) $part->object_id, (string) $part->place, (int) $part->bytes, (string) $part->summary, (string) $part->state)));
                 }
             }
         }

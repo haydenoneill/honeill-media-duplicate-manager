@@ -169,7 +169,7 @@
 			return;
 		}
 		var box = document.createElement('div');
-		box.className = 'notice is-dismissible notice-' + (type || 'success');
+		box.className = 'notice is-dismissible honeill-mdm-said notice-' + (type || 'success');
 		// Announced through WordPress's own live regions: a new element that already holds its text often isn't read out.
 		if (window.wp && window.wp.a11y && window.wp.a11y.speak) {
 			window.wp.a11y.speak(message, type === 'error' ? 'assertive' : 'polite');

@@ -30,6 +30,7 @@ trait Honeill_MDM_Groups
                 'filename' => wp_basename($file),
                 'folder' => trim((string) dirname((string) get_post_meta($id, '_wp_attached_file', true)), './'),
                 'missing' => !file_exists($file),
+                'shared' => self::shares_file($id),
                 'size' => is_readable($file) ? size_format((int) filesize($file)) : '—',
                 'date' => get_the_date('', $id) ?: '',
                 'timestamp' => (int) strtotime((string) $post->post_date_gmt),
@@ -51,6 +52,10 @@ trait Honeill_MDM_Groups
         // A record whose file is missing can never be the right copy to keep.
         if (!empty($a['missing']) !== !empty($b['missing'])) {
             return empty($a['missing']) ? -1 : 1;
+        }
+        // One that shares its file with another record can only be kept (without_twins()).
+        if (!empty($a['shared']) !== !empty($b['shared'])) {
+            return empty($a['shared']) ? 1 : -1;
         }
         // Then: the copy that's used on the site, the highest resolution, the oldest upload.
         if (($a['usage'] > 0) !== ($b['usage'] > 0)) {
@@ -120,6 +125,54 @@ trait Honeill_MDM_Groups
         return $usage;
     }
 
+    /**
+     * Attachments that share their file with another one, as WPML and Polylang make one for each language and some
+     * imports make by mistake: each one's ID => the lowest ID on that file. Read once, and again when $fresh. Null when
+     * the database couldn't be asked.
+     *
+     * @return array<int,int>|null
+     */
+    private static function file_twins(bool $fresh = false): ?array
+    {
+        global $wpdb;
+
+        if (self::$twins === null || $fresh) {
+            $wpdb->query('SET SESSION group_concat_max_len = 1000000'); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- as for the groups.
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one read of the attachments' rows, kept for the request.
+            $files = $wpdb->get_col("SELECT GROUP_CONCAT(post_id) FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value <> '' GROUP BY CAST(meta_value AS BINARY) HAVING COUNT(DISTINCT post_id) > 1");
+            if ($wpdb->last_error !== '') {
+                return self::$twins = null;
+            }
+            self::$twins = array();
+            foreach ($files as $ids) {
+                $ids = array_map('intval', explode(',', (string) $ids));
+                self::$twins += array_fill_keys($ids, min($ids));
+            }
+        }
+
+        return self::$twins;
+    }
+
+    /** Whether an attachment shares its file with another one. When the database can't say, it may. */
+    private static function shares_file(int $id): bool
+    {
+        $twins = self::file_twins();
+
+        return $twins === null || isset($twins[$id]);
+    }
+
+    /**
+     * A group without the records that share their file with another one, but for the first of them: they aren't
+     * duplicates of each other, so none is merged away, and one is enough to merge the others into.
+     *
+     * @param int[] $ids
+     * @return int[]
+     */
+    private static function without_twins(array $ids): array
+    {
+        return array_values(array_diff($ids, array_slice(array_intersect($ids, array_keys(self::file_twins() ?? array())), 1)));
+    }
+
     private static function get_exact_duplicate_groups(): array
     {
         global $wpdb;
@@ -148,11 +201,12 @@ trait Honeill_MDM_Groups
         $ignored = self::get_ignored_signatures();
         $dismissed = self::get_dismissed_sets();
         $groups = array();
+        self::file_twins(true);
 
         foreach ($rows as $row) {
             $signature = 'sha:' . $row->hash;
-            $ids = array_map('absint', explode(',', $row->ids));
-            if (isset($ignored[$signature]) || self::is_dismissed($ids, $dismissed)) {
+            $ids = self::without_twins(array_map('absint', explode(',', $row->ids)));
+            if (count($ids) < 2 || isset($ignored[$signature]) || self::is_dismissed($ids, $dismissed)) {
                 continue;
             }
             $groups[$signature] = $ids;
@@ -211,9 +265,10 @@ trait Honeill_MDM_Groups
         $ignored = self::get_ignored_signatures();
         $dismissed = self::get_dismissed_sets();
         $groups = array();
+        self::file_twins(true);
 
         foreach ($clusters as $ids) {
-            $ids = self::drop_cropped_files($ids);
+            $ids = self::without_twins(self::drop_cropped_files($ids));
             if (count($ids) < 2) {
                 continue;
             }
