@@ -1,5 +1,5 @@
 # Static analysis of the PHP that ships. Run it from this folder: tests/tools/vendor/bin/phpstan analyse
-# The same file in every Honeill plugin. tests/tools/phpstan.php adds what differs, and findings in one plugin's own
+# The same file in every HONeill plugin. tests/tools/phpstan.php adds what differs, and findings in one plugin's own
 # code that are known and not fixed yet are in its phpstan-baseline.neon.
 includes:
     - tests/tools/vendor/szepeviktor/phpstan-wordpress/extension.neon
@@ -27,7 +27,7 @@ parameters:
     # A PHPDoc type says what a value should be. What WordPress hands over (cron arguments, options, hook
     # parameters) can be anything, so a check against one is deliberate and not dead code.
     treatPhpDocTypesAsCertain: false
-    # Deliberate code in the files every Honeill plugin shares. "reportUnmatched: false" is for the plugins that
+    # Deliberate code in the files every HONeill plugin shares. "reportUnmatched: false" is for the plugins that
     # don't have the file.
     ignoreErrors:
         -

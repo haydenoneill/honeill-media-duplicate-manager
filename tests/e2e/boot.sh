@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds a throwaway WordPress with this plugin installed as it ships, then serves it until stopped.
 # Playwright starts and stops it (playwright.config.js); run it by hand to look at the site yourself.
-# The same file in every Honeill plugin: what differs is in plugin.json.
+# The same file in every HONeill plugin: what differs is in plugin.json.
 #
 # Settings, all optional (environment):
 #   WP_VERSION      latest (default), nightly or a version number

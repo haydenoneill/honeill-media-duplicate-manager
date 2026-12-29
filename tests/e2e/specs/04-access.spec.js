@@ -1,7 +1,7 @@
 // Who may do what. Every screen, admin-post and AJAX action and REST route in plugin.json is tried by everyone
 // who is not on its "allow" list (visitor, subscriber, editor, administrator) and has to turn them away, even
 // when they send a nonce that is valid for them; and an administrator has to be turned away without one.
-// The same file in every Honeill plugin: what differs is in plugin.json.
+// The same file in every HONeill plugin: what differs is in plugin.json.
 const path = require( 'node:path' );
 const { test, expect, plugin, wp, signIn, verdict } = require( '../support/site' );
 

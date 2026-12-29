@@ -90,7 +90,7 @@ final class Honeill_MDM
     private const OPT_QUARANTINE_DIR = 'honeill_mdm_quarantine_dir';
     /** Which version of the clean-up log's two tables this site has. */
     private const OPT_LOG_DB = 'honeill_mdm_cleanup_db';
-    private const LOG_DB_VERSION = '1';
+    private const LOG_DB_VERSION = '2';
     /** Rows on each page of the Clean-up Log. */
     private const LOG_ROWS = 50;
     /** The disk clean-up in progress: which kind of file, where it has got to and what it has done. */
@@ -139,6 +139,8 @@ final class Honeill_MDM
     private const JOB_CRON_QUIET = 300;
     /** More rows than this that might refer to one copy, and its merge searches the whole site as before. */
     private const FIND_ROWS_MAX = 5000;
+    /** The same for all copies of a batch together: kept between steps in one setting, which has to stay well under a megabyte. */
+    private const FIND_ROWS_ALL = 40000;
     /** Names used before 0.13, moved to the ones above on upgrade. */
     private const LEGACY_OPTIONS = array(
         'honeill_visual_distance' => self::OPT_DISTANCE,
@@ -223,6 +225,9 @@ final class Honeill_MDM
      */
     private static $counting = false;
 
+    /** @var array{counts:array<int,int>,where:array<int,string[]>,again:float} What uses_now() last found, and when it may look again. */
+    private static $fresh = array('counts' => array(), 'where' => array(), 'again' => 0.0);
+
     /** @var bool PCRE gave up part-way through the string being rewritten, so the string is left as it was. */
     private static $pcre_failed = false;
 
@@ -287,6 +292,8 @@ final class Honeill_MDM
 
     /** What WordPress and retina plugins add to an image's file name for the versions of it they make (PCRE). */
     private const FILE_SUFFIX = '(?:-\d+x\d+|-scaled|-rotated|-e\d{6,})*(?:@\dx)?';
+    /** The same after an image's own name, also where WordPress made it a picture of another kind: "report-pdf.jpg". */
+    private const NAME_ADDED = '(?:-(?:pdf|jpe?g|png|gif|webp|avif|heic))?' . self::FILE_SUFFIX;
 
     /** Filename ending "-{W}x{H}.{ext}" (MySQL REGEXP form, for the candidate query). */
     private const SIZE_SUFFIX_REGEXP = '-[0-9]+x[0-9]+[.][A-Za-z0-9]+$';
@@ -342,6 +349,7 @@ final class Honeill_MDM
         add_action('honeill_mdm_prune', array(__CLASS__, 'purge_expired'));
         add_action('honeill_mdm_purge', array(__CLASS__, 'purge_expired'));
         add_action('admin_init', array(__CLASS__, 'maybe_upgrade'));
+        add_filter('removable_query_args', array(__CLASS__, 'forget_notice'));
         add_action('trashed_post', array(__CLASS__, 'forget_trashed'));
         add_filter('wp_generate_attachment_metadata', array('Honeill_MDM_Fingerprints', 'on_upload'), 20, 2);
         add_action('delete_attachment', array('Honeill_MDM_Fingerprints', 'forget'));
@@ -367,8 +375,8 @@ final class Honeill_MDM
     public static function register_menu(): void
     {
         add_media_page(
-            __('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
-            __('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
+            __('HONeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
+            __('HONeill Media Duplicate Manager', 'honeill-media-duplicate-manager'),
             'manage_options',
             'honeill-media-duplicate-manager',
             array(__CLASS__, 'render_page')

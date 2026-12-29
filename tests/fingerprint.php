@@ -44,6 +44,7 @@ $wpdb->insert('wp_honeill_media_fingerprints', array('attachment_id' => $raced, 
 check('(nothing is looked up before the move has finished)', Honeill_MDM::find_duplicates(9, 'dd' . str_repeat('0', 62)), array());
 update_post_meta($full + 4500, '_honeill_mdm_filesize', 77);
 update_post_meta($full + 4500, '_honeill_mdm_stat', '77:1');
+delete_option('honeill_mdm_version');
 check('the move waits for an admin page to have run the upgrade (and its 0.13 rename)', array(call('move_fingerprints', 5.0), $meta_left()), array(false, 11));
 update_option('honeill_mdm_version', Honeill_MDM::VERSION);
 $wpdb->fail_queries_matching = 'INSERT IGNORE INTO wp_honeill_media_fingerprints';
@@ -134,6 +135,10 @@ prop('exclusions', null);
 check('one image on its own is no group', isset(call('get_exact_duplicate_groups')[$signature]), false);
 update_option('honeill_mdm_exclude', array());
 prop('exclusions', null);
+$GLOBALS['stub']['filters']['wpml_element_language_code'] = static function ($code, array $of) use ($same) { return $of['element_type'] === 'attachment' && in_array($of['element_id'], array($same['a'], $same['c']), true) ? 'en' : null; };
+$groups = call('get_exact_duplicate_groups');
+check('WPML is asked for the language of each, and a language has a group of its own (tests/certain.php has Polylang)', array(isset($groups[$signature]), $groups[$signature . ':en'] ?? array()), array(false, array($same['a'], $same['c'])));
+unset($GLOBALS['stub']['filters']);
 
 // --- Similar pictures: the same picture resized or re-saved ---
 $picture = static function (string $path, int $width, int $height, int $seed, int $quality = 90): void {

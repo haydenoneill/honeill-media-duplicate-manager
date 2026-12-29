@@ -1,7 +1,7 @@
 <?php
 /**
- * Media fingerprints: what each image in the library is, kept in one table that Honeill Media Duplicate
- * Manager and Honeill Media Duplicate Guard share. Each plugin carries its own copy of this file, the same
+ * Media fingerprints: what each image in the library is, kept in one table that HONeill Media Duplicate
+ * Manager and HONeill Media Duplicate Guard share. Each plugin carries its own copy of this file, the same
  * apart from the class name's prefix (like the shared logger and telemetry files): change it in both
  * together. The contract is the table and what its columns mean, which never changes: a new way of
  * fingerprinting gets a new column. tests/fingerprints-contract.php, the same in both plugins, checks that
@@ -88,6 +88,23 @@ final class Honeill_MDM_Fingerprints
         if ((int) get_option(self::OPTION, 0) < self::SCHEMA) {
             update_option(self::OPTION, self::SCHEMA, true);
         }
+
+        return true;
+    }
+
+    /**
+     * Whether the table has gone although the option says that it is there: a partial restore or a clean-up tool can take
+     * the one and leave the other. The option goes too then, so that install() makes the table again.
+     */
+    public static function lost(): bool
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- whether the table is there now
+        if (!self::ready() || $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like(self::table()))) || $wpdb->last_error !== '') {
+            return false;
+        }
+        delete_option(self::OPTION);
 
         return true;
     }
@@ -381,6 +398,20 @@ final class Honeill_MDM_Fingerprints
         ksort($found);
 
         return array_values($found);
+    }
+
+    /**
+     * The language of an image's record, on a site that has its media in several (Polylang asked through its functions,
+     * WPML through its filter), and '' everywhere else. On such a site a gallery can show only the images in its page's
+     * language, so one image can't stand in for its twin in another. For the page itself, $type is its post type.
+     */
+    public static function language(int $id, string $type = 'attachment'): string
+    {
+        if (function_exists('pll_get_post_language') && function_exists('pll_is_translated_post_type')) {
+            return pll_is_translated_post_type('attachment') ? (string) pll_get_post_language($id) : '';
+        }
+
+        return (string) apply_filters('wpml_element_language_code', '', array('element_id' => $id, 'element_type' => $type)); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WPML's own filter, the way to ask it.
     }
 
     /**

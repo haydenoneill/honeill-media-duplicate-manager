@@ -1,9 +1,9 @@
 <?php
 /**
  * Checks for includes/uninstall.php, with their own WordPress stand-ins: everything includes/logger.php and
- * includes/telemetry.php store is removed, the site's statistics are asked to be erased, what all Honeill plugins
+ * includes/telemetry.php store is removed, the site's statistics are asked to be erased, what all HONeill plugins
  * share goes with the last one only, and on a network every site is cleaned.
- * The same file in every Honeill plugin apart from the prefix. Run on its own or through tests/run.php.
+ * The same file in every HONeill plugin apart from the prefix. Run on its own or through tests/run.php.
  */
 
 define('ABSPATH', __DIR__ . '/');
@@ -72,7 +72,7 @@ $left = array_filter($names, static function ($name) use ($gone) {
 });
 check('uninstall: nothing the log or the statistics store is left, under this prefix or an earlier one' . ($left ? ': ' . implode(', ', $left) : ''), !$left);
 check('uninstall: another plugin\'s option is left alone', get_option('another_option') === '1');
-check('uninstall: while another Honeill plugin is there, the shared "No thanks" stays', get_option('honeill_plugins_telemetry_declined') === '1' && !in_array('user meta honeill_plugins_telemetry_later', $gone, true));
+check('uninstall: while another HONeill plugin is there, the shared "No thanks" stays', get_option('honeill_plugins_telemetry_declined') === '1' && !in_array('user meta honeill_plugins_telemetry_later', $gone, true));
 
 $GLOBALS['options'][1] = array('honeill_mdm_telemetry' => 'yes', 'honeill_mdm_install_id' => 'first', 'honeill_mdm_telemetry_forget' => array('id' => 'waiting', 'tries' => 3));
 honeill_mdm_uninstall(array('honeill_mdm'), static function () {});
@@ -86,7 +86,7 @@ check('uninstall: a site that said no sends nothing', $GLOBALS['posts'] === arra
 rmdir(WP_PLUGIN_DIR . '/honeill-another');
 $GLOBALS['options'][1] = array('honeill_plugins_telemetry_declined' => '1');
 honeill_mdm_uninstall(array('honeill_mdm'), static function () {});
-check('uninstall: the last Honeill plugin takes the shared "No thanks" with it', get_option('honeill_plugins_telemetry_declined') === false && in_array('user meta honeill_plugins_telemetry_later', $GLOBALS['gone'], true));
+check('uninstall: the last HONeill plugin takes the shared "No thanks" with it', get_option('honeill_plugins_telemetry_declined') === false && in_array('user meta honeill_plugins_telemetry_later', $GLOBALS['gone'], true));
 
 $log = 'DROP TABLE IF EXISTS wp_honeill_mdm_log';
 $GLOBALS['gone'] = array();

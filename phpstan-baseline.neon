@@ -37,24 +37,6 @@ parameters:
 			path: includes/core.php
 
 		-
-			message: '#^Parameter &\$state by\-ref type of method Honeill_MDM\:\:run_find_pass\(\) expects array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: array\<int, array\<string, array\<int\>\|false\>\>\}, array\{ids\: array\<int\>, table\: int, cursor\: 0, rows\: array\<int, array\<array\<int\>\|false\>\>\} given\.$#'
-			identifier: parameterByRef.type
-			count: 1
-			path: includes/core.php
-
-		-
-			message: '#^Parameter &\$state by\-ref type of method Honeill_MDM\:\:run_find_pass\(\) expects array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: array\<int, array\<string, array\<int\>\|false\>\>\}, array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: array\<int, array\<array\<int\>\|false\>\>\} given\.$#'
-			identifier: parameterByRef.type
-			count: 2
-			path: includes/core.php
-
-		-
-			message: '#^Parameter &\$state by\-ref type of method Honeill_MDM\:\:run_find_pass\(\) expects array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: array\<int, array\<string, array\<int\>\|false\>\>\}, array\{ids\: array\<int\>, table\: int, cursor\: int, rows\: non\-empty\-array\<int, array\<array\<int\>\|false\>\>\} given\.$#'
-			identifier: parameterByRef.type
-			count: 1
-			path: includes/core.php
-
-		-
 			message: '#^Function imagecreatefromavif not found\.$#'
 			identifier: function.notFound
 			count: 1

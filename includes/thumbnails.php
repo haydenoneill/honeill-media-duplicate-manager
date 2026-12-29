@@ -86,7 +86,8 @@ trait Honeill_MDM_Thumbnails
      * Whether an attachment is an imported thumbnail: its file is named "-{W}x{H}" (or "-1-{W}x{H}"),
      * it has no metadata of its own, and the original (the same name without the size, in the same
      * folder) exists. Returns the original's attachment ID, "file:{path}" when only the original file
-     * exists, or "none".
+     * exists, or "none". Where media are translated the original's record has to be in the same language:
+     * a gallery shows no others.
      */
     private static function find_variant_parent(int $id): string
     {
@@ -108,7 +109,8 @@ trait Honeill_MDM_Thumbnails
         foreach ($base_names as $base) {
             $parent = self::attachment_id_for_file($dir . $base, $id);
             if ($parent > 0) {
-                return (string) $parent;
+                $parent = self::in_language_of($id, $parent);
+                return $parent ? (string) $parent : 'none';
             }
         }
         foreach ($base_names as $base) {
@@ -118,6 +120,20 @@ trait Honeill_MDM_Thumbnails
         }
 
         return 'none';
+    }
+
+    /** $parent, or another record of the same file, in the language of $id: $parent itself on most sites, 0 when there is none. */
+    private static function in_language_of(int $id, int $parent): int
+    {
+        $language = Honeill_MDM_Fingerprints::language($id);
+        $twins = self::file_twins() ?? array();
+        foreach (array_merge(array($parent), isset($twins[$parent]) ? array_keys($twins, $twins[$parent], true) : array()) as $record) {
+            if (Honeill_MDM_Fingerprints::language($record) === $language) {
+                return $record;
+            }
+        }
+
+        return 0;
     }
 
     /**
@@ -287,7 +303,7 @@ trait Honeill_MDM_Thumbnails
     {
         echo '<div class="honeill-mdm-bulk honeill-mdm-thumbs-bulk" data-nonce="' . esc_attr(wp_create_nonce('honeill_mdm_thumbnails')) . '">';
         /* translators: %d: number of families of imported thumbnails. */
-        echo '<p class="honeill-mdm-bulk__intro">' . esc_html(sprintf(_n('%d original with imported thumbnails.', '%d originals with imported thumbnails.', $families, 'honeill-media-duplicate-manager'), $families)) . ' ' . esc_html__('Regenerate missing image details first, then delete the thumbnail records.', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p class="honeill-mdm-bulk__intro"><span class="honeill-mdm-as-loaded">' . esc_html(sprintf(_n('%d original with imported thumbnails.', '%d originals with imported thumbnails.', $families, 'honeill-media-duplicate-manager'), $families)) . ' </span>' . esc_html__('Regenerate missing image details first, then delete the thumbnail records.', 'honeill-media-duplicate-manager') . '</p>';
         echo '<button type="button" class="button honeill-mdm-thumbs-all" data-task="regenerate">' . esc_html__('Regenerate missing image details for every original', 'honeill-media-duplicate-manager') . '</button>';
         echo '<button type="button" class="button honeill-mdm-thumbs-all" data-task="keep">' . esc_html__('Delete every thumbnail record, keep the files', 'honeill-media-duplicate-manager') . '</button>';
         if (self::get_delete_mode() === 'delete') {
@@ -413,7 +429,7 @@ trait Honeill_MDM_Thumbnails
         if ($parent_id && !self::is_usable($parent_id)) {
             return $gone;
         }
-        if (!self::take_turn()) {
+        if (!self::take_quiet_turn()) {
             return array('type' => 'error', 'message' => self::turn_text(), 'remove' => false, 'freed' => 0, 'more' => false);
         }
 
@@ -432,6 +448,10 @@ trait Honeill_MDM_Thumbnails
         $goes = array();
         foreach ($ids as $id) {
             if ((string) get_post_meta($id, self::VARIANT_META, true) !== $parent || get_post_type($id) !== 'attachment' || get_post_status($id) === 'trash') {
+                continue;
+            }
+            if ($parent_id && self::in_language_of($id, $parent_id) !== $parent_id) {
+                delete_post_meta($id, self::VARIANT_META); // found by 1.3.4, or before the media were in several languages: to be checked again
                 continue;
             }
             // Its file goes with it only when nothing else needs that file.
@@ -481,7 +501,7 @@ trait Honeill_MDM_Thumbnails
                 return $gone;
             }
             delete_transient('honeill_mdm_usage_' . $id);
-            $used = (int) ($check['counts'][$id] ?? 0) > 0;
+            $used = self::uses_now($check, $id) > 0;
             $files = $goes[$id] && !$used ? array_values(array_filter(array_diff(self::removable_files($id), $parent_files), 'is_file')) : array();
             $bytes = $used ? -1 : self::quarantine_attachment($entry, $id, $files);
             if ($bytes < 0) {

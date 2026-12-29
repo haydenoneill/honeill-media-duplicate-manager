@@ -1,4 +1,4 @@
-# Honeill Media Duplicate Manager
+# HONeill Media Duplicate Manager
 
 Find exact and visually similar duplicate images in your WordPress media library, choose which copy to keep, repoint every reference to it, and then (optionally) delete the copies.
 
@@ -9,13 +9,13 @@ Find exact and visually similar duplicate images in your WordPress media library
 
 **Install it from WordPress.org:** <https://wordpress.org/plugins/honeill-media-duplicate-manager/>
 
-This file is for developers. Site owners: the WordPress.org description and FAQs are in [`readme.txt`](readme.txt), and the plugin has a **Help** tab under **Media → Honeill Media Duplicate Manager**. How the plugin is put together is in [`docs/architecture.md`](docs/architecture.md).
+This file is for developers. Site owners: the WordPress.org description and FAQs are in [`readme.txt`](readme.txt), and the plugin has a **Help** tab under **Media → HONeill Media Duplicate Manager**. How the plugin is put together is in [`docs/architecture.md`](docs/architecture.md).
 
 ## What it does
 
 - **Exact duplicates** are found by SHA-256 hash, so matches are byte-for-byte identical. Files are hashed again at merge time, and anything that has changed since the scan is skipped.
 - **Similar images** are found with a perceptual visual hash (dHash), which catches compressed, resized or re-exported copies. Always review these by eye.
-- **Its companion, [Honeill Media Duplicate Guard](https://github.com/haydenoneill/honeill-media-duplicate-guard),** stops new duplicates at upload. Both read and write one shared fingerprint table, so each image is fingerprinted once; neither needs the other.
+- **Its companion, [HONeill Media Duplicate Guard](https://github.com/haydenoneill/honeill-media-duplicate-guard),** stops new duplicates at upload. Both read and write one shared fingerprint table, so each image is fingerprinted once; neither needs the other.
 - **You choose** one master per group and tick only the copies to merge. You can also **Ignore** the whole group, or use **Safe mode** to repoint references without removing anything. New installs start in Safe mode.
 - **Nothing still in use is removed.** Just before a copy is removed it's checked again, and if anything may still show it (an ID in a theme's or another plugin's settings, an ACF field while ACF is off, another block, a comment or a photo sent with a review, an address written in a way that can't be moved), it's kept and the reason is shown.
 - **Nothing is deleted at once.** Whatever the plugin removes goes to a **quarantine**: the files move to a private folder and wait there (30 days unless changed in Settings) before they are deleted for good.
@@ -37,7 +37,7 @@ This file is for developers. Site owners: the WordPress.org description and FAQs
 
 ## Using it
 
-1. Go to **Media → Honeill Media Duplicate Manager** and measure disk usage on the Overview.
+1. Go to **Media → HONeill Media Duplicate Manager** and measure disk usage on the Overview.
 2. Run the Exact Duplicate scan to completion, then merge groups one at a time or in bulk.
 3. Run the Similar Image scan and review matches manually.
 4. Check Imported Thumbnails and Unused Media.
@@ -73,13 +73,13 @@ Every generated size (`-300x200`, etc.) and the original of a "scaled" upload ar
 
 An address is moved in every form it is commonly stored in: with or without a scheme or host, with JSON's escaped slashes, percent-encoded (in capitals or small letters), or encoded whole inside another link; on this site's own host names and those listed in Settings. What only starts or ends with one is left alone and keeps the copy: a longer file name (`photo.jpg.zip`, `photo.jpg.webp`), a page in a web archive (`…/web/2019/https://example.com/…`).
 
-Attachments that share one file (WPML and Polylang make one per language) are not duplicates of each other: they are left out of the groups and a merge refuses to remove one, whichever way it is asked for.
+Attachments that share one file (WPML and Polylang make one per language) are not duplicates of each other: they are left out of the groups and a merge refuses to remove one, whichever way it is asked for. Nor is a copy ever merged into an image in another language.
 
 Plain numbers are only changed where they are known to be image references. Prices, counts, settings and other shortcodes' `ids` are never touched.
 
 Values that were serialised twice over (some sliders and builders do this) stay readable, and links to the same path on another website are left alone.
 
-**Known limits:** an image that something refers to only by its number is not moved. Where the number can be recognised (a block, a shortcode's image attribute, or a field, setting or widget with a name like `image`, `logo` or `gallery`, at any depth) the copy is kept rather than deleted; under a name that says nothing (`item`, `src` on its own) it can't be, so check pages made with such a builder. A value that can't be read, searched to its end or written back exactly (damaged serialised data, serialised data inside other text, some plugins' objects, a very large block) is left as it is, and its copies are kept. A `[gallery]` that names no images shows those attached to its post, so a copy attached there is kept. Links with another address (an old domain, or with and without `www.`) are not moved until it is listed in Settings, and keep the copy. Comments and their fields are looked at but never changed, so an image used there keeps its copy. A link to a copy's attachment page (not its file) is neither moved nor counted. Files used only by a theme's code, a stylesheet, a plugin's own tables, WordPress's old link manager (hidden since 3.5) or a setting that holds a file's name without its folder can't be seen. Some builders also cache rendered output that needs regenerating. Test on staging, with a full backup, before merging on production.
+**Known limits:** an image that something refers to only by its number is not moved. Where the number can be recognised (a block, a shortcode's image attribute, or a field, setting or widget with a name like `image`, `logo` or `gallery`, at any depth) the copy is kept rather than deleted; under a name that says nothing (`item`, `src` on its own) it can't be, so check pages made with such a builder. A value that can't be read, searched to its end or written back exactly (damaged serialised data, serialised data inside other text, some plugins' objects, a very large block) is left as it is, and its copies are kept. A `[gallery]` that names no images shows those attached to its post, so a copy attached there is kept. Links with another address (an old domain, or with and without `www.`) are not moved until it is listed in Settings, and keep the copy. Comments and their fields are looked at but never changed, so an image used there keeps its copy. A link to a copy's attachment page (not its file) is neither moved nor counted. Files used only by a theme's code, a stylesheet, a plugin's own tables or a setting that holds a file's name without its folder can't be seen. Some builders also cache rendered output that needs regenerating. Test on staging, with a full backup, before merging on production.
 
 ## Public API
 
@@ -96,7 +96,7 @@ These are stable and covered by `tests/run.php`. Anything not listed is internal
 | `Honeill_MDM::cleanup_totals( $since )` | method | `count` (records removed), `bytes`, `runs` since a timestamp, from the Clean-up Log (undone clean-ups left out; a Merge all or bulk action is one run) |
 | `Honeill_MDM::stats()` | method | Library and clean-up figures |
 | `Honeill_MDM::admin_url( $tab )` | method | The plugin screen's address at one of its tabs |
-| `Honeill_MDM::find_duplicates( $bytes, $sha256 )` | method | Attachment IDs of images in the library (not in the bin or quarantine) whose file, or the original WordPress kept beside a scaled-down image, has this size and SHA-256 hash. Used by Honeill Media Duplicate Guard (since 1.2.0). Since 1.3.0 it reads the fingerprint table the two plugins share, and returns nothing until the scan results from before 1.3.0 have moved into it |
+| `Honeill_MDM::find_duplicates( $bytes, $sha256 )` | method | Attachment IDs of images in the library (not in the bin or quarantine) whose file, or the original WordPress kept beside a scaled-down image, has this size and SHA-256 hash. Used by HONeill Media Duplicate Guard (since 1.2.0). Since 1.3.0 it reads the fingerprint table the two plugins share, and returns nothing until the scan results from before 1.3.0 have moved into it |
 | `Honeill_MDM::fingerprint_step( $seconds )` | method | Fingerprints images that have no fingerprint yet for up to `$seconds` (moving the scan results from before 1.3.0 first); returns `done` and `left`. Run it until `left` is 0 (since 1.2.0) |
 | `HONEILL_MDM_VERSION` | constant | The running version (also `Honeill_MDM::VERSION`) |
 | `wp honeill-mdm stats` | WP-CLI | `--format=table\|json\|yaml` |
@@ -117,10 +117,10 @@ These are **deprecated**: use the new names in new code. They will only be remov
 
 ## Naming and layout
 
-Every Honeill plugin follows the same standard (workspace `docs/wordpress-plugin-standard.md` §8):
+Every HONeill plugin follows the same standard (workspace `docs/wordpress-plugin-standard.md` §8):
 
-- **One prefix:** `honeill_mdm_` for options, transients, hooks, cron, `admin-post`/AJAX actions and nonces (`_honeill_mdm_` for post meta). The fingerprint table and its option are named `honeill_media_` because Honeill Media Duplicate Guard shares them; `Honeill_MDM…` / `HONEILL_MDM_` for classes and constants; `honeill-mdm-` for CSS classes, HTML ids, data attributes and handles; `honeillMdm` for the script's localised object.
-- **Two upgrades got it there.** 0.13 moved settings and scan results away from generic `honeill_` names, once, on the first admin page load (`Honeill_MDM::maybe_upgrade()`). 0.14 moved the diagnostics table, usage statistics choice and scheduled clean-up from `honeill_media_duplicate_manager_` names, once per site, on the first request (`includes/upgrade.php`, the routine shared by every Honeill plugin). `uninstall.php` removes every generation of names.
+- **One prefix:** `honeill_mdm_` for options, transients, hooks, cron, `admin-post`/AJAX actions and nonces (`_honeill_mdm_` for post meta). The fingerprint table and its option are named `honeill_media_` because HONeill Media Duplicate Guard shares them; `Honeill_MDM…` / `HONEILL_MDM_` for classes and constants; `honeill-mdm-` for CSS classes, HTML ids, data attributes and handles; `honeillMdm` for the script's localised object.
+- **Two upgrades got it there.** 0.13 moved settings and scan results away from generic `honeill_` names, once, on the first admin page load or with the daily task (`Honeill_MDM::maybe_upgrade()`). 0.14 moved the diagnostics table, usage statistics choice and scheduled clean-up from `honeill_media_duplicate_manager_` names, once per site, on the first request (`includes/upgrade.php`, the routine shared by every HONeill plugin). `uninstall.php` removes every generation of names.
 - **Layout:** a short main file; `includes/core.php` is the `Honeill_MDM` class, and its methods live in one trait per area. Admin CSS and JS are in `assets/`.
 
 The file-by-file map is in [`docs/architecture.md`](docs/architecture.md).
@@ -133,7 +133,7 @@ The `cli_…` methods on `Honeill_MDM` are for the plugin's own WP-CLI commands 
 
 ## Privacy
 
-Nothing about visitors is stored, and nothing leaves the site apart from the opt-in usage statistics below. The clean-up history and the Clean-up Log hold the user ID of the administrator who ran each one, so the plugin works with WordPress's privacy tools: suggested policy text, personal data export and erasure (`includes/privacy.php`; the entry is kept and the ID removed).
+Nothing about visitors is stored, and nothing leaves the site apart from the opt-in usage statistics below. The clean-up history, the Clean-up Log and the record of the last background run hold the user ID of the administrator who ran each one, so the plugin works with WordPress's privacy tools: suggested policy text, personal data export and erasure (`includes/privacy.php`; the entry is kept and the ID removed). A year after a clean-up that can no longer be undone, the ID and the pieces of text it changed go by themselves.
 
 ## Usage statistics (opt-in)
 
@@ -161,5 +161,7 @@ Please report a vulnerability privately: see [SECURITY.md](SECURITY.md).
 ## Licence
 
 GPLv2 or later. See [LICENSE](LICENSE).
+
+You're free to change it and pass it on. If you publish a changed copy, please give it a name of its own, and take out the usage statistics (`includes/telemetry.php`) or point them at a service and a privacy policy of your own: as they are, they come to me.
 
 **Disclaimer:** provided as is, with no warranty (see the licence). It removes files, so back up your database and uploads first and try it on a staging site.

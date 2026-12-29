@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What ships: this folder as it is now, uncommitted and untracked files included, through the export-ignore
 # rules in .gitattributes. "git archive" does the filtering, so the result is what a release would hold.
-# The same file in every Honeill plugin.
+# The same file in every HONeill plugin.
 #
 #   tests/package.sh                         lists the files
 #   tests/package.sh <folder>                copies them into <folder>

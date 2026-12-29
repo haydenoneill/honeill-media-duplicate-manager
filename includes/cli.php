@@ -12,6 +12,12 @@ if (!defined('ABSPATH')) {
  */
 final class Honeill_MDM_CLI
 {
+    /** What the first admin page after an install or an update sets up: nobody may have opened one yet. */
+    public function __construct()
+    {
+        Honeill_MDM::maybe_upgrade();
+    }
+
     /**
      * Show library and clean-up figures.
      *

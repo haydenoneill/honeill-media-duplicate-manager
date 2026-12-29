@@ -5,7 +5,7 @@
  * Version 0.14.0 gave every stored name the short honeill_mdm_ prefix: options, user meta, scheduled events and
  * tables saved under the earlier honeill_media_duplicate_manager_ names are moved across once per site.
  *
- * Shared across the Honeill plugins: each copy differs only in the prefix and the names in honeill_mdm_renamed().
+ * Shared across the HONeill plugins: each copy differs only in the prefix and the names in honeill_mdm_renamed().
  */
 
 if (!defined('ABSPATH')) {

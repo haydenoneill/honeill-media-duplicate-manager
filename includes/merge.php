@@ -32,13 +32,9 @@ trait Honeill_MDM_Merge
             $result['skipped']['later'] = count($result['remaining']);
         }
 
-        wp_safe_redirect(self::admin_url($tab, array(
-            'honeill_mdm_notice' => self::get_delete_mode() === 'delete' ? 'merged' : 'repointed',
-            'honeill_mdm_count' => $result['done'],
-            'honeill_mdm_refs' => $result['refs'],
-            'honeill_mdm_skipped' => self::encode_skipped($result['skipped']),
-            'honeill_mdm_freed' => $result['freed'],
-        )));
+        $message = self::merge_result_message(self::get_delete_mode(), $result['done'], $result['refs'], $result['skipped'], $result['freed']);
+        self::flash($message['type'], $message['text']);
+        wp_safe_redirect(self::admin_url($tab, array('honeill_mdm_notice' => 'message')));
         exit;
     }
 
@@ -224,6 +220,11 @@ trait Honeill_MDM_Merge
                 self::merge_skip($group, 'shared');
                 continue;
             }
+            if (Honeill_MDM_Fingerprints::language($old_id) !== Honeill_MDM_Fingerprints::language((int) $group['keep'])) {
+                // Asked again here for a run that was planned before 1.3.5, or an image whose language has changed since.
+                self::merge_skip($group, 'notingroup');
+                continue;
+            }
 
             $old_file = (string) get_attached_file($old_id);
             $orphan = $old_file === '' || !file_exists($old_file);
@@ -276,7 +277,7 @@ trait Honeill_MDM_Merge
      * Safe mode, where the copies stay). Something the merge couldn't rewrite may still show a copy: an ACF
      * field while ACF is switched off, or another plugin's custom field.
      *
-     * @return array{counts:array<int,int>,where:array<int,string[]>}
+     * @return array{counts:array<int,int>,where:array<int,string[]>,ids_only?:array<int,bool>,since?:string,last?:int,last_field?:int}
      */
     private static function merge_left(array $group): array
     {
@@ -312,17 +313,17 @@ trait Honeill_MDM_Merge
         return $ids ? self::new_usage_pass($ids, true, $ids_only) : null;
     }
 
-    /** @return array{counts:array<int,int>,where:array<int,string[]>} */
+    /** @return array{counts:array<int,int>,where:array<int,string[]>,ids_only?:array<int,bool>,since?:string,last?:int,last_field?:int} What uses_now() needs of the check. */
     private static function merge_check_result(?array $check): array
     {
-        return array('counts' => (array) ($check['counts'] ?? array()), 'where' => (array) ($check['where'] ?? array()));
+        return array_intersect_key((array) $check, array_flip(array('counts', 'where', 'ids_only', 'since', 'last', 'last_field'))) + array('counts' => array(), 'where' => array());
     }
 
     /**
      * Move each repointed copy that nothing uses any more to quarantine, from $group['finished'] on, and note
      * the rest in the log as kept. With a deadline it stops between copies; $worked as for merge_repoint().
      *
-     * @param array{counts:array<int,int>,where:array<int,string[]>} $left What merge_left() found.
+     * @param array{counts:array<int,int>,where:array<int,string[]>,ids_only?:array<int,bool>,since?:string,last?:int,last_field?:int} $left What merge_left() found.
      * @return bool True once every repointed copy has been dealt with.
      */
     private static function merge_finish(array &$group, array $left, float $deadline = 0.0, bool &$worked = false): bool
@@ -344,10 +345,7 @@ trait Honeill_MDM_Merge
             $part = self::copy_part($entry, $old_id);
             if ($part && $part->state === 'held') {
                 if (get_post_status($old_id) === 'trash') {
-                    // Moved to quarantine by a step that was cut short before it could say so: done.
-                    if (self::entry_short($entry)) {
-                        self::bump_entry($entry, 1, count((array) (self::part_data($part)['files'] ?? array())), $refs, (int) $part->bytes);
-                    }
+                    // Moved to quarantine by a step that was cut short before it could say so: done, and counted by merge_end().
                     $group['result']['freed'] += (int) $part->bytes;
                     $group['result']['done']++;
                     $group['merged'][] = $old_id;
@@ -364,7 +362,7 @@ trait Honeill_MDM_Merge
             }
             // Already noted as kept by a step that was cut short: not noted twice.
             $redone = $part && $part->state === 'kept';
-            $still = $delete_mode === 'delete' ? (int) ($left['counts'][$old_id] ?? 0) : 0;
+            $still = $delete_mode === 'delete' ? self::uses_now($left, $old_id) : 0;
             $bytes = -1;
             $files = array();
             if ($still > 0) {
@@ -385,6 +383,8 @@ trait Honeill_MDM_Merge
                     self::merge_skip($group, 'noquarantine');
                     $group['not_moved'][$old_id] = self::$hold_problem;
                 }
+            } elseif ($delete_mode === 'delete') {
+                self::merge_skip($group, 'safemode');
             }
             delete_transient('honeill_mdm_usage_' . $old_id);
 
@@ -427,6 +427,7 @@ trait Honeill_MDM_Merge
         $keep_id = (int) $group['keep'];
         if ($group['entry']) {
             self::discard_if_empty((int) $group['entry']);
+            self::count_parts('id = ' . (int) $group['entry']);
         }
         self::flush_elementor_css();
 
@@ -725,16 +726,8 @@ trait Honeill_MDM_Merge
         if (!function_exists('wp_add_privacy_policy_content')) {
             return;
         }
-        $content = '<p class="privacy-policy-tutorial">' . esc_html__('Honeill Media Duplicate Manager compares the files in your media library to find duplicates. It collects no information about visitors, sets no cookies and sends nothing anywhere, apart from the optional, opt-in usage statistics described in its readme, which hold neither your site\'s address nor anything about visitors. For its clean-up history and clean-up log it stores the user ID of the administrator who ran each clean-up. WordPress\'s Export Personal Data and Erase Personal Data tools cover both, and they are removed when the plugin is deleted. If your privacy policy covers the people who manage the site, mention that record.', 'honeill-media-duplicate-manager') . '</p>';
-        wp_add_privacy_policy_content(__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager'), wp_kses_post($content));
-    }
-
-    /** Remove an attachment record's links to files, so deleting the record deletes no files. */
-    private static function detach_files(int $attachment_id): void
-    {
-        delete_post_meta($attachment_id, '_wp_attached_file');
-        delete_post_meta($attachment_id, '_wp_attachment_metadata');
-        delete_post_meta($attachment_id, '_wp_attachment_backup_sizes');
+        $content = '<p class="privacy-policy-tutorial">' . esc_html__('HONeill Media Duplicate Manager compares the files in your media library to find duplicates. It collects no information about visitors, sets no cookies and sends nothing anywhere, apart from the optional, opt-in usage statistics described in its readme, which hold neither your site\'s address nor anything about visitors. For its clean-up history, its clean-up log and the record of the last background run it stores the user ID of the administrator who ran each. The ID is removed a year after the clean-up, or as soon as WordPress\'s Erase Personal Data tool is used; the Export Personal Data tool covers it too, and everything is removed when the plugin is deleted. If your privacy policy covers the people who manage the site, mention that record.', 'honeill-media-duplicate-manager') . '</p>';
+        wp_add_privacy_policy_content(__('HONeill Media Duplicate Manager', 'honeill-media-duplicate-manager'), wp_kses_post($content));
     }
 
     /** @param array<string,int> $skipped */
@@ -766,7 +759,7 @@ trait Honeill_MDM_Merge
             return false;
         }
 
-        // Whatever the fingerprint table says (it is a cache, shared with Honeill Media Duplicate Guard), the
+        // Whatever the fingerprint table says (it is a cache, shared with HONeill Media Duplicate Guard), the
         // files themselves decide. A file that changed is read again, so the table catches up.
         $keep_hash = (string) hash_file('sha256', $keep_file);
         $old_hash = (string) hash_file('sha256', $old_file);
@@ -787,6 +780,10 @@ trait Honeill_MDM_Merge
         if (!$keep_id || empty($candidate_ids)) {
             return array();
         }
+        $language = Honeill_MDM_Fingerprints::language($keep_id);
+        $candidate_ids = array_filter($candidate_ids, static function (int $id) use ($language): bool {
+            return Honeill_MDM_Fingerprints::language($id) === $language;
+        });
 
         $rows = Honeill_MDM_Fingerprints::rows(array_merge(array($keep_id), $candidate_ids));
         if ($mode === 'similar') {

@@ -1,4 +1,4 @@
-=== Honeill Media Duplicate Manager: changelog before 1.0.0 ===
+=== HONeill Media Duplicate Manager: changelog before 1.0.0 ===
 
 Newer versions are in readme.txt.
 
@@ -68,7 +68,7 @@ Newer versions are in readme.txt.
 * Fixed: an image that wasn't the first in a gallery (`[gallery ids="10,12"]`, or a gallery block) could be missed, so a copy could be deleted while a gallery still showed it.
 * New: Elementor image, gallery and background widgets are moved to the master, and Elementor's generated CSS is rebuilt. Images other builders store as an ID with the image's address move too.
 * Resized images keep their size: where the master has no file of the same size, the nearest larger size is used instead of the full image.
-* Settings and scan results now use the plugin's own names (`honeill_mdm_…`), so they can't clash with other Honeill plugins. They move over automatically when you update; nothing is lost and nothing needs scanning again.
+* Settings and scan results now use the plugin's own names (`honeill_mdm_…`), so they can't clash with other HONeill plugins. They move over automatically when you update; nothing is lost and nothing needs scanning again.
 * Accessibility: each duplicate group's heading and checkbox name its image, IDs are unique on every screen, progress during a long merge is announced, and animations follow "reduce motion".
 * The clean-up history shows Safe-mode merges as "Duplicates repointed (files kept)" and no longer counts them as records removed.
 * "Move selected to the bin" on the Unused Media tab when your site keeps a media bin.
@@ -91,7 +91,7 @@ Newer versions are in readme.txt.
 
 = 0.11.1 =
 * Clearer FAQs, including how long a scan takes.
-* The menu item and screen title are now "Honeill Media Duplicate Manager", matching the plugin's name and the other Honeill plugins.
+* The menu item and screen title are now "HONeill Media Duplicate Manager", matching the plugin's name and the other HONeill plugins.
 
 = 0.11.0 =
 * New: optional feature counts in usage statistics, with their own separate yes. Sites that already share usage statistics are asked once whether to add them; nothing extra is sent unless they agree. See "External services" for exactly what is counted.
@@ -105,7 +105,7 @@ Newer versions are in readme.txt.
 
 = 0.9.2 =
 * Improved: tidier settings screens — code examples scroll instead of being cut off, buttons and fields line up, consistent spacing.
-* Improved: "No thanks" to usage statistics in any Honeill plugin now stops all of them asking.
+* Improved: "No thanks" to usage statistics in any HONeill plugin now stops all of them asking.
 
 = 0.9.1 =
 * New: a Settings link on the Plugins screen.
@@ -183,7 +183,7 @@ Newer versions are in readme.txt.
 * Deep usage scan setting description now explicitly calls out ACF field coverage.
 
 = 0.3.1 =
-* Branded the admin menu label (Media → Honeill Duplicate Manager) and tidied the plugin description.
+* Branded the admin menu label (Media → HONeill Duplicate Manager) and tidied the plugin description.
 
 = 0.3.0 =
 * Renamed all option, post meta, transient, CSS class and script-global names to a unique `honeill_` / `honeill-` prefix to avoid any conflict with other plugins or themes.

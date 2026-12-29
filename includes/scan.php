@@ -201,7 +201,7 @@ trait Honeill_MDM_Scan
             }
         }
         // The exact and similar scans' results are in the shared fingerprint table: read the files again, rather
-        // than delete rows Honeill Media Duplicate Guard also uses.
+        // than delete rows HONeill Media Duplicate Guard also uses.
         $columns = array(
             'honeill_mdm_scan_exact' => "stat = '', sha256 = '', original_sha256 = ''",
             'honeill_mdm_scan_visual' => "visual_hash = '', visual_info = '', visual_skipped = ''",

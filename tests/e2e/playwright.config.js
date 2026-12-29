@@ -1,4 +1,4 @@
-// Browser smoke tests on a real WordPress. The same file in every Honeill plugin: what differs is in plugin.json.
+// Browser smoke tests on a real WordPress. The same file in every HONeill plugin: what differs is in plugin.json.
 const { defineConfig, devices } = require( '@playwright/test' );
 const { url } = require( './support/site' );
 

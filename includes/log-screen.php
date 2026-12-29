@@ -90,11 +90,27 @@ trait Honeill_MDM_Log_Screen
             echo '<button type="submit" class="button button-small">' . esc_html__('Undo', 'honeill-media-duplicate-manager') . '<span class="screen-reader-text">: ' . esc_html(self::log_entry_text($entry)) . '</span></button></form> ';
         }
         if ($entry->type !== 'repoint' && in_array($entry->state, array('active', 'stuck'), true)) {
-            echo '<form class="honeill-mdm-inline-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr(self::kept_image_gone($entry) ? __('The image that was kept no longer exists, so what this clean-up put in quarantine may be the last of it. Delete it for good, now? This cannot be undone.', 'honeill-media-duplicate-manager') : __('Delete what this clean-up put in quarantine for good, now? This cannot be undone.', 'honeill-media-duplicate-manager')) . '">';
+            echo '<form class="honeill-mdm-inline-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr(self::purge_question((string) $entry->id)) . '">';
             self::nonce_field('honeill_mdm_purge');
             echo '<input type="hidden" name="action" value="honeill_mdm_purge"><input type="hidden" name="which" value="' . esc_attr((string) (int) $entry->id) . '">';
             echo '<button type="submit" class="button button-small button-link-delete">' . esc_html__('Delete for good now', 'honeill-media-duplicate-manager') . '<span class="screen-reader-text">: ' . esc_html(self::log_entry_text($entry)) . '</span></button></form>';
         }
+    }
+
+    /** What is asked before anything in quarantine is deleted for good: by the page's script or, without it, by the server. */
+    private static function purge_question(string $which): string
+    {
+        if ($which === 'ticked') {
+            return __('Do this to every ticked clean-up? Deleting for good cannot be undone.', 'honeill-media-duplicate-manager');
+        }
+        if (!ctype_digit($which)) {
+            return __('Delete everything in quarantine for good, now? None of those clean-ups can be undone afterwards.', 'honeill-media-duplicate-manager');
+        }
+        $entry = self::get_entry((int) $which);
+
+        return $entry && self::kept_image_gone($entry)
+            ? __('The image that was kept no longer exists, so what this clean-up put in quarantine may be the last of it. Delete it for good, now? This cannot be undone.', 'honeill-media-duplicate-manager')
+            : __('Delete what this clean-up put in quarantine for good, now? This cannot be undone.', 'honeill-media-duplicate-manager');
     }
 
     /** The newest clean-up, with a button to undo it, for a day after it was made. */
@@ -151,7 +167,7 @@ trait Honeill_MDM_Log_Screen
             if ($totals['overdue'] > 0) {
                 echo '<p class="honeill-mdm-card__warning">' . esc_html__('Some of this is past its date and should have been deleted by now. WordPress\'s scheduled tasks may not be running on this site. The button below deletes it now.', 'honeill-media-duplicate-manager') . '</p>';
             }
-            echo '<form class="honeill-mdm-reset-form honeill-mdm-step-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-ajax-action="honeill_mdm_purge" data-confirm="' . esc_attr__('Delete everything in quarantine for good, now? None of those clean-ups can be undone afterwards.', 'honeill-media-duplicate-manager') . '">';
+            echo '<form class="honeill-mdm-reset-form honeill-mdm-step-form" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-ajax-action="honeill_mdm_purge" data-confirm="' . esc_attr(self::purge_question('all')) . '">';
             self::nonce_field('honeill_mdm_purge');
             echo '<input type="hidden" name="action" value="honeill_mdm_purge"><input type="hidden" name="which" value="all">';
             echo '<p class="honeill-mdm-muted">' . esc_html__('Need the space today? This deletes everything in quarantine for good without waiting. Clean-ups made in the last minute are left for now.', 'honeill-media-duplicate-manager') . '</p>';
@@ -501,10 +517,7 @@ trait Honeill_MDM_Log_Screen
 
         /* translators: %d: number of clean-ups undone. */
         $text = sprintf(_n('%d clean-up was undone.', '%d clean-ups were undone.', $undone, 'honeill-media-duplicate-manager'), $undone);
-        if ($failed > 0) {
-            /* translators: 1: number of clean-ups, 2: the reason given for the last of them. */
-            $text .= ' ' . sprintf(_n('%1$d couldn\'t be undone: %2$s', '%1$d couldn\'t be undone. The last reason given: %2$s', $failed, 'honeill-media-duplicate-manager'), $failed, $why);
-        }
+        $text .= self::not_undone_text($failed, $why);
         if ($left > 0) {
             /* translators: %d: number of clean-ups still to undo. */
             $text .= ' ' . sprintf(_n('%d more to go: press the button again.', '%d more to go: press the button again.', $left, 'honeill-media-duplicate-manager'), $left);
@@ -513,10 +526,17 @@ trait Honeill_MDM_Log_Screen
         return array('left' => $left, 'undone' => $undone, 'failed' => $failed, 'type' => $failed ? 'warning' : 'success', 'text' => $text);
     }
 
+    /** What is said of clean-ups that couldn't be undone, with the reason given for the last of them ('' for none). */
+    private static function not_undone_text(int $failed, string $why): string
+    {
+        /* translators: 1: number of clean-ups, 2: the reason given for the last of them. */
+        return $failed ? ' ' . sprintf(_n('%1$d couldn\'t be undone: %2$s', '%1$d couldn\'t be undone. The last reason given: %2$s', $failed, 'honeill-media-duplicate-manager'), $failed, $why) : '';
+    }
+
     /** What can be done to the ticked clean-ups: undo them, or delete what they put in quarantine for good. */
     private static function render_log_bulk(): void
     {
-        echo '<form id="honeill-mdm-log-bulk" class="honeill-mdm-log-bulk" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr__('Do this to every ticked clean-up? Deleting for good cannot be undone.', 'honeill-media-duplicate-manager') . '">';
+        echo '<form id="honeill-mdm-log-bulk" class="honeill-mdm-log-bulk" method="post" action="' . esc_url(admin_url('admin-post.php')) . '" data-confirm="' . esc_attr(self::purge_question('ticked')) . '">';
         self::nonce_field('honeill_mdm_log_bulk');
         echo '<input type="hidden" name="action" value="honeill_mdm_log_bulk">';
         echo '<label for="honeill-mdm-log-do" class="screen-reader-text">' . esc_html__('What to do with the ticked clean-ups', 'honeill-media-duplicate-manager') . '</label>';
@@ -536,10 +556,15 @@ trait Honeill_MDM_Log_Screen
         $ids = array_values(array_unique(array_filter(self::post_int_array('entries'))));
         rsort($ids);
         $purge = self::post_key('do') === 'purge';
+        if ($purge && $ids) {
+            Honeill_MDM_Logger::ask_first(self::purge_question('ticked'));
+        }
         $deadline = microtime(true) + self::SCAN_TIME_BUDGET;
         $done = 0;
         $kept = 0;
         $left = 0;
+        $failed = 0;
+        $why = '';
         foreach ($ids as $index => $id) {
             if ($index > 0 && microtime(true) >= $deadline) {
                 $left = count($ids) - $index;
@@ -550,7 +575,10 @@ trait Honeill_MDM_Log_Screen
                 $done += $result['closed'];
                 $kept += $result['kept'];
             } else {
-                $done += self::undo_entry($id)['done'] ? 1 : 0;
+                $result = self::undo_entry($id);
+                $done += $result['done'] ? 1 : 0;
+                $failed += $result['done'] ? 0 : 1;
+                $why = $result['done'] ? $why : $result['text'];
             }
         }
         if (!$ids) {
@@ -560,12 +588,12 @@ trait Honeill_MDM_Log_Screen
                 /* translators: %d: number of clean-ups. */
                 ? sprintf(_n('What %d clean-up put in quarantine was deleted for good.', 'What %d clean-ups put in quarantine was deleted for good.', $done, 'honeill-media-duplicate-manager'), $done)
                 /* translators: %d: number of clean-ups. */
-                : sprintf(_n('%d clean-up was undone.', '%d clean-ups were undone.', $done, 'honeill-media-duplicate-manager'), $done);
+                : sprintf(_n('%d clean-up was undone.', '%d clean-ups were undone.', $done, 'honeill-media-duplicate-manager'), $done) . self::not_undone_text($failed, $why);
             if ($left > 0) {
                 /* translators: %d: number of clean-ups not reached. */
                 $text .= ' ' . sprintf(_n('%d was not reached in time: tick it and apply again.', '%d were not reached in time: tick them and apply again.', $left, 'honeill-media-duplicate-manager'), $left);
-            } elseif ($done + $kept < count($ids)) {
-                $text .= ' ' . __('The others had already been dealt with, or were made in the last minute or by a run that hasn\'t finished, and are left alone for now.', 'honeill-media-duplicate-manager');
+            } elseif ($purge && $done + $kept < count($ids)) {
+                $text .= ' ' . __('The others had already been dealt with, or are left alone for now: they were made in the last minute, or a merge or another clean-up was at work.', 'honeill-media-duplicate-manager');
             }
             $text .= self::purge_kept_text($kept);
             self::flash($done > 0 ? 'success' : 'warning', $text);
@@ -634,7 +662,7 @@ trait Honeill_MDM_Log_Screen
     private static function purge_message(array $result): array
     {
         if ($result['closed'] === 0) {
-            return array('type' => 'warning', 'text' => $result['kept'] ? __('Nothing was deleted.', 'honeill-media-duplicate-manager') . self::purge_kept_text($result['kept']) : __('Nothing was deleted. A clean-up made in the last minute, or while a merge is still at work, is left alone for now; anything else has already been dealt with.', 'honeill-media-duplicate-manager'));
+            return array('type' => 'warning', 'text' => $result['kept'] ? __('Nothing was deleted.', 'honeill-media-duplicate-manager') . self::purge_kept_text($result['kept']) : __('Nothing was deleted. A clean-up made in the last minute, or while a merge or another clean-up is at work, is left alone for now; anything else has already been dealt with.', 'honeill-media-duplicate-manager'));
         }
         /* translators: 1: number of clean-ups, 2: disk space freed. */
         $text = sprintf(_n('What %1$d clean-up put in quarantine was deleted for good, freeing %2$s.', 'What %1$d clean-ups put in quarantine was deleted for good, freeing %2$s.', $result['closed'], 'honeill-media-duplicate-manager'), $result['closed'], size_format($result['freed'], 1) ?: '0 B');
@@ -652,6 +680,7 @@ trait Honeill_MDM_Log_Screen
 
         $which = self::purge_which();
         if ($which !== '') {
+            Honeill_MDM_Logger::ask_first(self::purge_question($which));
             $message = self::purge_message(self::purge_entries($which, microtime(true) + self::SCAN_TIME_BUDGET));
             self::flash($message['type'], $message['text']);
         }

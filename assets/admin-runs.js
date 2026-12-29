@@ -14,6 +14,7 @@
 	var disable = U.disable;
 	var notice = U.notice;
 	var post = U.post;
+	var forgetLastCleanup = U.forgetLastCleanup;
 	var removeGroup = U.removeGroup;
 
 	/* ------------------------------------------------------------------
@@ -41,9 +42,13 @@
 				.then(function (result) {
 					notice(result.message, result.type);
 					var section = form.closest('.honeill-mdm-group');
+					var regenerated = form.querySelector('input[name="task"][value="regenerate"]');
+					if (!regenerated) {
+						forgetLastCleanup();
+					}
 					if (result.remove) {
 						removeGroup(section);
-					} else if (form.querySelector('input[name="task"][value="regenerate"]')) {
+					} else if (regenerated) {
 						var warning = section ? section.querySelector('.honeill-mdm-card__warning') : null;
 						if (warning) {
 							warning.remove();
@@ -156,23 +161,16 @@
 			var button = form.querySelector('[type="submit"]');
 			disable(button);
 			post('honeill_mdm_delete_unused', new window.FormData(form))
-				.then(function (result) {
-					(result.deleted || []).forEach(function (id) {
-						var row = form.querySelector('tr[data-id="' + parseInt(id, 10) + '"]');
-						if (row) {
-							row.remove();
-						}
-					});
-					notice(result.message, result.type);
+				.then(function () {
+					var url = new URL(window.location.href);
+					url.hash = '';
+					url.searchParams.delete('paged');
+					url.searchParams.set('honeill_mdm_notice', 'message');
+					window.location.assign(url.toString());
 				})
 				.catch(function (error) {
 					notice(error.message, 'error');
-				})
-				.then(function () {
 					button.disabled = false;
-					if (all) {
-						all.checked = false;
-					}
 				});
 		});
 	}

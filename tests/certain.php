@@ -12,28 +12,7 @@ call('install_log');
 Honeill_MDM_Fingerprints::install();
 update_option('honeill_mdm_fingerprints_moved', array('done' => time()));
 update_option('honeill_mdm_delete_mode', 'delete');
-const UPLOADS = 'https://example.test/wp-content/uploads/';
 
-/** An image to keep and a copy of it, as a scan would have found them. */
-function pair(string $name, int $copies = 1): array
-{
-    $ids = array();
-    for ($i = 0; $i <= $copies; $i++) {
-        $ids[$i] = make_attachment("2024/05/{$name}" . ($i ? "-copy{$i}" : '') . '.jpg', "the {$name} picture");
-        delete_post_meta($ids[$i], '_wp_attachment_image_alt');
-        fp_set($ids[$i], array('sha256' => hash('sha256', "the {$name} picture")));
-    }
-    return $ids;
-}
-function field(int $post, string $key, string $value): int { global $wpdb; $wpdb->insert('wp_postmeta', array('post_id' => $post, 'meta_key' => $key, 'meta_value' => $value)); return (int) $wpdb->insert_id; }
-function setting(string $name, string $value): void { global $wpdb; $wpdb->delete('wp_options', array('option_name' => $name)); $wpdb->insert('wp_options', array('option_name' => $name, 'option_value' => $value)); }
-function stored(string $name): string { global $wpdb; return (string) $wpdb->get_var("SELECT option_value FROM wp_options WHERE option_name = '{$name}'"); }
-function raw_field(int $row): string { global $wpdb; return (string) $wpdb->get_var("SELECT meta_value FROM wp_postmeta WHERE meta_id = {$row}"); }
-function merge(int $keep, array $copies, string $mode = 'exact'): array { return call('merge_group', $mode, $keep, $copies); }
-function newest(): int { global $wpdb; return (int) $wpdb->get_var('SELECT MAX(id) FROM wp_honeill_mdm_cleanups'); }
-/** Whether an attachment is in the library with its file. */
-function stands(int $id): bool { return get_post_status($id) === 'inherit' && is_file((string) get_attached_file($id)); }
-function page(int $id): string { return (string) get_post($id)->post_content; }
 /** Merge a copy that only $use mentions: is the copy kept, and is what mentions it as it was, or as $then? */
 function kept_by(callable $use, ?callable $then = null): array
 {
@@ -186,6 +165,55 @@ $s = stopped_run('finish');
 file_put_contents(get_attached_file($s['a']), 'a different picture altogether');
 list(, $skipped) = finish_run($s['state']);
 check('c: nor does a copy go when the kept image has been replaced by another picture since they were compared', array(stands($s['a1']), stands($s['a2']), raw_field($s['row']), $skipped['changed'] ?? 0), array(true, true, (string) $s['a1'], 2));
+
+// What people save while a clean-up is at work: each image is asked about again right before it goes.
+function saved(string $content, array $fields = array()): int
+{
+    global $wpdb;
+    $page = add_page($content);
+    foreach ($fields as $name => $value) {
+        field($page, $name, $value);
+    }
+    $wpdb->update('wp_posts', array('post_modified_gmt' => gmdate('Y-m-d H:i:s')), array('ID' => $page));
+    prop('fresh', array('counts' => array(), 'where' => array(), 'again' => 0.0)); // as if a moment had gone by
+    return $page;
+}
+$s = stopped_run('finish');
+saved('<img class="wp-image-' . $s['a2'] . '">');
+saved('a page', array('_thumbnail_id' => (string) $s['b1']));
+list(, $skipped) = finish_run($s['state']);
+$s2 = stopped_run('finish');
+add_page('<img class="wp-image-' . $s2['a1'] . '">'); // as an import adds it, with a date of its own
+prop('fresh', array('counts' => array(), 'where' => array(), 'again' => 0.0));
+finish_run($s2['state']);
+check('c: also a page that says it was saved long ago', array(stands($s2['a1']), stands($s2['a2'])), array(true, false));
+check('c: a copy that a page, or a field of one, started to show after its batch was checked stays, and the others go', array(stands($s['a1']), stands($s['a2']), stands($s['b1']), $skipped['stillused'] ?? 0), array(false, true, true, 2));
+list($keep, $first, $second) = pair('meanwhile', 2);
+$GLOBALS['stub']['meanwhile'] = static function (int $id) use ($first, $second): void { $id === $first ? saved('[gallery ids="' . $second . '"]') : null; };
+$merged = merge($keep, array($first, $second));
+check('c: in a merge by hand too, from one copy to the next', array($merged['done'], stands($first), stands($second), $merged['skipped']['stillused'] ?? 0), array(1, false, true, 1));
+$idle = array(make_attachment('2024/05/idle-1.jpg', 'IDLE 1'), make_attachment('2024/05/idle-2.jpg', 'IDLE 2'));
+foreach ($idle as $id) {
+    update_post_meta($id, '_honeill_mdm_usage', '0');
+}
+$GLOBALS['stub']['meanwhile'] = static function (int $id) use ($idle): void { $id === $idle[0] ? saved('<img class="wp-image-' . $idle[1] . '">') : null; };
+$gone = call('delete_unused', $idle);
+check('c: and among images that nothing used a moment ago', array($gone['deleted'], $gone['kept'], stands($idle[1])), array(array($idle[0]), 1, true));
+unset($GLOBALS['stub']['meanwhile']);
+$look = static function (array $check, float $again) use ($idle): int {
+    prop('fresh', array('counts' => array($idle[1] => 0), 'where' => array(), 'again' => microtime(true) + $again));
+    return call_ref('uses_now', $check, $idle[1]);
+};
+$check = call('new_usage_pass', array($idle[1]), true);
+$soon = $look($check, 60);
+$later = $look($check, -1);
+$old = $look(array('counts' => array($idle[1] => 0), 'where' => array()), -1); // a run that 1.3.4 left part-way
+$wpdb->fail_reads_of = 'post_modified_gmt';
+$check['since'] = '9999-01-01 00:00:00';
+$unread = $look($check, -1);
+$wpdb->fail_reads_of = '';
+check('c: it isn\'t asked again too soon, or without knowing since when; and what can\'t be read counts as a use', array($soon, $later, $old, $unread), array(0, 1, 0, 1));
+
 $s = stopped_run('finish');
 list($done, $skipped) = finish_run($s['state']);
 check('c: with nothing in the way they all go', array($done, $skipped, stands($s['a1']), page($s['page'])), array(3, array(), false, strtr($s['text'], array("{$s['a1']},{$s['b1']}, {$s['a2']}, {$s['b1']}" => "{$s['a']},{$s['b']}, {$s['a']}, {$s['b']}", '-copy1.jpg' => '.jpg'))));
@@ -336,15 +364,45 @@ $result = merge($keep, array($copy));
 $wpdb->fail_reads_of = '';
 check('h: when the database can\'t say which records share a file, none goes', array($result['skipped'], stands($copy)), array(array('shared' => 1), true));
 
-// --- i. Imported thumbnails and disk clean-ups ask the same question as a merge -----------------------------------------
-function imported(string $name): array
-{
-    $parent = make_attachment("2024/05/{$name}.jpg", $name);
-    $child = make_attachment("2024/05/{$name}-150x150.jpg", "{$name}, small");
-    delete_post_meta($child, '_wp_attachment_metadata');
-    update_post_meta($child, '_honeill_mdm_variant_of', (string) $parent);
-    return array($parent, $child);
+// Where media are translated, a gallery shows only the images in its page's language.
+function pll_is_translated_post_type(string $type): bool { return $type === 'attachment' && !empty($GLOBALS['languages']); }
+/** @return string|false */
+function pll_get_post_language(int $id) { $GLOBALS['asked'] = ($GLOBALS['asked'] ?? 0) + 1; return $GLOBALS['languages'][$id] ?? false; }
+function update_object_term_cache(array $ids, string $type): void {}
+$of = static function (array $ids): array { return array_values(array_filter(call('get_exact_duplicate_groups'), static function (array $group) use ($ids): bool { return (bool) array_intersect($group, $ids); })); };
+$alike = static function (array $ids): array { return array_values(array_filter(call('get_similar_groups', 10), static function (array $group) use ($ids): bool { return (bool) array_intersect($group, $ids); })); };
+$ids = pair('spoken', 4);
+list($english, $german, $english_copy, $german_copy, $unsaid) = $ids;
+unlink(get_attached_file($german));
+update_post_meta($german, '_wp_attached_file', '2024/05/spoken.jpg');
+foreach ($ids as $id) {
+    fp_set($id, array('visual_hash' => 'f0f0f0f0f0f0f0f0', 'visual_info' => ''));
 }
+check('h: with one language they are one group', array($of($ids), $alike($ids)), array(array(array($english, $english_copy, $german_copy, $unsaid)), array(array($english, $english_copy, $german_copy, $unsaid))));
+$GLOBALS['languages'] = array($english => 'en', $german => 'de', $english_copy => 'en', $german_copy => 'de');
+$apart = array(array($english, $english_copy), array($german, $german_copy));
+check('h: with more, each language has its own, around its own record of the file, and one without a language is in none', array($of($ids), $alike($ids)), array($apart, $apart));
+check('h: a copy in another language is refused when it is asked for by its ID', array(merge($english, array($german_copy))['skipped'], merge($english, array($german_copy), 'similar')['skipped'], merge($english, array($unsaid))['skipped'], stands($german_copy), stands($unsaid)), array(array('notingroup' => 1), array('notingroup' => 1), array('notingroup' => 1), true, true));
+$names = array_keys(array_filter(call('get_exact_duplicate_groups'), static function (array $group) use ($ids): bool { return (bool) array_intersect($group, $ids); }));
+update_option('honeill_mdm_ignored_signatures', array($names[1] => 1));
+$one = $of($ids);
+update_option('honeill_mdm_ignored_signatures', array('sha:' . hash('sha256', 'the spoken picture') => 1));
+check('h: one language\'s group can be ignored alone, and one ignored before they were apart stays ignored', array($one, $of($ids)), array(array($apart[0]), array()));
+update_option('honeill_mdm_ignored_signatures', array());
+$asks = static function (): int { $GLOBALS['asked'] = 0; call('get_exact_duplicate_groups'); call('get_similar_groups', 10); return $GLOBALS['asked']; };
+$before = $asks();
+foreach (array('quiet', 'silent') as $name) {
+    list($first, $second) = pair($name);
+    update_post_meta($second, '_wp_attached_file', "2024/05/{$name}.jpg");
+    foreach (array($first, $second) as $id) {
+        fp_set($id, array('visual_hash' => $name === 'quiet' ? '0f0f0f0f0f0f0f0f' : 'ffff0000ffff0000', 'visual_info' => ''));
+    }
+}
+check('h: an image that only has a record in each language costs no question about languages', array($before > 0, $asks()), array(true, $before));
+check('h: a copy goes into its own language\'s record', array(merge($german, array($german_copy))['done'], merge($english, array($english_copy))['done'], stands($english), stands($german)), array(1, 1, true, true));
+unset($GLOBALS['languages']);
+
+// --- i. Imported thumbnails and disk clean-ups ask the same question as a merge -----------------------------------------
 foreach (array(
     'a field that lists its number' => static function (int $id): void { field(add_page('a page'), 'slider_images', "7,{$id}"); },
     'a gallery in a field' => static function (int $id): void { field(add_page('a page'), 'text', "Look: [gallery ids=\"7,{$id}\"]"); },
@@ -444,6 +502,55 @@ merge($keep, array($copy));
 call('set_part', (int) call('copy_part', newest(), $copy)->id, 'deleted'); // as 1.3.3 left it when it was cut short: down as deleted, its record still in the bin
 check('n: nor can one that is down as deleted be undone', array(call('undo_entry', newest())['done'], page($page)), array(false, '<img class="wp-image-' . $keep . '">'));
 
+
+// The request dies once a copy's files have moved and before its record is in the bin.
+$dies = static function (callable $clean_up): int {
+    $GLOBALS['stub']['dies'] = true;
+    try {
+        $clean_up();
+    } catch (RuntimeException $e) {
+        $GLOBALS['stub']['dies'] = false;
+    }
+    foreach (array('entry', 'handling', 'turns') as $name) {
+        prop($name, 0); // which end with the request
+    }
+    return newest();
+};
+$totals = static function (int $entry): array { $row = entry_row($entry); return array_map('intval', array($row->copies, $row->files, $row->refs, $row->bytes)); };
+list($keep, $copy) = pair('dies');
+$page = add_page('<img class="wp-image-' . $copy . '">');
+$entry = $dies(static function () use ($keep, $copy): void { merge($keep, array($copy)); });
+$half = array(get_post_status($copy), stands($copy), $totals($entry));
+call('mend_cut_short');
+$soon = stands($copy);
+age_entry($entry, 20 * MINUTE_IN_SECONDS);
+$wpdb->locked_by_other = true;
+call('mend_cut_short');
+$locked = stands($copy);
+$wpdb->locked_by_other = false;
+call('mend_cut_short');
+check('n: a merge that dies half-way leaves a broken image, which goes back once nobody can be at work on it', array($half, $soon, $locked, stands($copy), page($page), entry_row($entry)->state, $totals($entry)), array(array('inherit', false, array(0, 0, 0, 0)), false, false, true, '<img class="wp-image-' . $keep . '">', 'active', array(0, 0, 1, 0)));
+check('n: and the merge can still be undone', array(call('undo_entry', $entry)['done'], page($page), stands($copy)), array(true, '<img class="wp-image-' . $copy . '">', true));
+$alone = make_attachment('2024/05/alone.jpg', 'the only one');
+update_post_meta($alone, '_honeill_mdm_usage', '0');
+$entry = $dies(static function () use ($alone): void { call('delete_unused', array($alone)); });
+$half = array(entry_row($entry)->type, stands($alone));
+age_entry($entry, 20 * MINUTE_IN_SECONDS);
+call('purge_expired');
+check('n: the daily job does the same, and an entry that has nothing left to undo goes', array($half, stands($alone), entry_row($entry)), array(array('unused', false), true, null));
+list($keep, $first, $second) = pair('counts', 2);
+add_page('<img class="wp-image-' . $first . '"><img class="wp-image-' . $second . '">');
+merge($keep, array($first, $second));
+$right = $totals(newest());
+$wpdb->db->exec('UPDATE wp_honeill_mdm_cleanups SET copies = 1, files = 0, refs = 0, bytes = 3 WHERE id = ' . newest()); // as if it had died before the second was counted
+age_entry(newest(), 23 * HOUR_IN_SECONDS);
+call('mend_cut_short');
+call('purge_expired');
+$soon = $totals(newest());
+age_entry(newest(), 25 * HOUR_IN_SECONDS);
+call('purge_expired');
+check('n: totals that were cut short are worked out again from the parts, a day later, when nobody can still be adding to them', array($right[0], $right[2], $soon, $totals(newest())), array(2, 2, array(1, 0, 0, 3), $right));
+
 // --- o. A number in a theme's or a plugin's own settings ----------------------------------------------------------------------
 foreach (array(
     'a theme\'s own image setting' => array('theme_mods_acme', static function (int $id): array { return array('custom_logo' => 7, 'footer_logo' => $id); }),
@@ -491,6 +598,15 @@ list($reviewed, $review) = pair('review');
 $wpdb->insert('wp_comments', array('comment_type' => 'comment', 'comment_content' => 'Like <a href="' . UPLOADS . '2024/05/comment-copy1.jpg">this one</a>'));
 $wpdb->insert('wp_commentmeta', array('comment_id' => 1, 'meta_key' => 'reviews-images', 'meta_value' => serialize(array($review))));
 check('p: a picture that a comment links to stays, and so does a photo sent with a review', array(merge($keep, array($copy))['skipped'], stands($copy), merge($reviewed, array($review))['skipped'], stands($review)), array(array('stillused' => 1), true, array('stillused' => 1), true));
+
+list($keep, $button) = pair('button');
+list($shown, $leaflet) = pair('leaflet');
+$asked = static function (): bool { return in_array('wp_links', array_column(call('content_tables'), 0), true); };
+$none = $asked();
+$wpdb->insert('wp_links', array('link_url' => 'https://example.org/', 'link_image' => UPLOADS . '2024/05/button-copy1.jpg'));
+$wpdb->insert('wp_links', array('link_url' => UPLOADS . '2024/05/leaflet-copy1.jpg'));
+check('p: WordPress\'s old links are only asked on a site that has any', array($none, $asked()), array(false, true));
+check('p: there the image of a link stays, and so does an image that one leads to, though the screen for links is switched off', array(merge($keep, array($button))['skipped'], stands($button), merge($shown, array($leaflet))['skipped'], stands($leaflet)), array(array('stillused' => 1), true, array('stillused' => 1), true));
 
 // --- q. Excerpts (a product's short description) and terms' descriptions, which WordPress keeps in columns of their own ----------
 function excerpt(string $text, string $type = 'product'): int { global $wpdb; $wpdb->insert('wp_posts', array('post_type' => $type, 'post_title' => 'A product', 'post_excerpt' => $text)); return (int) $wpdb->insert_id; }

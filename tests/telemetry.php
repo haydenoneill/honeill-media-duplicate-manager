@@ -2,7 +2,7 @@
 /**
  * Checks for the consent steps in includes/telemetry.php, with their own WordPress stand-ins: what is
  * shared after each answer, and that counts a plugin adds later wait for their own yes.
- * The same file in every Honeill plugin apart from the prefix. Run on its own or through tests/run.php.
+ * The same file in every HONeill plugin apart from the prefix. Run on its own or through tests/run.php.
  */
 
 define('ABSPATH', __DIR__ . '/');
@@ -22,7 +22,7 @@ function get_option($k, $d = false) { return array_key_exists($k, $GLOBALS['opti
 function update_option($k, $v, $autoload = null) { $GLOBALS['options'][$k] = $v; return true; }
 function delete_option($k) { unset($GLOBALS['options'][$k]); return true; }
 function add_action(...$a) {}
-function add_filter(...$a) {}
+function add_filter($hook, $callback) { $GLOBALS['filters'][$hook] = $callback; }
 function register_deactivation_hook(...$a) {}
 function current_user_can($cap) { return true; }
 function check_admin_referer($action) { return 1; }
@@ -116,6 +116,8 @@ $list = 'honeill_mdm_telemetry_counts_list';
 
 // A plugin that first offered "first counts" and has since added "added count".
 $T::boot(__FILE__, '9.9.9', array('settings_page_honeill-media-duplicate-manager'), array(1 => 'first counts', 2 => static function () { return 'added count'; }));
+$names = $GLOBALS['filters']['removable_query_args'];
+check('the names WordPress takes out of the address are added to whatever another plugin left of the list', array($names(null), $names(array('updated'))) === array(array('honeill_mdm_telemetry_said'), array('updated', 'honeill_mdm_telemetry_said')));
 
 check('consent: nothing is shared before anyone answers', !$T::opted_in() && !$T::shares_counts() && !$T::shares_list(1) && $open() === 'statistics');
 foreach (array('question' => $question(), 'setting' => $setting()) as $where => $text) {

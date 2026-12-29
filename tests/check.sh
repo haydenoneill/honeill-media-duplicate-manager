@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Everything CI checks but WordPress's Plugin Check, in one command. The same file in every Honeill plugin.
+# Everything CI checks but WordPress's Plugin Check, in one command. The same file in every HONeill plugin.
 #
 #   tests/check.sh             every check below, in this order, stopping at the first that fails
 #   tests/check.sh --quick     the same without the browser tests

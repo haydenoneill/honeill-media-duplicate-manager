@@ -741,7 +741,7 @@
     }
 }
 
-/* Spacing: the same rules in each Honeill plugin with screens of its own, apart from the prefix. A button has
+/* Spacing: the same rules in each HONeill plugin with screens of its own, apart from the prefix. A button has
    room under what is above it, and a new section has room above its heading. */
 .honeill-mdm-page .form-table + .button,
 .honeill-mdm-page .form-table + input[type="submit"] {
@@ -773,7 +773,7 @@
     margin-top: 32px;
 }
 
-/* Diagnostics tab, and any wide table: the same rules in every Honeill plugin apart from the prefix. */
+/* Diagnostics tab, and any wide table: the same rules in every HONeill plugin apart from the prefix. */
 .honeill-mdm-scroll {
     overflow-x: auto;
 }
@@ -796,7 +796,7 @@
     overflow-wrap: anywhere;
 }
 
-/* Help tab: the same rules in every Honeill plugin apart from the prefix. */
+/* Help tab: the same rules in every HONeill plugin apart from the prefix. */
 .honeill-mdm-help {
     max-width: 52rem;
 }

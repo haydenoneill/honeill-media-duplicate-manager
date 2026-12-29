@@ -1,5 +1,5 @@
 {
-    "description": "Development tools for this plugin, never shipped: PHP_CodeSniffer with the WordPress and PHPCompatibility standards, and PHPStan with the WordPress stubs. The same file in every Honeill plugin.",
+    "description": "Development tools for this plugin, never shipped: PHP_CodeSniffer with the WordPress and PHPCompatibility standards, and PHPStan with the WordPress stubs. The same file in every HONeill plugin.",
     "type": "project",
     "license": "GPL-2.0-or-later",
     "require-dev": {

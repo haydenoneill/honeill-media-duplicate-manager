@@ -1,7 +1,7 @@
 <?php
 /**
  * Checks for the one-time upgrade in includes/upgrade.php, with their own WordPress stand-ins.
- * The same file in every Honeill plugin apart from the prefix. Run on its own or through tests/run.php.
+ * The same file in every HONeill plugin apart from the prefix. Run on its own or through tests/run.php.
  */
 
 define('ABSPATH', __DIR__ . '/');

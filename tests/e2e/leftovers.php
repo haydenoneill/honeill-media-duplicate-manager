@@ -2,7 +2,7 @@
 /**
  * Lists what a site still stores under the given name fragments: options (transients are options), user meta, post
  * meta, posts of a type of the plugin's own, tables, scheduled events, and files or folders in uploads. The uninstall
- * test runs it before and after uninstalling. The same file in every Honeill plugin.
+ * test runs it before and after uninstalling. The same file in every HONeill plugin.
  *
  * Run by tests/e2e/specs/99-uninstall.spec.js: wp eval-file leftovers.php <fragment>...
  */

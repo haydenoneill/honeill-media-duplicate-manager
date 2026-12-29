@@ -49,6 +49,12 @@ trait Honeill_MDM_Quarantine
         }
 
         $name = (string) get_option(self::OPT_QUARANTINE_DIR, '');
+        if (!self::is_quarantine_name($name) && $create) {
+            // Not from the cache: a request that waited its turn can have it from before the first one made the folder.
+            wp_cache_delete('notoptions', 'options');
+            wp_cache_delete(self::OPT_QUARANTINE_DIR, 'options');
+            $name = (string) get_option(self::OPT_QUARANTINE_DIR, '');
+        }
         if (!self::is_quarantine_name($name)) {
             if (!$create) {
                 return '';
@@ -94,26 +100,106 @@ trait Honeill_MDM_Quarantine
     }
 
     /**
-     * The files that are an attachment's alone, and so can leave with it: every file its details list, less
-     * any that is another attachment's own file (common with imported thumbnails, or after regenerating).
-     * None at all when another record points at the very same main file.
+     * The files that are an attachment's alone, and so can leave with it: every file its details list, less any that
+     * another attachment has on record too. None at all when another record points at the very same main file, or when the
+     * database can't say.
      *
      * @return string[] Full paths.
      */
     private static function removable_files(int $id): array
     {
         $relative = (string) get_post_meta($id, '_wp_attached_file', true);
-        if ($relative === '' || self::attachment_id_for_file($relative, $id) !== 0) {
+        $dir = dirname($relative);
+        $prefix = $dir === '.' || $dir === '' ? '' : $dir . '/';
+        $others = $relative === '' ? null : self::relatives($prefix, self::file_stems($id), $id);
+        $twins = array_filter((array) $others, static function (string $main) use ($relative): bool {
+            return strtolower($main) === strtolower($relative) && self::one_file(self::uploads_basedir() . '/' . $main, self::uploads_basedir() . '/' . $relative);
+        });
+        if ($others === null || $twins) {
             return array();
         }
-        $dir = dirname($relative);
-        $prefix = ($dir === '.' || $dir === '') ? '' : $dir . '/';
-
-        $files = array_values(array_filter(self::attachment_files($id), static function (string $file) use ($prefix, $id): bool {
-            return self::attachment_id_for_file($prefix . wp_basename($file), $id) === 0;
-        }));
+        $files = self::not_on_record(self::attachment_files($id), $others);
 
         return array_merge($files, self::companion_files($files, $prefix, $id));
+    }
+
+    /**
+     * The attachments that may have a file with one of these names on record, going by their own: another record of the same
+     * image, also where one of the two was cropped; the image that a size belongs to which an import made an item of; and an
+     * item made of a size of the image.
+     *
+     * @param string   $prefix The folder they are in, as "2024/05/", '' for the uploads folder itself.
+     * @param string[] $stems  Names without their extension, the image's own first (file_stems()).
+     * @param int      $not_id The image they are of, 0 for none.
+     * @return array<int,string>|null Their main files in the uploads folder, by ID. Null when the database can't say.
+     */
+    private static function relatives(string $prefix, array $stems, int $not_id = 0): ?array
+    {
+        global $wpdb;
+
+        $names = array_map(static function (string $stem): string {
+            return (string) preg_replace('/(?<=.)' . self::NAME_ADDED . '$/i', '', $stem);
+        }, $stems);
+        // Not every size is named by its measurements: "photo-square" may be one of "photo".
+        for ($name = $names[0] ?? ''; preg_match('/^(.+)[-_. ]/s', $name, $m); $name = $m[1]) {
+            $names[] = $m[1];
+        }
+        if (!$names) {
+            return array();
+        }
+
+        $like = array();
+        $either = array();
+        foreach (array_unique($names) as $name) {
+            array_push($like, $wpdb->esc_like($prefix . $name) . '.%', $wpdb->esc_like($prefix . $name) . '-%');
+            $either[] = preg_quote($prefix . $name, '/');
+        }
+        $any = implode(' OR ', array_fill(0, count($like), 'meta_value LIKE %s'));
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- checked just before files move; one placeholder for each name.
+        $rows = (array) $wpdb->get_results($wpdb->prepare("SELECT post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND post_id <> %d AND ({$any})", array_merge(array($not_id), $like)));
+        if (self::unanswered()) {
+            return null;
+        }
+        // "photo-1.jpg" is another upload, and there can be thousands of those: only the details of the others are read.
+        $others = preg_grep('/^(?:' . implode('|', $either) . ')' . self::NAME_ADDED . '\.[^.\/]+$/i', array_column($rows, 'meta_value', 'post_id')) ?: array();
+        foreach (array_keys($others) as $other) {
+            wp_cache_delete($other, 'post_meta');
+        }
+        update_meta_cache('post', array_keys($others));
+
+        return self::unanswered() ? null : $others;
+    }
+
+    /**
+     * Those of these files that none of these attachments has on record. By name, as they are all in one folder.
+     *
+     * @param string[]          $files  Full paths.
+     * @param array<int,string> $others What relatives() gives.
+     * @return string[]
+     */
+    private static function not_on_record(array $files, array $others): array
+    {
+        $theirs = array();
+        foreach ($others as $other => $main) {
+            foreach (array_merge(array(self::uploads_basedir() . '/' . $main), self::attachment_files($other)) as $file) {
+                $theirs[strtolower(wp_basename($file))][] = $file;
+            }
+        }
+
+        return array_values(array_filter($files, static function (string $file) use ($theirs): bool {
+            foreach ($theirs[strtolower(wp_basename($file))] ?? array() as $their) {
+                if (self::one_file($file, $their)) {
+                    return false;
+                }
+            }
+            return true;
+        }));
+    }
+
+    /** Whether two names that differ by capitals at most are of one file. Where the disk tells them apart, "IMG_1.JPG" beside "img_1.jpg" is another. */
+    private static function one_file(string $one, string $two): bool
+    {
+        return wp_basename($one) === wp_basename($two) || !is_file($one) || !is_file($two) || fileinode($one) === fileinode($two);
     }
 
     /**
@@ -309,19 +395,19 @@ trait Honeill_MDM_Quarantine
         $data = array('status' => (string) $post->post_status, 'meta' => array());
         $known = true;
         foreach (self::file_meta_keys() as $key) {
-            $exists = metadata_exists('post', $id, $key);
-            $known = $known && $wpdb->last_error === '';
-            if ($exists) {
-                $data['meta'][$key] = get_post_meta($id, $key, true);
-            }
-            // Damaged data, or a detail stored twice, wouldn't be written back as it is: that is kept as it is stored.
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the rows themselves are what is wanted.
             $stored = $wpdb->get_col($wpdb->prepare("SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id ASC", $id, $key));
-            $known = $known && $wpdb->last_error === '';
-            if ($exists && $stored !== array((string) maybe_serialize($data['meta'][$key]))) {
-                $data['raw'][$key] = $stored;
+            $known = $known && !self::unanswered();
+            if ($stored) {
+                $data['meta'][$key] = get_post_meta($id, $key, true);
+                $known = $known && ($data['meta'][$key] !== '' || (string) $stored[0] === ''); // WordPress has a question of its own for them
+                // Damaged data, or a detail stored twice, wouldn't be written back as it is: that is kept as it is stored.
+                if ($stored !== array((string) maybe_serialize($data['meta'][$key]))) {
+                    $data['raw'][$key] = $stored;
+                }
             }
         }
+        $data['orphan'] = !file_exists((string) get_attached_file($id));
         self::$hold_problem = $known ? '' : __('Its file details couldn\'t be read from the database.', 'honeill-media-duplicate-manager');
 
         $held = !$known ? null : self::hold_files($entry, 'attachment', $id, (string) ($data['meta']['_wp_attached_file'] ?? ''), $files, $data);
@@ -383,30 +469,183 @@ trait Honeill_MDM_Quarantine
         return true;
     }
 
+    /**
+     * Take the file details off a record, so that deleting it deletes no files. Here and in reattach() straight in the
+     * database: Polylang repeats whatever WordPress's own functions do to these fields on the image's records in the
+     * other languages, and those use the same files.
+     */
+    private static function detach_files(int $id, string $but = ''): void
+    {
+        global $wpdb;
+
+        foreach (array_diff(self::file_meta_keys(), array($but)) as $key) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- one record's rows; its cache is cleared below.
+            $wpdb->delete($wpdb->postmeta, array('post_id' => $id, 'meta_key' => $key));
+        }
+        wp_cache_delete($id, 'post_meta');
+    }
+
     /** Give a record back the file details that were taken off it. False when the database didn't take them all. */
     private static function reattach(int $id, array $data): bool
     {
         global $wpdb;
 
+        // Its file stayed with another record, and the sizes were made again meanwhile: a translation plugin repeats that on
+        // this one, in the bin or not, and those are the ones on disk.
+        $now = empty($data['files']) ? get_post_meta($id, '_wp_attachment_metadata', true) : '';
+        $but = is_array($now) && !empty($now['file']) && $now['file'] === ($data['meta']['_wp_attached_file'] ?? '') ? '_wp_attachment_metadata' : '';
+        self::detach_files($id, $but);
         $back = true;
-        foreach ((array) ($data['meta'] ?? array()) as $key => $value) {
-            if (in_array($key, self::file_meta_keys(), true)) {
-                $raw = (array) ($data['raw'][$key] ?? array());
-                if ($raw) {
-                    delete_post_meta($id, $key);
-                } else {
-                    update_post_meta($id, $key, wp_slash($value));
+        foreach (array_intersect_key((array) ($data['meta'] ?? array()), array_flip(array_diff(self::file_meta_keys(), array($but)))) as $key => $value) {
+            // Byte for byte where it was noted that way: damaged, or stored twice.
+            foreach ((array) ($data['raw'][$key] ?? array()) ?: array((string) maybe_serialize($value)) as $stored) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- as above.
+                $back = $wpdb->insert($wpdb->postmeta, array('post_id' => $id, 'meta_key' => $key, 'meta_value' => $stored)) && $back;
+            }
+        }
+        wp_cache_delete($id, 'post_meta');
+
+        return $back;
+    }
+
+    /**
+     * Until 1.3.4, taking away one language's record of an image took the file details off its records in the other
+     * languages too, on a site where Polylang keeps them in step. The log still has them: the records get them back, and
+     * so do the notes about those that went to quarantine without any.
+     */
+    private static function mend_translations(): void
+    {
+        global $wpdb;
+
+        $table = self::parts_table();
+        $mended = array();
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- once, at the update; the plugin's own table and WordPress's, and values are prepared.
+        $parts = (array) $wpdb->get_results("SELECT b.object_id AS twin, p.* FROM {$table} p
+            INNER JOIN {$wpdb->term_relationships} a ON a.object_id = p.object_id
+            INNER JOIN {$wpdb->term_taxonomy} t ON t.term_taxonomy_id = a.term_taxonomy_id AND t.taxonomy = 'post_translations'
+            INNER JOIN {$wpdb->term_relationships} b ON b.term_taxonomy_id = a.term_taxonomy_id AND b.object_id <> a.object_id
+            LEFT JOIN {$wpdb->postmeta} m ON m.post_id = b.object_id AND m.meta_key = '_wp_attached_file'
+            WHERE p.kind = 'attachment' AND p.state = 'held' AND m.meta_id IS NULL ORDER BY p.id ASC");
+        foreach ($parts as $part) {
+            $id = (int) $part->twin;
+            $known = array_intersect_key(self::part_data($part), array('meta' => 1, 'raw' => 1));
+            if (empty($known['meta']['_wp_attached_file']) || get_post_type($id) !== 'attachment' || metadata_exists('post', $id, '_wp_attached_file')) {
+                continue;
+            }
+            $ours = self::held_parts_of($id);
+            foreach ($ours as $other) {
+                $data = self::part_data($other);
+                if ($data && empty($data['meta']['_wp_attached_file'])) {
+                    $mended[] = $wpdb->update($table, array('place' => $part->place, 'data' => self::pack_data($known + $data)), array('id' => (int) $other->id)) ? $id : 0;
                 }
-                foreach ($raw as $stored) {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- written byte for byte, which update_post_meta() can't do; the cache is cleared below.
-                    $wpdb->insert($wpdb->postmeta, array('post_id' => $id, 'meta_key' => $key, 'meta_value' => $stored));
-                }
-                wp_cache_delete($id, 'post_meta');
-                $back = metadata_exists('post', $id, $key) && $back;
+            }
+            if (!$ours && self::reattach($id, $known)) {
+                $mended[] = $id;
             }
         }
 
-        return $back;
+        // Where the one that was taken away has been deleted for good since, the log only knows its file. The others were made
+        // from it, address and all, and that says whose file it is. Their sizes can be made again.
+        $gone = "FROM {$table} WHERE kind = 'attachment' AND state = 'deleted' AND place";
+        $bare = $wpdb->get_var("SELECT 1 {$gone} <> '' LIMIT 1") ? (array) $wpdb->get_results("SELECT o.ID, o.guid FROM {$wpdb->posts} o LEFT JOIN {$wpdb->postmeta} m ON m.post_id = o.ID AND m.meta_key = '_wp_attached_file' WHERE o.post_type = 'attachment' AND m.meta_id IS NULL") : array();
+        $folder = preg_replace('/^https?:/', '', (string) wp_get_upload_dir()['baseurl']) . '/';
+        foreach ($bare as $post) {
+            $address = (string) preg_replace('/^https?:/', '', (string) $post->guid);
+            $first = strpos($address, $folder) === 0 ? substr($address, strlen($folder)) : ''; // as it was uploaded: a big one is scaled then
+            $place = $first === '' ? '' : (string) $wpdb->get_var($wpdb->prepare("SELECT place {$gone} IN (%s, %s, %s) LIMIT 1", $first, preg_replace('/(\.[^.\/]+)$/', '-scaled$1', $first), preg_replace('/(\.[^.\/]+)$/', '-rotated$1', $first)));
+            $there = $place !== '' && (is_file(self::uploads_basedir() . '/' . $place) || $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$table} WHERE place = %s AND kind = 'file' AND state = 'held' LIMIT 1", $place)));
+            if ($there && !self::held_parts_of((int) $post->ID) && self::reattach((int) $post->ID, array('meta' => array('_wp_attached_file' => $place)))) {
+                $mended[] = (int) $post->ID;
+            }
+        }
+
+        $mended = array_values(array_unique(array_filter($mended)));
+        foreach ($mended as $id) {
+            self::fetch_files($id);
+        }
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        if ($mended) {
+            Honeill_MDM_Logger::warning('translations_mended', __('Images had lost their file details when their record in another language was removed. They have them back.', 'honeill-media-duplicate-manager'), array('attachments' => $mended));
+        }
+    }
+
+    /**
+     * Until 1.3.4, an item that an import had made of an image's size or original took that file along when it went, and a disk
+     * clean-up could take one that had been made again since it was listed. The images in the library that still have such a
+     * file on record get it back.
+     */
+    private static function mend_sizes(): void
+    {
+        global $wpdb;
+
+        $table = self::parts_table();
+        $bare = static function (string $file): string {
+            return strtolower((string) preg_replace('/(?<=[^\/])' . self::NAME_ADDED . '\.[^.\/]+$/i', '', $file));
+        };
+        $names = array();
+        $held = array();
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- once, at the update; the plugin's own table and WordPress's, and values are prepared.
+        foreach ((array) $wpdb->get_col("SELECT place FROM {$table} WHERE state = 'held' AND kind IN ('attachment', 'file') AND bytes > 0") as $place) {
+            $held[self::uploads_basedir() . '/' . $place] = true;
+            // As in relatives(): "photo-square" may be a size of "photo".
+            for ($name = $bare($place); !isset($names[$name]); $name = $m[1] ?? $name) {
+                $names[$name] = true;
+                preg_match('/^((?:.*\/)?[^\/]+)[-_. ][^\/]*$/s', $name, $m);
+            }
+        }
+        $mended = array();
+        $last = 0;
+        do {
+            $rows = !$names ? array() : (array) $wpdb->get_results($wpdb->prepare("SELECT p.ID, m.meta_value FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_attached_file' WHERE p.ID > %d AND p.post_type = 'attachment' AND p.post_status <> 'trash' ORDER BY p.ID ASC LIMIT 5000", $last));
+            foreach ($rows as $row) {
+                $last = (int) $row->ID;
+                if (isset($names[$bare((string) $row->meta_value)])) {
+                    // Most have none of the files that are held, and are done with here, without a question to the disk or the database.
+                    if (array_intersect_key(array_flip(self::attachment_files($last)), $held) && self::fetch_files($last)) {
+                        $mended[] = $last;
+                    }
+                    self::read_afresh($last); // there can be thousands, so none stays in memory
+                }
+            }
+        } while (count($rows) === 5000);
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        if ($mended) {
+            Honeill_MDM_Logger::warning('sizes_mended', __('Images had lost files that went to quarantine with another item. They have them back.', 'honeill-media-duplicate-manager'), array('attachments' => $mended));
+        }
+    }
+
+    /**
+     * Files that an attachment has on record go back where they were, if a disk clean-up put them in quarantine while no
+     * record named them, or an item that an import had made of one of its sizes took that along.
+     *
+     * What went before the attachment was uploaded isn't its own, and nor is an item uploaded after it had gone itself: each
+     * is another picture, under a name that was free at the time.
+     *
+     * @param string $went When it went to quarantine, if it is just back.
+     * @return bool Whether there were any.
+     */
+    private static function fetch_files(int $id, string $went = '9999-12-31 23:59:59'): bool
+    {
+        global $wpdb;
+
+        $table = self::parts_table();
+        $log = self::log_table();
+        $base = self::uploads_basedir() . '/';
+        $came = max('1000-01-01 00:00:00', (string) get_post_field('post_date_gmt', $id, 'raw'));
+        $fetched = false;
+        foreach (self::attachment_files($id) as $file) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; values are prepared.
+            $part = file_exists($file) ? null : $wpdb->get_row($wpdb->prepare("SELECT p.* FROM {$table} p INNER JOIN {$log} c ON c.id = p.cleanup_id LEFT JOIN {$wpdb->posts} o ON o.ID = p.object_id WHERE p.place = %s AND p.state = 'held' AND c.created >= %s AND (p.kind = 'file' OR (p.kind = 'attachment' AND p.bytes > 0 AND o.post_date_gmt <= %s)) ORDER BY p.id DESC LIMIT 1", mb_substr(substr($file, strlen($base)), 0, 191), $came, $went));
+            if ($part && $part->kind === 'attachment') {
+                // files_home() has nothing against a quarantine folder that isn't there (a site copied without it): the file has to be.
+                $fetched = (self::files_home($part) && file_exists($file) && self::hand_over_files($part, null)) || $fetched;
+            } elseif ($part && self::restore_item($part) === '') {
+                self::bump_entry((int) $part->cleanup_id, 0, -1, 0, -(int) $part->bytes);
+                $fetched = true;
+            }
+        }
+
+        return $fetched;
     }
 
     /**
@@ -440,7 +679,8 @@ trait Honeill_MDM_Quarantine
      * Why a quarantined attachment can't be put back right now, or '' if it can.
      *
      * @return string gone (its record no longer exists) | unreadable (the log's note of it can't be read) |
-     *                taken (another file now has one of its names) | missing (one of its files has disappeared)
+     *                taken (another file now has one of its names) | missing (its file, or one of them, has disappeared) |
+     *                later:{ID} (that clean-up has put it in quarantine since, and has to be undone first) | unanswered (by the database)
      */
     private static function restore_problem(object $part): string
     {
@@ -448,8 +688,9 @@ trait Honeill_MDM_Quarantine
         if (!$data) {
             return 'unreadable';
         }
+        $GLOBALS['wpdb']->last_error = '';
         if ($part->kind === 'attachment' && get_post_type((int) $part->object_id) !== 'attachment') {
-            return 'gone';
+            return self::unanswered() ? 'unanswered' : 'gone';
         }
         list($base, $held, $files) = self::item_files($data);
         if (!$files && !empty($data['files'])) {
@@ -463,23 +704,199 @@ trait Honeill_MDM_Quarantine
                 }
             } elseif (!is_file($home) || (int) filesize($home) !== $move['bytes']) {
                 // Not in quarantine and not at home either (a file that is already home, from an attempt cut short, is fine).
-                return 'missing';
+                return self::missing_or_later($home, $part);
+            }
+        }
+        $other = self::held_on_same_file($part, true);
+        if (self::unanswered()) {
+            return 'unanswered';
+        }
+        if ($other) {
+            return self::restore_problem($other);
+        }
+
+        // One that went without its file, which another record needed or which was to stay, may have none to come back to now.
+        $file = $files || ($data['orphan'] ?? true) ? '' : self::file_of((int) $part->object_id, $data);
+        return $file === '' || file_exists($file) ? '' : self::missing_or_later($file, $part);
+    }
+
+    /** Where an attachment's file is, as get_attached_file() works it out, also while its details are off the record. */
+    private static function file_of(int $id, array $data): string
+    {
+        if (metadata_exists('post', $id, '_wp_attached_file')) {
+            return (string) get_attached_file($id);
+        }
+        $file = (string) ($data['meta']['_wp_attached_file'] ?? '');
+        if ($file !== '' && !path_is_absolute($file)) {
+            $file = self::uploads_basedir() . '/' . $file;
+        }
+
+        return (string) apply_filters('get_attached_file', $file, $id); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WordPress's own filter: files can be kept elsewhere.
+    }
+
+    /** What restore_problem() says of a file that isn't where it was: whether another clean-up has it. */
+    private static function missing_or_later(string $file, object $part): string
+    {
+        global $wpdb;
+
+        $table = self::parts_table();
+        $file = wp_normalize_path($file);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
+        $rows = (array) $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE state = 'held' AND bytes > 0 AND cleanup_id <> %d AND summary LIKE %s ORDER BY id DESC", (int) $part->cleanup_id, '%' . $wpdb->esc_like(wp_basename($file) . ' (') . '%'));
+        if (self::unanswered()) {
+            return 'unanswered';
+        }
+        foreach ($rows as $other) {
+            list($base, , $files) = self::item_files(self::part_data($other));
+            if (in_array($file, array_map(static function (array $move) use ($base): string { return $base . '/' . $move['from']; }, $files), true)) {
+                return 'later:' . (int) $other->cleanup_id;
             }
         }
 
-        return '';
+        return 'missing';
+    }
+
+    /**
+     * Whether the last question to the database failed: an empty answer isn't a no then. To be asked right after a question
+     * of the plugin's own, as a filter of another plugin's can fail with one every time a path is read.
+     *
+     * @phpstan-impure
+     */
+    private static function unanswered(): bool
+    {
+        return $GLOBALS['wpdb']->last_error !== '';
+    }
+
+    /** Whether a record has a file at the moment, asked of the database itself: metadata_exists() lets other plugins ask theirs, and unanswered() would hear of those. */
+    private static function names_a_file(int $id): bool
+    {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- asked just before files go, and unanswered() has to be about this very question.
+        return (bool) $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_wp_attached_file' LIMIT 1", $id));
+    }
+
+    /**
+     * An image has a record in each language on a translated site, all on one file, which leaves with the last of them. So
+     * one that went without it can need it back, and needs it kept when that last one is deleted for good.
+     *
+     * @param bool $with True for the record in quarantine that the file of $part went with, false for one that went without.
+     * @return object|null Null too when the database couldn't say: see unanswered().
+     */
+    private static function held_on_same_file(object $part, bool $with): ?object
+    {
+        global $wpdb;
+
+        $wpdb->last_error = '';
+        $place = (string) $part->place;
+        if ($part->kind !== 'attachment' || $place === '' || ((int) $part->bytes > 0) === $with) {
+            return null;
+        }
+        $table = self::parts_table();
+        // Where a translation plugin doesn't repeat a crop, the file of one that went before can be among the older ones of $part.
+        $places = self::whole_images($place, $with ? array() : array_column((array) (self::part_data($part)['files'] ?? array()), 'from'));
+        $in = implode(', ', array_fill(0, count($places), '%s'));
+        // The first to go with a file after $part went, or whichever went just before it: a later upload can have had the same name.
+        $rest = $with ? 'id > %d AND bytes > 0 ORDER BY id ASC' : 'id < %d ORDER BY id DESC';
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix, one placeholder for each place, and one of the two endings above; values are prepared.
+        $other = $wpdb->get_row($wpdb->prepare("SELECT * FROM {$table} WHERE place IN ({$in}) AND CAST(place AS BINARY) IN ({$in}) AND kind = 'attachment' AND state = 'held' AND {$rest} LIMIT 1", array_merge($places, $places, array((int) $part->id))));
+        $without = $with ? $part : $other;
+
+        return $other && ((int) $other->bytes > 0) === $with && empty(self::part_data($without)['orphan']) ? $other : null;
+    }
+
+    /**
+     * What another record of the same image can have as its own file: this one's, or one from before a crop. Not a size, which
+     * an imported thumbnail has: when its original is deleted for good, that goes with it.
+     *
+     * @param string[] $files Paths in the uploads folder. @return string[] As the log keeps them.
+     */
+    private static function whole_images(string $own, array $files): array
+    {
+        $files = array_filter($files, static function (string $file): bool {
+            return !preg_match('/-\d+x\d+\.[^.\/]+$/', $file);
+        });
+
+        return array_map(static function (string $file): string {
+            return mb_substr($file, 0, 191);
+        }, array_values(array_unique(array_merge(array($own), $files))));
+    }
+
+    /** From now on $to is the record whose files these are, or none in quarantine is when $to is null. False when the database refused. */
+    private static function hand_over_files(object $from, ?object $to): bool
+    {
+        global $wpdb;
+
+        $data = self::part_data($from);
+        $table = self::parts_table();
+        $id = (int) $from->id;
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; values are prepared.
+        // One query for both, so that at no moment both have them, or neither.
+        $done = $wpdb->query($wpdb->prepare(
+            "UPDATE {$table} SET bytes = CASE id WHEN %d THEN 0 ELSE %d END, summary = CASE id WHEN %d THEN '' ELSE %s END, data = CASE id WHEN %d THEN %s ELSE %s END WHERE id IN (%d, %d)",
+            $id,
+            (int) $from->bytes,
+            $id,
+            (string) $from->summary,
+            $id,
+            self::pack_data(array('files' => array()) + $data),
+            $to ? self::pack_data(array_intersect_key($data, array('dir' => 1, 'token' => 1, 'files' => 1)) + self::part_data($to)) : '',
+            $id,
+            $to ? (int) $to->id : $id
+        ));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        if ($done === false) {
+            return false;
+        }
+        $files = count((array) ($data['files'] ?? array()));
+        self::bump_entry((int) $from->cleanup_id, 0, -$files, 0, -(int) $from->bytes);
+        if ($to) {
+            self::bump_entry((int) $to->cleanup_id, 0, $files, 0, (int) $from->bytes);
+        }
+
+        return true;
+    }
+
+    /** Move a part's files from quarantine to where they were: all of them, or none. */
+    private static function files_home(object $part): bool
+    {
+        list($base, $held, $files) = self::item_files(self::part_data($part));
+        $moved = array();
+        foreach ($files as $move) {
+            if ($held === '' || !is_file($held . '/' . $move['name'])) {
+                continue;
+            }
+            $home = $base . '/' . $move['from'];
+            if (!wp_mkdir_p(dirname($home)) || !self::move_file($held . '/' . $move['name'], $home)) {
+                foreach ($moved as $back) {
+                    self::move_file($base . '/' . $back['from'], $held . '/' . $back['name']);
+                }
+                return false;
+            }
+            $moved[] = $move;
+        }
+        if ($held !== '') {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir, WordPress.PHP.NoSilencedErrors.Discouraged -- this copy's own folder in the quarantine, now empty.
+            @rmdir($held);
+        }
+
+        return true;
     }
 
     private static function restore_problem_text(string $problem, string $file): string
     {
         $name = $file !== '' ? wp_basename($file) : __('a copy', 'honeill-media-duplicate-manager');
+        if (strpos($problem, 'later:') === 0) {
+            /* translators: 1: file name, 2: the name of an image or a file, as the Clean-up Log lists it. */
+            return sprintf(__('%1$s can\'t be put back yet, because a later clean-up (%2$s) put its file, or one of them, in quarantine. Undo that one first.', 'honeill-media-duplicate-manager'), $name, (string) (self::get_entry((int) substr($problem, 6))->label ?? ''));
+        }
         switch ($problem) {
             case 'taken':
                 /* translators: %s: file name. */
                 return sprintf(__('%s can\'t be put back because another file now has one of its names. Rename or remove that file, then try again.', 'honeill-media-duplicate-manager'), $name);
             case 'missing':
                 /* translators: %s: file name. */
-                return sprintf(__('%s can\'t be put back because one of its files is no longer in the quarantine folder.', 'honeill-media-duplicate-manager'), $name);
+                return sprintf(__('%s can\'t be put back because its file, or one of them, has gone: it is neither in the quarantine folder nor where it was.', 'honeill-media-duplicate-manager'), $name);
             case 'gone':
                 /* translators: %s: file name. */
                 return sprintf(__('%s can\'t be put back because its record has been deleted for good.', 'honeill-media-duplicate-manager'), $name);
@@ -489,6 +906,9 @@ trait Honeill_MDM_Quarantine
             case 'refused':
                 /* translators: %s: file name. */
                 return sprintf(__('%s is back in its folder, but the database refused its details.', 'honeill-media-duplicate-manager'), $name);
+            case 'unanswered':
+                /* translators: %s: file name. */
+                return sprintf(__('%s can\'t be put back just now, because the database didn\'t answer.', 'honeill-media-duplicate-manager'), $name);
         }
         /* translators: %s: file name. */
         return sprintf(__('%s can\'t be put back because the log\'s note of where it was can\'t be read.', 'honeill-media-duplicate-manager'), $name);
@@ -510,25 +930,15 @@ trait Honeill_MDM_Quarantine
         }
         $data = self::part_data($part);
         $id = (int) $part->object_id;
-        list($base, $held, $files) = self::item_files($data);
-
-        $moved = array();
-        foreach ($files as $move) {
-            if ($held === '' || !is_file($held . '/' . $move['name'])) {
-                continue;
-            }
-            $home = $base . '/' . $move['from'];
-            if (!wp_mkdir_p(dirname($home)) || !self::move_file($held . '/' . $move['name'], $home)) {
-                foreach ($moved as $back) {
-                    self::move_file($base . '/' . $back['from'], $held . '/' . $back['name']);
-                }
-                return 'failed';
-            }
-            $moved[] = $move;
+        $other = self::held_on_same_file($part, true);
+        if (self::unanswered()) {
+            return 'unanswered';
         }
-        if ($held !== '') {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir, WordPress.PHP.NoSilencedErrors.Discouraged -- this copy's own folder in the quarantine, now empty.
-            @rmdir($held);
+        if (!self::files_home($part) || ($other && !self::files_home($other))) {
+            return 'failed';
+        }
+        if ($other) {
+            self::hand_over_files($other, null);
         }
 
         if ($part->kind !== 'attachment') {
@@ -536,7 +946,8 @@ trait Honeill_MDM_Quarantine
             return '';
         }
 
-        if (!self::reattach($id, $data)) {
+        // One that has a file was never without: the step was cut short before that, and somebody can have cropped it since.
+        if (!metadata_exists('post', $id, '_wp_attached_file') && !self::reattach($id, $data)) {
             return 'refused';
         }
         if ($untrash && get_post_status($id) === 'trash') {
@@ -549,38 +960,111 @@ trait Honeill_MDM_Quarantine
         }
         clean_post_cache($id);
         self::set_part((int) $part->id, 'restored');
+        self::fetch_files($id, (string) (self::get_entry((int) $part->cleanup_id)->created ?? ''));
 
         return '';
     }
 
     /**
-     * Delete a quarantined attachment for good: its files in the quarantine folder, then its record,
-     * provided the record is still in the bin with its file details off, as the quarantine left it.
+     * An attachment is about to be deleted for good, and its files with it. Records that went to quarantine without one of
+     * those files, because this one still used it, get their details back first: the files are theirs from now on.
      *
-     * @return int Bytes freed.
+     * @return array<int,string[]> For each of those records, the full paths of the files that have to stay. Under 0 all of
+     *                             them, when the database couldn't say whether another record needs one.
      */
-    private static function purge_item(object $part): int
+    private static function leave_files_to_others(int $id): array
     {
         global $wpdb;
 
-        $id = (int) $part->object_id;
-        list(, $held, $files) = self::item_files(self::part_data($part));
-
-        $freed = 0;
-        if ($held !== '') {
-            foreach ($files as $move) {
-                $file = $held . '/' . $move['name'];
-                if (is_file($file)) {
-                    $size = (int) filesize($file);
-                    wp_delete_file($file);
-                    $freed += file_exists($file) ? 0 : $size;
+        $stay = array();
+        $base = self::uploads_basedir() . '/';
+        $files = self::attachment_files($id);
+        if (!$files || !self::log_ready()) {
+            return $stay;
+        }
+        $places = self::whole_images((string) get_post_meta($id, '_wp_attached_file', true), array_map(static function (string $file) use ($base): string {
+            return strpos($file, $base) === 0 ? substr($file, strlen($base)) : $file;
+        }, $files));
+        $table = self::parts_table();
+        $in = implode(', ', array_fill(0, count($places), '%s'));
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix, and one placeholder for each file.
+        $parts = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE place IN ({$in}) AND kind = 'attachment' AND state = 'held' AND bytes = 0 AND object_id <> %d", array_merge($places, array($id))));
+        if (self::unanswered()) {
+            return array($files);
+        }
+        foreach ((array) $parts as $part) {
+            $data = self::part_data($part);
+            $other = (int) $part->object_id;
+            $wpdb->last_error = '';
+            // Not one whose own file is in quarantine: this one is of a later upload.
+            $needs = $data && empty($data['orphan']) && in_array((string) $part->place, $places, true) && get_post_status($other) === 'trash' && !self::held_on_same_file($part, true);
+            // The next question would clear the error of the one before it, so each is looked at by itself.
+            $has_it = !self::unanswered() && $needs && self::names_a_file($other);
+            // One is enough for each file: when that is deleted for good, it does the same.
+            $elsewhere = !self::unanswered() && $needs && !$has_it && self::attachment_id_for_file((string) ($data['meta']['_wp_attached_file'] ?? ''), $id) > 0;
+            if (self::unanswered()) {
+                return array($files);
+            }
+            if ($needs && !$elsewhere) {
+                $stay[$other] = $has_it || self::reattach($other, $data) ? self::attachment_files($other) : array();
+                if (!$stay[$other]) {
+                    return array($files); // the database refused its details, or didn't give them back
                 }
             }
+        }
+
+        return $stay;
+    }
+
+    /**
+     * Delete a quarantined attachment for good: its files in the quarantine folder, then its record, provided that is
+     * still in the bin.
+     *
+     * @return int Bytes freed, or -1 when the database couldn't say what else needs its files: nothing is deleted then.
+     */
+    private static function purge_item(object $part): int
+    {
+        $id = (int) $part->object_id;
+        list(, $held, $files) = self::item_files(self::part_data($part));
+        $other = self::held_on_same_file($part, false);
+        if (self::unanswered() || ($other && !self::hand_over_files($part, $other))) {
+            return -1;
+        }
+        $gone = array();
+        foreach ($held !== '' && !$other ? $files : array() as $move) {
+            $gone[] = $held . '/' . $move['name'];
+        }
+
+        self::read_afresh($id);
+        $binned = $part->kind === 'attachment' && $id !== self::$handling && get_post_type($id) === 'attachment' && get_post_status($id) === 'trash';
+        // Its file details on it again since: Polylang repeats a crop on every language's record, and leave_files_to_others() gives them back.
+        $has_file = !self::unanswered() && $binned && self::names_a_file($id);
+        if (self::unanswered()) {
+            return -1;
+        }
+        $stay = $has_file ? self::leave_files_to_others($id) : array();
+        if (isset($stay[0])) {
+            return -1;
+        }
+        if ($has_file) {
+            $gone = array_merge($gone, array_diff(self::removable_files($id), array_merge(array(), ...array_values($stay))));
+            self::detach_files($id);
+        }
+
+        $freed = 0;
+        foreach ($gone as $file) {
+            if (is_file($file)) {
+                $size = (int) filesize($file);
+                wp_delete_file($file);
+                $freed += file_exists($file) ? 0 : $size;
+            }
+        }
+        if ($held !== '' && !$other) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir, WordPress.PHP.NoSilencedErrors.Discouraged -- this copy's own folder in the quarantine, now empty.
             @rmdir($held);
         }
 
-        if ($part->kind === 'attachment' && $id !== self::$handling && get_post_type($id) === 'attachment' && get_post_status($id) === 'trash' && !metadata_exists('post', $id, '_wp_attached_file') && $wpdb->last_error === '') {
+        if ($binned) {
             self::$handling = $id;
             wp_delete_attachment($id, true);
             self::$handling = 0;
@@ -613,14 +1097,27 @@ trait Honeill_MDM_Quarantine
     }
 
     /**
-     * Something other than this plugin is deleting an attachment for good (the media bin being emptied,
-     * another plugin). If it was in quarantine, its quarantined files go with it.
+     * Something other than this plugin is deleting an attachment for good ("Delete permanently", the media bin being
+     * emptied, another plugin). If it was in quarantine, its quarantined files go with it. If one in quarantine may still
+     * need a file of its, that file stays.
      */
     public static function on_delete_attachment($post_id): void
     {
         $post_id = (int) $post_id;
         if ($post_id === self::$handling) {
             return;
+        }
+        $stay = self::leave_files_to_others($post_id);
+        if ($stay) {
+            // Polylang and WPML see to this by themselves, but only while they are switched on.
+            add_filter('wp_delete_file', static function ($file) use ($stay) {
+                foreach ($stay as $other => $files) {
+                    if (in_array(wp_normalize_path((string) $file), $files, true) && (!$other || metadata_exists('post', $other, '_wp_attached_file'))) {
+                        return '';
+                    }
+                }
+                return $file;
+            });
         }
         foreach (self::held_parts_of($post_id) as $part) {
             self::$handling = $post_id;
@@ -653,40 +1150,46 @@ trait Honeill_MDM_Quarantine
      * go back, they stay in the quarantine folder and the entry is marked "stuck" until a person deletes them.
      *
      * @param bool $stuck Also delete the files of copies that couldn't be given back (only when a person asks).
-     * @return int Bytes freed, or -1 when the database couldn't be read: the entry is then left for another time.
+     * @return int Bytes freed, or -1 when nothing was done: somebody has undone it since it was picked, or the database
+     *             couldn't be read, and the entry is then left for another time.
      */
     private static function close_entry(int $id, bool $stuck = false): int
     {
         global $wpdb;
 
+        if (!in_array(self::get_entry($id)->state ?? '', array('active', 'stuck'), true)) {
+            return -1;
+        }
         $freed = 0;
         $parts = self::get_parts($id);
-        if (!$parts && $wpdb->last_error !== '') {
+        if (!$parts && self::unanswered()) {
             return -1;
         }
         foreach ($parts as $part) {
-            if ($part->kind === 'change') {
+            if ($part->kind === 'change' || ($part->state !== 'held' && !($part->state === 'stuck' && $stuck))) {
                 continue;
             }
-            if ($part->state === 'stuck' && $stuck) {
-                $freed += self::purge_item($part);
-            }
-            if ($part->state !== 'held') {
-                continue;
-            }
-            $status = $part->kind === 'attachment' ? get_post_status((int) $part->object_id) : false;
-            if ($status === false && $wpdb->last_error !== '') {
+            $wpdb->last_error = '';
+            $status = $part->kind === 'attachment' && $part->state === 'held' ? get_post_status((int) $part->object_id) : false;
+            if ($status === false && self::unanswered()) {
                 return -1;
             }
             if ($status !== false && $status !== 'trash') {
                 $problem = self::restore_item($part, false);
+                if ($problem === 'refused' || $problem === 'unanswered') {
+                    return -1;
+                }
                 if ($problem !== '') {
                     self::set_part((int) $part->id, 'stuck', true);
                     Honeill_MDM_Logger::warning('quarantine_stuck', __('A quarantined copy was taken out of the bin by something else, and its files couldn\'t be put back beside it. They are still in the quarantine folder: see the entry in the Clean-up Log.', 'honeill-media-duplicate-manager'), array('attachment' => (int) $part->object_id, 'entry' => $id, 'reason' => $problem));
                 }
                 continue;
             }
-            $freed += self::purge_item($part);
+            $size = self::purge_item($part);
+            if ($size < 0) {
+                return -1;
+            }
+            $freed += $size;
         }
 
         $parts = self::parts_table();
@@ -738,7 +1241,8 @@ trait Honeill_MDM_Quarantine
         global $wpdb;
 
         $result = array('left' => 0, 'closed' => 0, 'freed' => 0, 'kept' => 0);
-        if (!self::log_ready()) {
+        // Not before the update has given back what an earlier version took too much of.
+        if (!self::log_ready() || get_option(self::OPT_VERSION) !== self::VERSION) {
             return $result;
         }
         $table = self::log_table();
@@ -793,6 +1297,10 @@ trait Honeill_MDM_Quarantine
     /** The daily job: delete for good whatever has been in quarantine for its full time, carrying on a minute later if there is a lot. */
     public static function purge_expired(): void
     {
+        self::maybe_upgrade(); // it can be days until somebody opens an admin page after an automatic update
+        self::mend_cut_short(true);
+        self::find_tables();
+        self::forget_old();
         $result = self::purge_entries('expired', microtime(true) + self::SCAN_TIME_BUDGET);
         if ($result['left'] > 0 && !wp_next_scheduled('honeill_mdm_purge')) {
             wp_schedule_single_event(time() + MINUTE_IN_SECONDS, 'honeill_mdm_purge');

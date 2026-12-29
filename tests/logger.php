@@ -2,7 +2,7 @@
 /**
  * Checks for includes/logger.php, with their own WordPress stand-ins: what is recorded and what never is, the
  * Diagnostics tab and its two forms, the WP-CLI listing and the line in Site Health.
- * The same file in every Honeill plugin apart from the prefix. Run on its own or through tests/run.php.
+ * The same file in every HONeill plugin apart from the prefix. Run on its own or through tests/run.php.
  */
 
 namespace WP_CLI\Utils {
@@ -38,6 +38,8 @@ function get_bloginfo($show) { return '7.2'; }
 function admin_url($path = '') { return 'https://example.test/wp-admin/' . $path; }
 function is_network_admin() { return false; }
 function wp_create_nonce($action) { return 'nonce-for-' . $action; }
+function wp_get_referer() { return false; }
+function wp_die($page) { throw new RuntimeException($page); }
 function selected($a, $b) { return (string) $a === (string) $b ? ' selected' : ''; }
 function submit_button($text, $type, $name, $wrap, $other = array()) { echo '<input type="submit" value="' . esc_attr($text) . '">'; }
 function wp_register_script(...$a) {}
@@ -85,7 +87,7 @@ $L::info('ignored', 'Below the level.');
 check('log: errors and warnings by default, and a call below the level writes nothing', $L::level() === $L::WARNING && $rows() === array());
 $html = $tab();
 check('Diagnostics: an empty log says so, and has nothing to filter or clear', strpos($html, 'Nothing recorded yet.') !== false && strpos($html, 'Filter') === false && strpos($html, 'Clear diagnostics') === false);
-check('Diagnostics: the text the Help tab asks for is there all the same, with the versions', strpos($html, 'readonly>Honeill Media Duplicate Manager 9.9.9, WordPress 7.2, PHP ' . PHP_VERSION . ", image library: GD\nNothing recorded.</textarea>") !== false && strpos($html, 'id="honeill-mdm-log-copy"') !== false);
+check('Diagnostics: the text the Help tab asks for is there all the same, with the versions', strpos($html, 'readonly>HONeill Media Duplicate Manager 9.9.9, WordPress 7.2, PHP ' . PHP_VERSION . ", image library: GD\nNothing recorded.</textarea>") !== false && strpos($html, 'id="honeill-mdm-log-copy"') !== false);
 $L::error('honeill_mdm_failed', 'Could not open https://example.test/s3cret/key or s3cret%2Fkey', array('licence_key' => 'abc', 'address' => '192.0.2.7', 'reply' => array('cookie' => 'x', 'url' => '/s3cret/key'), 'tries' => 2));
 $last = $rows()[0];
 check('log: secrets, credentials and IP addresses never reach the table', $last->message === 'Could not open https://example.test/[redacted] or [redacted]' && json_decode($last->context, true) === array('licence_key' => '[redacted]', 'address' => '[IP address]', 'reply' => array('cookie' => '[redacted]', 'url' => '/[redacted]'), 'tries' => 2));
@@ -102,7 +104,7 @@ check('log: "Everything" goes back to the level before it after 24 hours', $L::l
 $html = $tab();
 check('Diagnostics: otherwise how long entries are kept, and what is never noted', strpos($html, 'Entries are kept for 30 days (at most 1,000). Names are never noted.') !== false);
 check('Diagnostics: the entries, newest first, with their markup made harmless', strpos($html, 'A &lt;b&gt;step&lt;/b&gt;.') !== false && strpos($html, '<b>') === false && strpos($html, 'step') < strpos($html, 'Could not open'));
-check('Diagnostics: the text for support names the versions and holds every entry', strpos($html, 'readonly>Honeill Media Duplicate Manager 9.9.9, WordPress 7.2, PHP ' . PHP_VERSION . ", image library: GD\n") !== false && substr_count($html, ' UTC  ') === 2 && strpos($html, '  ERROR  failed  ') !== false);
+check('Diagnostics: the text for support names the versions and holds every entry', strpos($html, 'readonly>HONeill Media Duplicate Manager 9.9.9, WordPress 7.2, PHP ' . PHP_VERSION . ", image library: GD\n") !== false && substr_count($html, ' UTC  ') === 2 && strpos($html, '  ERROR  failed  ') !== false);
 check('Diagnostics: a button copies it, and the page has the script for that', strpos($html, 'id="honeill-mdm-log-copy"') !== false && strpos($GLOBALS['script'], "getElementById('honeill-mdm-log-copy')") !== false);
 check('Diagnostics: both forms go to the plugin\'s own action with its nonce, and clearing asks first', substr_count($html, 'name="action" value="an_action"') === 2 && substr_count($html, 'value="nonce-for-an_action"') === 2 && substr_count($html, 'data-confirm="Delete every diagnostic entry?') === 1);
 preg_match_all('/ id="([^"]+)"/', $html, $ids);
@@ -128,11 +130,14 @@ check('WP-CLI: lists the newest entries', $GLOBALS['listed'][0] === 'json' && ar
 // --- Site Health
 $good = array('status' => 'good', 'label' => 'All well', 'description' => '', 'actions' => '');
 $health = $L::health($good, 'https://example.test/diagnostics');
-check('Site Health: an error in the last 24 hours is worth a look, with a link to Diagnostics', $health['status'] === 'recommended' && $health['label'] === 'Honeill Media Duplicate Manager had 1 problem in the last 24 hours' && strpos($health['actions'], 'https://example.test/diagnostics') !== false);
+check('Site Health: an error in the last 24 hours is worth a look, with a link to Diagnostics', $health['status'] === 'recommended' && $health['label'] === 'HONeill Media Duplicate Manager had 1 problem in the last 24 hours' && strpos($health['actions'], 'https://example.test/diagnostics') !== false);
 check('Site Health: what the plugin itself has to say comes first', $L::health(array('status' => 'critical') + $good, '') === array('status' => 'critical') + $good);
 
 // --- Clearing
-$_POST = array('clear' => '1');
+$_POST = array('action' => 'an_action', 'clear' => '1', 'ticked' => array('3', '"4"'));
+try { $L::save(); $html = ''; } catch (RuntimeException $page) { $html = $page->getMessage(); }
+check('Diagnostics: where the page\'s script hasn\'t asked, the server does, and has everything sent again with the answer', strpos($html, 'Delete every diagnostic entry?') !== false && strpos($html, 'name="action" value="an_action"') !== false && strpos($html, 'name="ticked[]" value="3"><input type="hidden" name="ticked[]" value="&quot;4&quot;"') !== false && strpos($html, 'name="asked" value="1"') !== false && $rows() !== array());
+$_POST = array('clear' => '1', 'asked' => '1');
 check('Diagnostics: clearing empties the log', $L::save() === 'Diagnostics cleared.' && $rows() === array());
 check('Site Health: with no errors nothing changes', $L::health($good, '') === $good);
 $L::error('again', 'Again.');

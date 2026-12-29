@@ -1,6 +1,6 @@
 {
   "private": true,
-  "description": "Browser smoke tests for this plugin on a real WordPress. Never shipped. The same file in every Honeill plugin.",
+  "description": "Browser smoke tests for this plugin on a real WordPress. Never shipped. The same file in every HONeill plugin.",
   "scripts": {
     "test": "playwright test"
   },

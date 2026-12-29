@@ -39,15 +39,14 @@ trait Honeill_MDM_Cards
         echo '<p class="honeill-mdm-summary"><strong>';
         if ($filter_args) {
             /* translators: 1: number of groups that match the filters, 2: number of groups found. */
-            echo esc_html(sprintf(__('%1$d of %2$d groups match the filters.', 'honeill-media-duplicate-manager'), $total, $found));
+            echo '<span class="honeill-mdm-as-loaded">' . esc_html(sprintf(__('%1$d of %2$d groups match the filters.', 'honeill-media-duplicate-manager'), $total, $found)) . '</span>';
         } else {
-            /* translators: %d: total number of duplicate groups found. */
-            echo esc_html(sprintf(_n('%d group found.', '%d groups found.', $total, 'honeill-media-duplicate-manager'), $total));
+            // The number by itself, so that the page's script can take one off for each group that goes.
+            echo esc_html__('Groups found:', 'honeill-media-duplicate-manager') . ' <span class="honeill-mdm-found">' . esc_html((string) $total) . '</span>.';
         }
         echo '</strong> ';
         /* translators: 1: first group number shown, 2: last group number shown. */
-        echo esc_html(sprintf(__('Showing %1$d–%2$d.', 'honeill-media-duplicate-manager'), $first, $last));
-        echo '</p>';
+        echo '<span class="honeill-mdm-as-loaded">' . esc_html(sprintf(__('Showing %1$d–%2$d.', 'honeill-media-duplicate-manager'), $first, $last)) . '</span></p>';
 
         self::render_pagination($mode, $page, $pages, $filter_args);
         self::render_bulk_bar($mode, $found, (bool) $filter_args);

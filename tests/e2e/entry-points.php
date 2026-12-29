@@ -2,7 +2,7 @@
 /**
  * Lists what a live WordPress has registered for one plugin: admin-post and AJAX actions and REST routes whose
  * handler is defined in the plugin's own folder. The access tests compare the list with plugin.json, so an entry
- * point added to the code without a test fails the run. The same file in every Honeill plugin.
+ * point added to the code without a test fails the run. The same file in every HONeill plugin.
  *
  * Run by tests/e2e/specs/04-access.spec.js: wp eval-file entry-points.php <slug> --context=admin
  */
