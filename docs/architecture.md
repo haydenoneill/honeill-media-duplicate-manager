@@ -1,6 +1,6 @@
 # HONeill Media Duplicate Manager: architecture
 
-- **Last updated:** 2026-12-28 (version 1.3.5)
+- **Last updated:** 2026-12-29 (version 1.3.6)
 - **Standard:** workspace `docs/wordpress-plugin-standard.md` (naming, layout and help: §8 and workspace ADR 0013)
 - **Public API and the list of everything a merge repoints:** [`README.md`](../README.md)
 

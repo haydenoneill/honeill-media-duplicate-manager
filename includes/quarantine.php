@@ -1323,10 +1323,16 @@ trait Honeill_MDM_Quarantine
         }
         $table = self::log_table();
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; no input.
-        $row = $wpdb->get_row($wpdb->prepare("SELECT COUNT(*) AS entries, COALESCE(SUM(files), 0) AS files, COALESCE(SUM(bytes), 0) AS bytes, MIN(CASE WHEN expires >= %s THEN expires END) AS next FROM {$table} WHERE state IN ('active', 'stuck') AND type <> 'repoint'", self::log_time(time())));
+        $row = $wpdb->get_row("SELECT COUNT(*) AS entries, COALESCE(SUM(files), 0) AS files, COALESCE(SUM(bytes), 0) AS bytes FROM {$table} WHERE state IN ('active', 'stuck') AND type <> 'repoint'");
         if ($row) {
-            $totals = array('entries' => (int) $row->entries, 'files' => (int) $row->files, 'bytes' => (int) $row->bytes, 'next' => $row->next ? (int) strtotime($row->next . ' UTC') : 0, 'overdue' => 0);
-            // Those left for a person to decide about aren't late. ponytail: the first 200 are looked at, enough to know whether any is.
+            $totals = array('entries' => (int) $row->entries, 'files' => (int) $row->files, 'bytes' => (int) $row->bytes, 'next' => 0, 'overdue' => 0);
+            // Those left for a person to decide about have no next date and aren't late. ponytail: the first 200 are looked at, enough to know whether any is.
+            foreach ((array) $wpdb->get_results($wpdb->prepare("SELECT type, keep_id, expires FROM {$table} WHERE state = 'active' AND type <> 'repoint' AND expires >= %s ORDER BY expires ASC, id ASC LIMIT 200", self::log_time(time()))) as $entry) {
+                if (!self::kept_image_gone($entry)) {
+                    $totals['next'] = (int) strtotime($entry->expires . ' UTC');
+                    break;
+                }
+            }
             $totals['overdue'] = count(array_filter((array) $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE state = 'active' AND expires < %s ORDER BY id ASC LIMIT 200", self::log_time(time() - DAY_IN_SECONDS))), static function (object $entry): bool {
                 return !self::kept_image_gone($entry);
             }));
