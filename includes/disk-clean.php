@@ -26,6 +26,7 @@ trait Honeill_MDM_Disk_Clean
     /** The clean-up in progress, or null. */
     private static function disk_clean_job(): ?array
     {
+        wp_cache_delete(self::OPT_DISK_CLEAN, 'options');
         $job = get_option(self::OPT_DISK_CLEAN, null);
         return is_array($job) && isset($job['kind'], $job['cursor']) && empty($job['finished']) ? $job : null;
     }
@@ -75,6 +76,7 @@ trait Honeill_MDM_Disk_Clean
 
         // Sizes no longer registered and originals are in each image's own details: go through the attachments.
         $registered = wp_get_registered_image_subsizes();
+        $shared = false;
         while (count($batch) < self::DISK_CLEAN_BATCH) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- the next attachments, in ID order.
             $ids = array_map('absint', (array) $wpdb->get_col($wpdb->prepare("SELECT ID FROM {$wpdb->posts} WHERE post_type = 'attachment' AND post_status <> 'trash' AND ID > %d ORDER BY ID ASC LIMIT 200", (int) $job['cursor'][0])));
@@ -84,7 +86,9 @@ trait Honeill_MDM_Disk_Clean
             update_meta_cache('post', $ids);
             foreach ($ids as $id) {
                 $job['cursor'][0] = $id;
-                foreach (self::disk_clean_extras($id, $job['kind'], $registered) as $name) {
+                $names = self::disk_clean_extras($id, $job['kind'], $registered, $shared);
+                $job['shared'] = !empty($job['shared']) || $shared;
+                foreach ($names as $name) {
                     $relative = (string) get_post_meta($id, '_wp_attached_file', true);
                     $dir = dirname($relative);
                     $batch[] = array('path' => ($dir === '.' || $dir === '' ? '' : $dir . '/') . $name, 'owner' => $id);
@@ -99,10 +103,12 @@ trait Honeill_MDM_Disk_Clean
      * sizes no longer registered (never one a registered size, the main file or another attachment also
      * uses), or the original kept beside a scaled copy.
      *
+     * @param bool $shared Set to whether there are more, that another attachment has on record.
      * @return string[]
      */
-    private static function disk_clean_extras(int $id, string $kind, array $registered): array
+    private static function disk_clean_extras(int $id, string $kind, array $registered, bool &$shared = false): array
     {
+        $shared = false;
         $meta = wp_get_attachment_metadata($id);
         $file = (string) get_attached_file($id);
         $relative = (string) get_post_meta($id, '_wp_attached_file', true);
@@ -111,8 +117,6 @@ trait Honeill_MDM_Disk_Clean
             return array();
         }
         $dir = dirname($file);
-        $relative_dir = dirname($relative);
-        $prefix = $relative_dir === '.' || $relative_dir === '' ? '' : $relative_dir . '/';
         $main = wp_basename($file);
         $names = array();
 
@@ -137,18 +141,27 @@ trait Honeill_MDM_Disk_Clean
             }
         }
 
-        return array_values(array_filter($names, static function (string $name) use ($prefix, $id): bool {
-            return self::attachment_id_for_file($prefix . $name, $id) === 0;
-        }));
+        $prefix = dirname($relative) === '.' ? '' : dirname($relative) . '/';
+        $others = $names ? self::relatives($prefix, self::file_stems($id), $id) : null;
+        if ($others === null) {
+            return array();
+        }
+        $alone = self::not_on_record(array_map(static function (string $name) use ($dir): string {
+            return $dir . '/' . $name;
+        }, $names), $others);
+        $shared = count($alone) < count($names);
+
+        return array_map('wp_basename', $alone);
     }
 
     /**
      * One read of the site's content for a batch of file names: the rows each of them appears in, however it is
      * written there. A name that never appears can't be linked to; one that does is looked at properly afterwards.
-     * One with more than FIND_ROWS_MAX rows, or that a table which couldn't be read may hold, gets false: its file
-     * is left alone. With a deadline the read stops between chunks and carries on from $pass next time.
+     * One with more than FIND_ROWS_MAX rows, or one more than FIND_ROWS_ALL for them all, or that a table which couldn't
+     * be read may hold, gets false: its file is left alone. With a deadline the read stops between chunks and carries on from $pass next time. With "posts"
+     * in $pass only those posts and their fields are read.
      *
-     * @param array{names:array<string,bool>,hits:array<string,array<int,int[]>|false>,table:int,cursor:int} $pass
+     * @param array{names:array<string,bool>,hits:array<string,array<int,int[]>|false>,table:int,cursor:int,held?:int,posts?:int[]} $pass
      * @return bool True once every table has been read.
      */
     private static function file_pass(array &$pass, float $deadline): bool
@@ -165,11 +178,15 @@ trait Honeill_MDM_Disk_Clean
         // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is built from fixed fragments and the core table list only, and run through $wpdb->prepare() with every value as a placeholder.
         for ($t = (int) $pass['table']; $t < count($tables); $t++, $pass['table'] = $t, $pass['cursor'] = 0) {
             list($table, $id_column, $key_column, $value_column) = $tables[$t];
+            $only = self::only_posts($pass, $table);
+            if ($only === null) {
+                continue;
+            }
             if ($t === 0) {
-                $sql = "SELECT ID AS row_id, post_content AS row_value FROM {$wpdb->posts} WHERE ID > %d AND post_type <> 'revision' AND post_content <> '' ORDER BY ID ASC LIMIT %d";
+                $sql = "SELECT ID AS row_id, post_content AS row_value FROM {$wpdb->posts} WHERE ID > %d AND post_type <> 'revision' AND post_content <> ''{$only} ORDER BY ID ASC LIMIT %d";
                 $limit = (int) (self::PASS_ROWS / 4);
             } else {
-                $sql = "SELECT {$id_column} AS row_id, {$value_column} AS row_value FROM {$table} WHERE {$id_column} > %d AND " . self::content_rows($table, $key_column) . " ORDER BY {$id_column} ASC LIMIT %d";
+                $sql = "SELECT {$id_column} AS row_id, {$value_column} AS row_value FROM {$table} WHERE {$id_column} > %d AND " . self::content_rows($table, $key_column) . "{$only} ORDER BY {$id_column} ASC LIMIT %d";
                 $limit = self::PASS_ROWS;
             }
             do {
@@ -182,9 +199,11 @@ trait Honeill_MDM_Disk_Clean
                         // A row PCRE couldn't read may link to any of them: each is then looked for by its path.
                         foreach (array_unique(array_map('strtolower', self::file_names_in($text) ?? array_keys($names))) as $piece) {
                             foreach ($names[$piece] ?? array() as $name) {
-                                if (($pass['hits'][$name] ?? null) !== false) {
+                                if (($pass['hits'][$name] ?? null) !== false && !isset($pass['hits'][$name][$t][(int) $row->row_id])) {
                                     $pass['hits'][$name][$t][(int) $row->row_id] = (int) $row->row_id;
-                                    if (count($pass['hits'][$name][$t]) > self::FIND_ROWS_MAX) {
+                                    $pass['held'] = (int) ($pass['held'] ?? 0) + 1;
+                                    if (count($pass['hits'][$name][$t]) > self::FIND_ROWS_MAX || $pass['held'] > self::FIND_ROWS_ALL) {
+                                        $pass['held'] -= array_sum(array_map('count', $pass['hits'][$name]));
                                         $pass['hits'][$name] = false;
                                     }
                                 }
@@ -199,6 +218,62 @@ trait Honeill_MDM_Disk_Clean
             } while (count($rows) === $limit);
         }
         // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+        return true;
+    }
+
+    /** A read for the files of a batch that haven't been dealt with yet (file_pass()). "part" is the newest row of the log. */
+    private static function new_file_pass(array $job): array
+    {
+        global $wpdb;
+
+        $names = array();
+        foreach (array_slice((array) $job['batch'], (int) $job['index']) as $file) {
+            $names[wp_basename($file['path'])] = true;
+        }
+        $parts = self::parts_table();
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; no input.
+        return array('names' => $names, 'hits' => array(), 'table' => 0, 'cursor' => 0, 'done' => 0, 'part' => (int) $wpdb->get_var("SELECT MAX(id) FROM {$parts}")) + self::stored_now();
+    }
+
+    /** Undo is about to put links back, and nothing would tell file_pass_holds(): the files still waiting are looked up again. */
+    private static function forget_file_pass(): void
+    {
+        $job = self::disk_clean_job();
+        if ($job && !empty($job['batch'])) {
+            $job['pass'] = self::new_file_pass($job);
+            update_option(self::OPT_DISK_CLEAN, $job, false);
+        }
+    }
+
+    /**
+     * Right before files go: what was saved since they were looked up is looked through for them too, as uses_now() does for
+     * images. False when they all have to be looked up again, which is when another clean-up has moved links since, or when
+     * more than five minutes have passed: a setting doesn't say when it was changed.
+     */
+    private static function file_pass_holds(array &$job): bool
+    {
+        global $wpdb;
+
+        $pass = $job['pass'];
+        $table = self::log_table();
+        $parts = self::parts_table();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; values are prepared.
+        $moved = $wpdb->get_var($wpdb->prepare("SELECT p.id FROM {$parts} p INNER JOIN {$table} c ON c.id = p.cleanup_id WHERE p.id > %d AND p.kind = 'change' AND c.run <> %s LIMIT 1", (int) ($pass['part'] ?? 0), (string) $job['run']));
+        if ($moved || $wpdb->last_error !== '' || (int) $pass['done'] < time() - 5 * MINUTE_IN_SECONDS) {
+            return false;
+        }
+        $saved = self::saved_since($pass);
+        if ($saved === null) {
+            return false;
+        }
+        $job['pass'] = array_intersect_key($pass, array('hits' => 1, 'held' => 1, 'done' => 1)) + self::new_file_pass($job);
+        if ($saved) {
+            $job['pass']['posts'] = $saved;
+            self::file_pass($job['pass'], 0.0);
+            unset($job['pass']['posts']);
+        }
 
         return true;
     }
@@ -309,7 +384,17 @@ trait Honeill_MDM_Disk_Clean
         $path = $base . '/' . $relative;
         $name = wp_basename($relative);
         $owner = (int) $file['owner'];
-        if ($base === '' || validate_file($relative) !== 0 || !is_file($path) || is_link($path) || self::attachment_id_for_file($relative) !== 0) {
+        if ($base === '' || validate_file($relative) !== 0 || !is_file($path) || is_link($path)) {
+            return array('failed', 0);
+        }
+        // It can be days since it was listed. Is it still a file that nothing has on record, or one that its image can do without?
+        if ($job['kind'] === 'copy' || $job['kind'] === 'orphan') {
+            $others = self::relatives(dirname($relative) === '.' ? '' : dirname($relative) . '/', array((string) preg_replace('/\.[^.]+$/', '', $name)));
+            $still = $others !== null && self::not_on_record(array($path), $others);
+        } else {
+            $still = in_array($name, self::disk_clean_extras($owner, (string) $job['kind'], wp_get_registered_image_subsizes()), true);
+        }
+        if (!$still) {
             return array('failed', 0);
         }
 
@@ -410,34 +495,34 @@ trait Honeill_MDM_Disk_Clean
                     $job['finished'] = true;
                     break;
                 }
-                $names = array();
-                foreach ($job['batch'] as $file) {
-                    $names[wp_basename($file['path'])] = true;
-                }
-                $job['pass'] = array('names' => $names, 'hits' => array(), 'table' => 0, 'cursor' => 0, 'done' => false);
+                $job['pass'] = self::new_file_pass($job);
             }
             if (empty($job['pass']['done'])) {
                 if (!self::file_pass($job['pass'], $deadline)) {
                     break;
                 }
-                $job['pass']['done'] = true;
-                $job['pass']['names'] = array();
+                $job['pass']['done'] = time();
             }
 
+            $again = 0.0;
             $going = array();
             foreach ($job['batch'] as $file) {
                 $going[(int) $file['owner']][wp_basename($file['path'])] = true;
             }
             for ($i = (int) $job['index']; $i < count($job['batch']); $i++) {
                 $file = $job['batch'][$i];
-                if (!self::take_turn()) {
-                    break;
+                $started = microtime(true);
+                if ($started >= $again) {
+                    if (!self::file_pass_holds($job)) {
+                        $job['pass'] = self::new_file_pass($job);
+                        break;
+                    }
+                    $again = microtime(true) + 10 * (microtime(true) - $started);
                 }
                 $result = self::disk_clean_file($job, $file, $job['pass']['hits'][wp_basename($file['path'])] ?? array(), (int) $file['owner'] ? $going[(int) $file['owner']] : array());
                 $job[$result[0]] = (int) ($job[$result[0]] ?? 0) + 1;
                 $job['bytes'] = (int) ($job['bytes'] ?? 0) + $result[1];
                 $job['index'] = $i + 1;
-                self::end_turn();
                 if (microtime(true) >= $deadline) {
                     break;
                 }
@@ -462,23 +547,30 @@ trait Honeill_MDM_Disk_Clean
     /**
      * Start a clean-up of the kind asked for, or carry on with the one in progress, for one slice.
      *
-     * @return array{left:int,count:int,type:string,text:string}|null null when there is nothing to do.
+     * @return array{left:int,count:int,stalled:bool,type:string,text:string}|null null when there is nothing to do.
      */
     private static function disk_clean_run(string $kind, float $deadline): ?array
     {
         if (self::get_delete_mode() !== 'delete') {
             return null; // one already under way waits until Safe mode is off again
         }
-        $job = self::disk_clean_job();
-        if (!$job) {
-            if (!isset(self::disk_clean_kinds()[$kind]) || !self::log_ready()) {
-                return null;
-            }
-            $found = self::disk_clean_found(self::folder_scan())[$kind];
-            $job = array('kind' => $kind, 'run' => substr(md5(uniqid((string) wp_rand(), true)), 0, 16), 'total' => $found ? $found[0] : 0, 'cursor' => array(0, ''), 'batch' => array(), 'pass' => null, 'index' => 0, 'entry' => array(-1, 0), 'moved' => 0, 'linked' => 0, 'failed' => 0, 'bytes' => 0, 'finished' => false);
+        if (!self::take_quiet_turn()) {
+            return array('left' => 1, 'count' => 0, 'stalled' => true, 'type' => 'warning', 'text' => self::turn_text());
         }
-        $before = (int) $job['moved'];
-        self::disk_clean_step($job, $deadline);
+        try {
+            $job = self::disk_clean_job(); // now that nobody else is at work on it: another tab can have carried it on
+            if (!$job) {
+                if (!isset(self::disk_clean_kinds()[$kind]) || !self::log_ready()) {
+                    return null;
+                }
+                $found = self::disk_clean_found(self::folder_scan())[$kind];
+                $job = array('kind' => $kind, 'run' => substr(md5(uniqid((string) wp_rand(), true)), 0, 16), 'total' => $found ? $found[0] : 0, 'cursor' => array(0, ''), 'batch' => array(), 'pass' => null, 'index' => 0, 'entry' => array(-1, 0), 'moved' => 0, 'linked' => 0, 'failed' => 0, 'bytes' => 0, 'finished' => false);
+            }
+            $before = (int) $job['moved'];
+            self::disk_clean_step($job, $deadline);
+        } finally {
+            self::end_turn();
+        }
 
         $moved = (int) $job['moved'];
         /* translators: 1: number of files, 2: the disk space they use. */
@@ -486,6 +578,9 @@ trait Honeill_MDM_Disk_Clean
         if ((int) $job['linked'] > 0) {
             /* translators: %s: number of files. */
             $text .= ' ' . sprintf(_n('%s was left where it is because something on the site still links to it.', '%s were left where they are because something on the site still links to them.', (int) $job['linked'], 'honeill-media-duplicate-manager'), number_format_i18n((int) $job['linked']));
+        }
+        if (!empty($job['shared'])) {
+            $text .= ' ' . __('Files that another item in the media library has on record too were left where they are.', 'honeill-media-duplicate-manager');
         }
         if ((int) $job['failed'] > 0) {
             /* translators: %s: number of files. */
@@ -499,7 +594,7 @@ trait Honeill_MDM_Disk_Clean
 
         $left = empty($job['finished']) ? max(1, (int) ($job['total'] ?? 0) - $moved - (int) $job['linked'] - (int) $job['failed']) : 0;
 
-        return array('left' => $left, 'count' => $moved - $before, 'type' => (int) $job['failed'] > 0 ? 'warning' : 'success', 'text' => $text);
+        return array('left' => $left, 'count' => $moved - $before, 'stalled' => false, 'type' => (int) $job['failed'] > 0 ? 'warning' : 'success', 'text' => $text);
     }
 
     public static function disk_clean_action(): void
@@ -522,7 +617,7 @@ trait Honeill_MDM_Disk_Clean
         if (!$result) {
             wp_send_json_error(array('message' => __('Nothing to clean up. Safe mode may be on (Settings).', 'honeill-media-duplicate-manager')), 400);
         }
-        wp_send_json_success(array('left' => $result['left'], 'count' => $result['count'], 'stalled' => false, 'type' => $result['type'], 'message' => $result['text']));
+        wp_send_json_success(array('left' => $result['left'], 'count' => $result['count'], 'stalled' => $result['stalled'], 'type' => $result['type'], 'message' => $result['text']));
     }
 
     /**

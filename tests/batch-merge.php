@@ -637,7 +637,13 @@ call('job_control', 'pause');
 update_option('honeill_mdm_delete_mode', 'repoint');
 call('job_control', 'resume');
 $job = $to_the_end();
+$says = static function (array $job, int $moved, int $stay): bool { $text = (string) call('job_view', $job)['text']; return strpos($text, "Copies moved to quarantine: {$moved} (") !== false && strpos($text, "{$stay} copies stay in the library, because Safe mode was switched on") !== false; };
+check('and says how many went and how many stay', $says($job, 1, 2), true);
 check('once Safe mode is switched on, the run it finds part-way moves nothing more to quarantine', array($job['state'], $job['merged'], $binned(), file_exists($uploads . '/2024/05/pair-1-0.jpg'), file_exists($uploads . '/2024/05/pair-2-0.jpg')), array('done', 1, 1, true, true));
+
+run_until(static function (?array $batch): bool { return ($batch['phase'] ?? '') === 'prime'; });
+update_option('honeill_mdm_delete_mode', 'repoint');
+check('the same when it had done nothing yet', $says($to_the_end(), 0, 3), true);
 
 // The other way round: a run confirmed with "no file is removed" keeps to that, whatever Settings says later.
 $pairs = run_until(static function (?array $batch): bool { return ($batch['phase'] ?? '') === 'prime'; }, 'repoint');

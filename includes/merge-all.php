@@ -193,6 +193,8 @@ trait Honeill_MDM_Merge_All
             foreach ($done['skipped'] as $reason => $n) {
                 $result['skipped'][$reason] = ($result['skipped'][$reason] ?? 0) + (int) $n;
             }
+            // Planned in Safe mode: these stay in the library, whatever the run was started with.
+            $result['stayed'] = ($result['stayed'] ?? 0) + ($group['delete_mode'] === 'delete' ? 0 : (int) $done['done']);
             $result['groups']++;
             $state['skip'][$key] = true;
             unset($batch['groups'][$key]);

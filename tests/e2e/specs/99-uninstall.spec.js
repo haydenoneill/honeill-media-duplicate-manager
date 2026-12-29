@@ -1,10 +1,10 @@
 // Runs last: uninstalling leaves nothing behind, and the whole run left no PHP error and reached no other site.
-// The same file in every Honeill plugin: what differs is in plugin.json.
+// The same file in every HONeill plugin: what differs is in plugin.json.
 const path = require( 'node:path' );
 const { test, expect, plugin, dir, wp, read, phpErrors } = require( '../support/site' );
 
 // Names the plugin stores things under: its prefix, the slug it used as a prefix at first, any others plugin.json gives
-// ("alsoStores"), and (when no other Honeill plugin is installed beside it) what all Honeill plugins share.
+// ("alsoStores"), and (when no other HONeill plugin is installed beside it) what all HONeill plugins share.
 const names = [ plugin.prefix + '_', plugin.slug.replace( /-/g, '_' ), ...( plugin.alsoStores || [] ), ...( plugin.companions.length ? [] : [ 'honeill_plugins_' ] ) ];
 const stored = () => JSON.parse( wp( 'eval-file', path.join( __dirname, '../leftovers.php' ), ...names ) );
 

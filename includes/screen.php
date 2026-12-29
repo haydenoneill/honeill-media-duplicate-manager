@@ -1,6 +1,6 @@
 <?php
 /**
- * Media → Honeill Media Duplicate Manager: the page, its notices and tabs, the Exact, Similar and Settings
+ * Media → HONeill Media Duplicate Manager: the page, its notices and tabs, the Exact, Similar and Settings
  * tabs, the scan forms, and the list of images a scan had to skip.
  */
 
@@ -21,9 +21,11 @@ trait Honeill_MDM_Screen
         if (!in_array($tab, self::TABS, true)) {
             $tab = 'overview';
         }
+        self::mend_cut_short();
+        self::find_tables();
 
         echo '<div class="wrap honeill-mdm-wrap honeill-mdm-page">';
-        echo '<h1>' . esc_html__('Honeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
+        echo '<h1>' . esc_html__('HONeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
         echo '<p class="honeill-mdm-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. This plugin is provided as is and with no warranty, as its GPL licence says.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_notices();
         self::render_copy_note($tab);
@@ -100,6 +102,12 @@ trait Honeill_MDM_Screen
         exit;
     }
 
+    /** A message is said once, and a scan started once: WordPress takes these out of the address once the page is open, so a refresh does neither again. @param mixed $names An array, unless another plugin's filter forgot to return it. */
+    public static function forget_notice($names): array
+    {
+        return array_merge((array) $names, array('honeill_mdm_notice', 'honeill_mdm_auto'));
+    }
+
     private static function render_notices(): void
     {
         $notice = self::get_key('honeill_mdm_notice');
@@ -115,18 +123,6 @@ trait Honeill_MDM_Screen
                 $type = in_array($message['type'], array('success', 'warning', 'error'), true) ? $message['type'] : 'info';
                 echo '<div class="notice notice-' . esc_attr($type) . ' is-dismissible"><p>' . esc_html((string) $message['text']) . '</p></div>';
             }
-            return;
-        }
-
-        if ($notice === 'merged' || $notice === 'repointed') {
-            $message = self::merge_result_message(
-                $notice === 'merged' ? 'delete' : 'repoint',
-                self::get_int('honeill_mdm_count'),
-                self::get_int('honeill_mdm_refs'),
-                self::decode_skipped(self::get_key('honeill_mdm_skipped')),
-                self::get_int('honeill_mdm_freed')
-            );
-            echo '<div class="notice notice-' . esc_attr($message['type']) . ' is-dismissible"><p>' . esc_html($message['text']) . '</p></div>';
             return;
         }
 
@@ -230,6 +226,9 @@ trait Honeill_MDM_Screen
             case 'stillused':
                 /* translators: %d: number of copies kept. */
                 return sprintf(_n('%d copy was kept because something may still show it that couldn\'t be moved to the master automatically (for example a theme or plugin setting that only has its number, or an ACF field while ACF is switched off). Its other references were moved. The Diagnostics tab says where it is used.', '%d copies were kept because something may still show them that couldn\'t be moved to the master automatically (for example a theme or plugin setting that only has their number, or an ACF field while ACF is switched off). Their other references were moved. The Diagnostics tab says where they are used.', $n, 'honeill-media-duplicate-manager'), $n);
+            case 'safemode':
+                /* translators: %d: number of copies kept. */
+                return sprintf(_n('%d copy stays in the library, because Safe mode was switched on before its turn. Its references were moved.', '%d copies stay in the library, because Safe mode was switched on before their turn. Their references were moved.', $n, 'honeill-media-duplicate-manager'), $n);
             case 'shared':
                 /* translators: %d: number of copies left alone. */
                 return sprintf(_n('%d item was left alone because it shares its file with another one in the media library (its translation, for example), so it isn\'t a copy.', '%d items were left alone because they share their file with another one in the media library (a translation, for example), so they aren\'t copies.', $n, 'honeill-media-duplicate-manager'), $n);
@@ -258,7 +257,7 @@ trait Honeill_MDM_Screen
             'help' => __('Help', 'honeill-media-duplicate-manager'),
         );
 
-        echo '<nav class="nav-tab-wrapper honeill-mdm-tabs" aria-label="' . esc_attr__('Honeill Media Duplicate Manager sections', 'honeill-media-duplicate-manager') . '">';
+        echo '<nav class="nav-tab-wrapper honeill-mdm-tabs" aria-label="' . esc_attr__('HONeill Media Duplicate Manager sections', 'honeill-media-duplicate-manager') . '">';
 
         foreach ($tabs as $slug => $label) {
             printf(
@@ -401,7 +400,7 @@ trait Honeill_MDM_Screen
 
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('Data', 'honeill-media-duplicate-manager') . '</h2>';
-        echo '<p>' . esc_html__('What the plugin keeps: scan results (fingerprints in a table that Honeill Media Duplicate Guard shares, and other results beside each attachment), these settings, the Clean-up Log, the quarantine folder and the diagnostics. Deleting the plugin removes all of it, including whatever is still in quarantine (the fingerprint table stays while Honeill Media Duplicate Guard is installed).', 'honeill-media-duplicate-manager') . '</p>';
+        echo '<p>' . esc_html__('What the plugin keeps: scan results (fingerprints in a table that HONeill Media Duplicate Guard shares, and other results beside each attachment), these settings, the Clean-up Log, the quarantine folder and the diagnostics. Deleting the plugin removes all of it, including whatever is still in quarantine (the fingerprint table stays while HONeill Media Duplicate Guard is installed).', 'honeill-media-duplicate-manager') . '</p>';
         echo '<h3>' . esc_html__('Usage statistics', 'honeill-media-duplicate-manager') . '</h3>';
         Honeill_MDM_Telemetry::render_setting();
         if (!empty($ignored)) {

@@ -37,6 +37,22 @@ trait Honeill_MDM_Helpers
      */
     public static function maybe_upgrade(): void
     {
+        if ((string) get_option(self::OPT_VERSION, '') === self::VERSION || !self::take_turn(0)) {
+            return; // done, or somebody is at it in another tab: if not, the next admin page sees to it
+        }
+        try {
+            // Whoever had the turn just now can have finished it since this request read its options.
+            foreach (array('alloptions', 'notoptions', self::OPT_VERSION, self::OPT_UNDO) as $cached) {
+                wp_cache_delete($cached, 'options');
+            }
+            self::upgrade();
+        } finally {
+            self::end_turn();
+        }
+    }
+
+    private static function upgrade(): void
+    {
         $stored = (string) get_option(self::OPT_VERSION, '');
         if ($stored === self::VERSION) {
             return;
@@ -61,11 +77,19 @@ trait Honeill_MDM_Helpers
         if (version_compare($stored, '1.3.0', '<')) {
             self::fingerprints_back_from_earlier();
         }
+        // 1.3.5: what earlier versions took off an image's records in other languages, and files that images still use.
+        foreach ($stored !== '' && version_compare($stored, '1.3.5', '<') ? array('mend_translations', 'mend_sizes') : array() as $mend) {
+            try {
+                call_user_func(array(__CLASS__, $mend));
+            } catch (\Throwable $e) { // a filter of another plugin's, for an image it can't cope with: that mustn't close the admin
+                Honeill_MDM_Logger::error('mend_stopped', __('Another plugin stopped the repair of images that an earlier version took files from. Its message is below.', 'honeill-media-duplicate-manager'), array('error' => $e->getMessage()));
+            }
+        }
         update_option(self::OPT_VERSION, self::VERSION);
     }
 
     /**
-     * Versions before 0.13 used generic honeill_ names that another Honeill plugin could also use. Move
+     * Versions before 0.13 used generic honeill_ names that another HONeill plugin could also use. Move
      * every setting and scan result to the plugin's own names; nothing is lost and nothing is re-scanned.
      */
     private static function migrate_legacy_names(): void

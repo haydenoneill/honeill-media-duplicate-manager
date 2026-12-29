@@ -1,5 +1,5 @@
 <?php
-// What PHPStan has to know about one plugin, so that phpstan.neon.dist can be the same file in every Honeill plugin,
+// What PHPStan has to know about one plugin, so that phpstan.neon.dist can be the same file in every HONeill plugin,
 // as this one is: the PHP to read the code as (the oldest the plugin supports, "requiresPhp" in
 // tests/e2e/plugin.json), and the functions of a companion plugin, declared in tests/companion-stubs.php by a plugin
 // that calls one.

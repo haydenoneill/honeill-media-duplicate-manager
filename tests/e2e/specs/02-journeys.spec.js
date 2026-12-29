@@ -1,11 +1,11 @@
-// What a site owner does with Honeill Media Duplicate Manager, from its readme, with images really uploaded: finds
+// What a site owner does with HONeill Media Duplicate Manager, from its readme, with images really uploaded: finds
 // copies, merges them in Safe mode and to quarantine, removes what nothing uses, and undoes it. The plugin takes files
 // away, so each journey compares everything the site stores, and every file, with what was there before. This file is
 // this plugin's own; the other specs are shared. It runs before them, so the screens they check have something on them.
 const crypto = require( 'node:crypto' );
 const fs = require( 'node:fs' );
 const path = require( 'node:path' );
-const { test, expect, plugin, dir, wp, signIn } = require( '../support/site' );
+const { test, expect, plugin, dir, url, wp, signIn } = require( '../support/site' );
 
 const uploads = path.join( dir, 'site/wp-content/uploads' );
 const tab = ( name ) => `/wp-admin/upload.php?page=${ plugin.slug }&tab=${ name }`;
@@ -287,7 +287,8 @@ test( 'Unused Media lists only what nothing uses, keeps what a page starts to sh
 	await page.goto( tab( 'unused' ) );
 	await page.getByRole( 'button', { name: 'Check all remaining' } ).click();
 	await says( page, 'Finished. Everything has been checked.' );
-	await expect( page.getByRole( 'heading', { name: '2 unused attachments' } ) ).toBeVisible();
+	// Nobody has pressed "Measure all" on the Overview tab yet: what is listed here is measured all the same.
+	await expect( page.getByRole( 'heading', { name: /^2 unused attachments, using [1-9]/ } ) ).toBeVisible();
 	await expect( row( page, 'poster.jpg' ) ).toHaveCount( 0 );
 	await page.getByLabel( 'Select leftover.jpg' ).check();
 	await page.getByLabel( 'Select spare.jpg' ).check();
@@ -296,16 +297,32 @@ test( 'Unused Media lists only what nothing uses, keeps what a page starts to sh
 	const before = site();
 	await agree( page, page.getByRole( 'button', { name: 'Delete selected' } ), 'Delete 2 selected attachment(s)?' );
 	await says( page, /1 unused attachment was moved to quarantine .+ 1 was kept because a reference to it was found\./ );
-	await expect( row( page, 'leftover.jpg' ) ).toHaveCount( 0 );
+	await expect( page.getByText( 'No unused attachments found.' ) ).toBeVisible();
 	expect( changesBesides( [ leftover ], before, site() ) ).toEqual( {} );
 	expect( await seen( browser, id ) ).toEqual( [ spare.medium, spare.thumbnail ] );
 
-	await page.reload();
 	const last = page.locator( '.honeill-mdm-undo' );
 	await expect( last ).toContainText( 'Last clean-up: leftover.jpg removed as unused' );
 	await agree( page, last.getByRole( 'button', { name: 'Undo' } ), 'Undo this clean-up?' );
 	await says( page, 'Undone. 1 attachment is back in the media library with its files.' );
 	expect( site() ).toEqual( before );
+} );
+
+test( 'the space of unused media says when it is only a part of it', async ( { page } ) => {
+	await upload( page, [ 'raft' ] );
+	wp( 'eval', `for ( $i = 0; $i < 60; $i++ ) { wp_insert_attachment( array( 'post_title' => 'Tide table', 'post_mime_type' => 'application/pdf' ), "2020/01/tide-$i.pdf" ); }` );
+	const note = page.getByRole( 'row', { name: /^Unused media / } ).getByText( 'Not everything has been measured yet' );
+	wp( 'honeill-mdm', 'scan', '--usage' );
+	await page.goto( tab( 'overview' ) );
+	await expect( note ).toBeVisible();
+	await page.goto( tab( 'unused' ) ); // the first 50 of them
+	await expect( page.getByRole( 'heading', { name: /^61 unused attachments, using at least [1-9]/ } ) ).toBeVisible();
+	wp( 'honeill-mdm', 'scan', '--disk' );
+	await page.reload();
+	await expect( page.getByRole( 'heading', { name: /^61 unused attachments, using [1-9]/ } ) ).toBeVisible();
+	await page.goto( tab( 'overview' ) );
+	await expect( page.getByRole( 'heading', { name: 'What could be freed' } ) ).toBeVisible();
+	await expect( note ).toHaveCount( 0 );
 } );
 
 /** Whether the page's own request to the server is for this AJAX action. */
@@ -315,7 +332,7 @@ const asksFor = ( action ) => ( request ) => ( request.postData() || '' ).includ
 async function mergeAll( page, groups ) {
 	wp( 'eval', "delete_option( 'honeill_mdm_job' );" ); // a run that a failed test left unfinished would be in the way
 	await page.goto( tab( 'exact' ) );
-	await agree( page, page.getByRole( 'button', { name: `Merge all ${ groups } groups using suggested masters` } ), 'Merge every exact duplicate group, on every page?' );
+	await agree( page, page.getByRole( 'button', { name: `Merge all ${ groups } ${ groups === 1 ? 'group' : 'groups' } using suggested masters` } ), 'Merge every exact duplicate group, on every page?' );
 	return page.locator( '.honeill-mdm-job' );
 }
 
@@ -385,6 +402,14 @@ test( 'a run paused part-way takes nothing until it is carried on, and then keep
 	await expect( run ).toContainText( 'Paused.' );
 	expect( site() ).toEqual( paused );
 
+	// What it has done can't be undone before it has finished, and the log says so.
+	await page.goto( tab( 'log' ) );
+	await page.getByRole( 'checkbox', { name: /^Tick: / } ).first().check();
+	await agree( page, page.getByRole( 'button', { name: 'Apply', exact: true } ), 'Do this to every ticked clean-up?' );
+	await says( page, '1 couldn\'t be undone: A "Merge all" run hasn\'t finished.' );
+	expect( site() ).toEqual( paused );
+	await page.goto( tab( 'exact' ) );
+
 	const id = addPage( 'Shown again', content( shown, copies[ 0 ].id ) );
 	const resumed = site();
 	fs.rmSync( slowServer );
@@ -393,6 +418,130 @@ test( 'a run paused part-way takes nothing until it is carried on, and then keep
 	await expect( run ).toContainText( /Groups merged: 2\. Copies moved to quarantine: 3 .+ 1 copy was kept because something may still show it/ );
 	expect( changesBesides( rest, resumed, site() ) ).toEqual( {} );
 	expect( await seen( browser, id ) ).toEqual( [ shown.medium, shown.thumbnail ] );
+} );
+
+test( 'a page saved while a run is at work keeps the picture it has just started to show', async ( { page, browser } ) => {
+	chooseQuarantine();
+	const [ fort, ...copies ] = await upload( page, [ 'fort', 'fort-2', 'fort-3', 'fort-4' ] );
+	addPage( 'Fort', content( fort, copies[ 0 ].id ) );
+	// The run has checked all three when the first of them goes. It then waits for as long as this file is there, and
+	// somebody saves a page.
+	fs.writeFileSync( slowServer, `<?php
+		define( 'DISABLE_WP_CRON', true );
+		add_action( 'trashed_post', static function () {
+			for ( $i = 0; $i < 600 && file_exists( __FILE__ ); $i++ ) {
+				usleep( 100000 );
+				clearstatcache();
+			}
+		} );
+	` );
+	const run = await mergeAll( page, 1 );
+	const gone = () => JSON.parse( wp( 'eval', `echo wp_json_encode( array_values( array_filter( array( ${ copies.map( ( { id } ) => id ) } ), static function ( $id ) { return get_post_status( $id ) === 'trash'; } ) ) );` ) );
+	await expect.poll( async () => gone().length, 'a copy has gone' ).toBe( 1 );
+	const shown = copies.find( ( { id } ) => ! gone().includes( id ) );
+	const id = addPage( 'Just saved', content( shown, copies[ 0 ].id ) );
+	fs.rmSync( slowServer );
+	await expect( run ).toContainText( 'Finished.' );
+	await expect( run ).toContainText( /Copies moved to quarantine: 2 .+ 1 copy was kept because something may still show it/ );
+	expect( gone() ).not.toContain( shown.id );
+	expect( await seen( browser, id ) ).toEqual( [ shown.medium, shown.thumbnail ] );
+} );
+
+test( 'a copy that a clean-up left half-way when its request died is back in the library later, and the clean-up can be undone', async ( { page, browser } ) => {
+	chooseQuarantine();
+	const [ kept, copy ] = await upload( page, [ 'wreck', 'wreck-copy' ] );
+	addPage( 'Wreck', content( kept, copy.id ) );
+	const id = useEverywhere( copy );
+	const before = site();
+	fs.writeFileSync( slowServer, "<?php add_action( 'wp_trash_post', static function () { exit; } );" );
+	wp( 'honeill-mdm', 'merge', '--exact', '--yes' );
+	fs.rmSync( slowServer );
+	const half = site();
+	expect( [ half[ 'file wreck-copy.jpg' ], half[ `post ${ copy.id } record` ] ], 'its files have gone, its record has not' ).toEqual( [ undefined, before[ `post ${ copy.id } record` ] ] );
+
+	await page.goto( tab( 'overview' ) );
+	expect( site(), 'the request could still be at work' ).toEqual( half );
+	wp( 'eval', 'global $wpdb; $wpdb->query( "UPDATE {$wpdb->prefix}honeill_mdm_cleanups SET created = created - INTERVAL 20 MINUTE" );' );
+	await page.goto( tab( 'overview' ) );
+	expect( changes( before, site() ) ).toEqual( changes( places( id, copy, copy.id ), places( id, kept, copy.id ) ) );
+
+	await page.goto( tab( 'log' ) );
+	await agree( page, row( page, 'wreck.jpg' ).getByRole( 'button', { name: 'Undo' } ), 'Undo this clean-up?' );
+	await says( page, 'Undone.' );
+	expect( site() ).toEqual( before );
+	expect( await seen( browser, id ) ).toContain( copy.medium );
+} );
+
+test( 'without the page\'s script, "Delete for good now" asks on a page of its own', async ( { page, browser } ) => {
+	chooseQuarantine();
+	await upload( page, [ 'lock', 'lock-copy' ] );
+	wp( 'honeill-mdm', 'merge', '--exact', '--yes' );
+	// One made in the last minute is left alone.
+	wp( 'eval', 'global $wpdb; $wpdb->query( "UPDATE {$wpdb->prefix}honeill_mdm_cleanups SET created = created - INTERVAL 2 MINUTE" );' );
+	const before = site();
+	const plain = await browser.newPage( { baseURL: url, javaScriptEnabled: false } );
+	await signIn( plain, 'administrator' );
+	const entry = row( plain, '1 copy merged into lock.jpg' );
+	for ( const answer of [ 'Cancel', 'Yes, go ahead' ] ) {
+		await plain.goto( tab( 'log' ) );
+		await entry.getByRole( 'button', { name: 'Delete for good now' } ).click();
+		await expect( plain.locator( 'body' ) ).toContainText( 'Delete what this clean-up put in quarantine for good, now? This cannot be undone.' );
+		expect( site(), 'nothing goes while it asks' ).toEqual( before );
+		await plain.getByText( answer, { exact: true } ).click();
+	}
+	await expect( entry ).toContainText( 'Deleted for good' );
+	await plain.close();
+} );
+
+test( 'in a low window what a merge did is in view, and nothing on the page is behind the times', async ( { page } ) => {
+	chooseQuarantine();
+	for ( const name of [ 'ferry', 'crane', 'winch' ] ) {
+		await upload( page, [ name, name + '-copy' ] );
+	}
+	wp( 'honeill-mdm', 'scan', '--exact' );
+	await page.setViewportSize( { width: 1280, height: 420 } );
+	const summary = page.locator( '.honeill-mdm-summary' );
+	const all = page.getByRole( 'button', { name: /^Merge all / } );
+	const last = page.locator( '.honeill-mdm-undo' );
+	const mergeOne = async () => {
+		const group = page.getByRole( 'region', { name: /^Exact copies of / } ).last();
+		await group.getByRole( 'button', { name: 'Tick all other copies' } ).click();
+		await agree( page, group.getByRole( 'button', { name: 'Merge ticked copies' } ), 'then the copies go to quarantine.' );
+		await says( page, '1 duplicate was merged and moved to quarantine.' );
+	};
+
+	await page.goto( tab( 'exact' ) );
+	await expect( summary ).toHaveText( 'Groups found: 3. Showing 1–3.' );
+	await mergeOne();
+	await expect( summary ).toHaveText( 'Groups found: 2.' );
+	await expect( all ).toHaveText( 'Merge all 2 groups using suggested masters' );
+
+	await page.reload();
+	await expect( last ).toContainText( 'Last clean-up: 1 copy merged into ' );
+	await mergeOne();
+	await expect( last, 'its button would undo the clean-up before this one' ).toHaveCount( 0 );
+	await expect( summary ).toHaveText( 'Groups found: 1.' );
+	await expect( all, 'one group has a button of its own' ).toHaveCount( 0 );
+} );
+
+test( 'an image that only WordPress\'s old Links screen shows is neither merged away nor called unused', async ( { page } ) => {
+	chooseQuarantine();
+	const [ kept, copy ] = await upload( page, [ 'badge', 'badge-copy' ] );
+	const [ button ] = await upload( page, [ 'button' ] );
+	addPage( 'Badge', content( kept, copy.id ) );
+	const link = wp( 'eval', `
+		update_option( 'link_manager_enabled', 1 );
+		require_once ABSPATH . 'wp-admin/includes/bookmark.php';
+		echo wp_insert_link( array( 'link_name' => 'Partner', 'link_url' => '${ copy.original }', 'link_image' => '${ button.medium }' ) );
+	` );
+	const before = site();
+	wp( 'honeill-mdm', 'merge', '--exact', '--yes' );
+	expect( changes( before, site() ) ).toEqual( {} );
+	await page.goto( tab( 'unused' ) );
+	await page.getByRole( 'button', { name: 'Check all remaining' } ).click();
+	await says( page, 'Finished. Everything has been checked.' );
+	await expect( page.getByRole( 'heading', { name: 'unused attachment' } ) ).toHaveCount( 0 );
+	wp( 'eval', `wp_delete_link( ${ link } ); update_option( 'link_manager_enabled', 0 );` );
 } );
 
 test( 'what has had its time in quarantine is deleted for good, and nothing else with it', async ( { page } ) => {
@@ -455,6 +604,8 @@ test( 'settings are kept', async ( { page } ) => {
 
 test( 'imported thumbnails and stray files go, but not what an image or a page still needs, and come back', async ( { page } ) => {
 	chooseQuarantine();
+	await upload( page, [ 'oar', 'oar-copy' ] );
+	wp( 'honeill-mdm', 'merge', '--exact', '--yes' );
 	const [ boat ] = await upload( page, [ 'boat', 'boat-copy' ] );
 	await upload( page, [ 'boat-small' ], { seed: 'boat', width: 600, height: 400 } );
 	// What an import leaves behind: a size of an image with a record of its own, and files that have none.
@@ -471,9 +622,13 @@ test( 'imported thumbnails and stray files go, but not what an image or a page s
 	await expect( page.getByRole( 'region', { name: 'Images similar to boat.jpg' } ) ).toContainText( 'Same image, different size' );
 
 	await page.goto( tab( 'thumbnails' ) );
+	const last = page.locator( '.honeill-mdm-undo' );
+	await expect( last ).toContainText( 'Last clean-up: 1 copy merged into oar' );
 	const family = page.getByRole( 'region', { name: 'Original: boat.jpg' } );
 	await agree( page, family.getByRole( 'button', { name: 'Delete these records and the files nothing needs' } ), 'Files that the original still uses as its own resized copies are kept.' );
 	await says( page, '1 thumbnail record was deleted. 0 files were moved to quarantine' );
+	await expect( last ).toHaveCount( 0 );
+	await expect( page.locator( '.honeill-mdm-bulk__intro' ) ).toHaveText( 'Regenerate missing image details first, then delete the thumbnail records.' );
 
 	await page.goto( tab( 'disk' ) );
 	const answer = page.waitForResponse( ( response ) => asksFor( 'honeill_mdm_disk_clean' )( response.request() ) );

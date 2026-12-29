@@ -1,5 +1,5 @@
 // Each of the plugin's screens: it opens, shows no error, passes automated accessibility checks, can be used
-// from the keyboard and fits a small screen. The same file in every Honeill plugin: what differs is in plugin.json.
+// from the keyboard and fits a small screen. The same file in every HONeill plugin: what differs is in plugin.json.
 const AxeBuilder = require( '@axe-core/playwright' ).default;
 const { test, expect, plugin, wp, phpErrorText, signIn } = require( '../support/site' );
 

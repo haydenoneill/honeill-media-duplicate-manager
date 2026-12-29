@@ -124,6 +124,9 @@
 				return;
 			}
 			form.honeillMdmAgreed = true;
+			if (!form.elements.asked) {
+				form.insertAdjacentHTML('beforeend', '<input type="hidden" name="asked" value="1">'); // so that the server doesn't ask again
+			}
 			if (typeof form.requestSubmit === 'function') {
 				form.requestSubmit(button && button.form === form ? button : undefined);
 			} else {
@@ -190,7 +193,15 @@
 			box.remove();
 		});
 		box.appendChild(close);
-		wrap.insertBefore(box, wrap.querySelector('.honeill-mdm-tabs'));
+		// In a low window the message can't stay in view at the top without covering what has the focus (admin.css), so
+		// it goes right above that instead.
+		var at = window.matchMedia('(max-height: 499px)').matches && document.activeElement ? document.activeElement.closest('.honeill-mdm-group, .honeill-mdm-bulk, .honeill-mdm-panel') : null;
+		if (at && wrap.contains(at)) {
+			at.parentNode.insertBefore(box, at);
+			box.scrollIntoView({ block: 'nearest' });
+		} else {
+			wrap.insertBefore(box, wrap.querySelector('.honeill-mdm-tabs'));
+		}
 	}
 
 	function post(action, data) {
@@ -225,12 +236,38 @@
 			});
 	}
 
+	// A clean-up made without loading the page again is newer than the "Last clean-up" at the top of the page, whose
+	// Undo button would undo the older one.
+	function forgetLastCleanup() {
+		var last = document.querySelector('.honeill-mdm-undo');
+		if (last) {
+			last.remove();
+		}
+	}
+
 	function removeGroup(section) {
 		if (!section) {
 			return;
 		}
 		var next = section.nextElementSibling;
+		var found = document.querySelector('.honeill-mdm-found');
+		var all = document.querySelector('.honeill-mdm-bulk .honeill-mdm-job-start button');
 		section.remove();
+		document.querySelectorAll('.honeill-mdm-as-loaded').forEach(function (part) {
+			part.remove();
+		});
+		if (found) {
+			var left = Math.max(0, parseInt(found.textContent, 10) - 1);
+			found.textContent = left;
+			// "Merge all 3 groups": only the exact groups' button has a number. One group needs no more than its own button.
+			if (all && /\d/.test(all.textContent)) {
+				if (left > 1) {
+					all.textContent = all.textContent.replace(/\d+/, left);
+				} else {
+					all.closest('form').remove();
+				}
+			}
+		}
 		var target = next && next.classList.contains('honeill-mdm-group') ? next.querySelector('h2') : document.querySelector('.honeill-mdm-bulk');
 		if (target) {
 			target.setAttribute('tabindex', '-1');
@@ -381,6 +418,9 @@
 				}
 				if (box) {
 					box.textContent = '';
+				}
+				if (result.done > 0 || result.refs > 0) {
+					forgetLastCleanup();
 				}
 				if (result.done > 0) {
 					removeGroup(form.closest('.honeill-mdm-group'));
@@ -739,7 +779,7 @@
 	}
 
 	// What assets/admin-runs.js shares with this file.
-	window.honeillMdmUi = { L: L, t: t, format: format, newRun: newRun, speak: speak, ask: ask, disable: disable, notice: notice, post: post, humanBytes: humanBytes, removeGroup: removeGroup };
+	window.honeillMdmUi = { L: L, t: t, format: format, newRun: newRun, speak: speak, ask: ask, disable: disable, notice: notice, post: post, humanBytes: humanBytes, forgetLastCleanup: forgetLastCleanup, removeGroup: removeGroup };
 
 	document.addEventListener('DOMContentLoaded', function () {
 		document.querySelectorAll('.honeill-mdm-merge-form').forEach(initMergeForm);

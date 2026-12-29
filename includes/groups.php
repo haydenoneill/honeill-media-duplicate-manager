@@ -170,7 +170,40 @@ trait Honeill_MDM_Groups
      */
     private static function without_twins(array $ids): array
     {
-        return array_values(array_diff($ids, array_slice(array_intersect($ids, array_keys(self::file_twins() ?? array())), 1)));
+        $twins = self::file_twins() ?? array();
+        $found = false;
+
+        return array_values(array_filter($ids, static function (int $id) use ($twins, &$found): bool {
+            $extra = $found && isset($twins[$id]);
+            $found = $found || isset($twins[$id]);
+
+            return !$extra;
+        }));
+    }
+
+    /**
+     * A group as one for each language. On such a site a gallery can show only the images in its page's language, so a
+     * copy that is merged into a record in another one goes missing there.
+     *
+     * @param int[] $ids
+     * @return array<string,int[]>
+     */
+    private static function by_language(array $ids): array
+    {
+        // Most groups on such a site are one file with a record in each language: there is nothing to merge in those, and
+        // asking for the language of every image in the library takes minutes on a big one.
+        if (count(self::without_twins($ids)) < 2) {
+            return array();
+        }
+        if (function_exists('pll_get_post_language')) {
+            update_object_term_cache($ids, 'attachment'); // one query for the group, not one for each image
+        }
+        $groups = array();
+        foreach ($ids as $id) {
+            $groups[Honeill_MDM_Fingerprints::language($id)][] = $id;
+        }
+
+        return $groups;
     }
 
     private static function get_exact_duplicate_groups(): array
@@ -185,7 +218,7 @@ trait Honeill_MDM_Groups
         // Avoid GROUP_CONCAT truncation when an image has very many copies.
         $wpdb->query('SET SESSION group_concat_max_len = 1000000');
 
-        // Rows are a cache shared with Honeill Media Duplicate Guard: only images in the library (not in the
+        // Rows are a cache shared with HONeill Media Duplicate Guard: only images in the library (not in the
         // bin or quarantine) and not excluded here can be in a group.
         $rows = $wpdb->get_results(
             "SELECT f.sha256 AS hash, GROUP_CONCAT(f.attachment_id ORDER BY f.attachment_id) AS ids, COUNT(*) AS total
@@ -204,12 +237,17 @@ trait Honeill_MDM_Groups
         self::file_twins(true);
 
         foreach ($rows as $row) {
-            $signature = 'sha:' . $row->hash;
-            $ids = self::without_twins(array_map('absint', explode(',', $row->ids)));
-            if (count($ids) < 2 || isset($ignored[$signature]) || self::is_dismissed($ids, $dismissed)) {
-                continue;
+            foreach (self::by_language(array_map('absint', explode(',', $row->ids))) as $language => $ids) {
+                $signature = 'sha:' . $row->hash;
+                $ids = self::without_twins($ids);
+                if (count($ids) < 2 || isset($ignored[$signature]) || self::is_dismissed($ids, $dismissed)) {
+                    continue;
+                }
+                $signature .= $language === '' ? '' : ':' . $language;
+                if (!isset($ignored[$signature])) {
+                    $groups[$signature] = $ids;
+                }
             }
-            $groups[$signature] = $ids;
         }
 
         return $groups;
@@ -267,16 +305,18 @@ trait Honeill_MDM_Groups
         $groups = array();
         self::file_twins(true);
 
-        foreach ($clusters as $ids) {
-            $ids = self::without_twins(self::drop_cropped_files($ids));
-            if (count($ids) < 2) {
-                continue;
+        foreach ($clusters as $cluster) {
+            foreach (self::by_language(self::drop_cropped_files($cluster)) as $ids) {
+                $ids = self::without_twins($ids);
+                if (count($ids) < 2) {
+                    continue;
+                }
+                $signature = self::similar_signature($ids);
+                if (isset($ignored[$signature]) || self::is_dismissed($ids, $dismissed)) {
+                    continue;
+                }
+                $groups[$signature] = $ids;
             }
-            $signature = self::similar_signature($ids);
-            if (isset($ignored[$signature]) || self::is_dismissed($ids, $dismissed)) {
-                continue;
-            }
-            $groups[$signature] = $ids;
         }
 
         return $groups;

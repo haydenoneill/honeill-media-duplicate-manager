@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Guards on what this public repository holds and what it ships. tests/check.sh and CI both run this file.
-# The same file in every Honeill plugin: what ships is listed in tests/ships.txt.
+# The same file in every HONeill plugin: what ships is listed in tests/ships.txt.
 #
 #   1. No file is named like a confidential document, an environment file, a database export or a private key.
 #      It reads names, not contents. A reviewed exception goes in GUARD_ALLOW (an extended regular expression
@@ -11,9 +11,10 @@
 #   4. The version is the same in the plugin's header, its version constant and "Stable tag" in readme.txt.
 #   5. Every shipped PHP file starts with the ABSPATH guard, which WordPress.org's Plugin Check insists on. It leaves out
 #      uninstall.php, which has its own, and libraries.
+#   6. In normal text the name is written HONeill. Code names, slugs and addresses keep their spelling.
 #
-# The first three read the folder as it is now: the files Git tracks and the ones it would add, never what .gitignore
-# leaves out.
+# The first three and the last read the folder as it is now: the files Git tracks and the ones it would add, never what
+# .gitignore leaves out.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 export LC_ALL=C
@@ -77,6 +78,15 @@ if [ -n "$hits" ]; then
     failed=1
 else
     echo 'ok   every shipped PHP file has the ABSPATH guard'
+fi
+
+hits=$(git grep --untracked -nIE '(^|[^-])Honei[l]l([^_\\[:alnum:]]|$)' -- . | cut -d: -f1,2)
+if [ -n "$hits" ]; then
+    echo 'FAIL the name is written HONeill in normal text. Only code names, slugs and addresses are spelled another way:'
+    echo "$hits" | sed 's/^/     /'
+    failed=1
+else
+    echo 'ok   the name is written HONeill in normal text'
 fi
 
 exit $failed

@@ -1,5 +1,5 @@
 // The plugin is active as it ships, and WordPress has nothing to complain about.
-// The same file in every Honeill plugin: what differs is in plugin.json.
+// The same file in every HONeill plugin: what differs is in plugin.json.
 const fs = require( 'node:fs' );
 const path = require( 'node:path' );
 const { test, expect, plugin, dir, wp, read, phpErrors, signIn } = require( '../support/site' );

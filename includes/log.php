@@ -24,7 +24,7 @@ trait Honeill_MDM_Log
 
     private static function log_ready(): bool
     {
-        return get_option(self::OPT_LOG_DB) === self::LOG_DB_VERSION;
+        return (string) get_option(self::OPT_LOG_DB, '') !== '';
     }
 
     /**
@@ -33,7 +33,7 @@ trait Honeill_MDM_Log
      */
     private static function install_log(): void
     {
-        if (self::log_ready()) {
+        if (get_option(self::OPT_LOG_DB) === self::LOG_DB_VERSION) {
             return;
         }
         global $wpdb;
@@ -72,7 +72,8 @@ trait Honeill_MDM_Log
   data longtext,
   PRIMARY KEY  (id),
   KEY cleanup_id (cleanup_id),
-  KEY object (kind,object_id)
+  KEY object (kind,object_id),
+  KEY place (place)
 ) {$collate};",
         ));
 
@@ -85,6 +86,33 @@ trait Honeill_MDM_Log
             }
         }
         update_option(self::OPT_LOG_DB, self::LOG_DB_VERSION);
+    }
+
+    /** Tables that have gone although the options say that they are there (a partial restore can do that) are made again, empty. */
+    private static function find_tables(): void
+    {
+        global $wpdb;
+
+        $lost = Honeill_MDM_Fingerprints::lost() && Honeill_MDM_Fingerprints::install();
+        foreach (self::log_ready() ? array(self::log_table(), self::parts_table()) : array() as $table) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- whether the plugin's own table is there now.
+            if (!$wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) && $wpdb->last_error === '') {
+                delete_option(self::OPT_LOG_DB);
+                self::install_log();
+                $lost = true;
+                // Its numbers go on from those that the other table still knows, or a new clean-up would get the parts of an old one.
+                $last = (int) $wpdb->get_var('SELECT MAX(cleanup_id) FROM ' . self::parts_table()); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- the plugin's own table; no input.
+                if ($last > 0 && !self::get_entry($last)) {
+                    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- as above: a row that takes the number, and goes again.
+                    $wpdb->insert(self::log_table(), array('id' => $last, 'created' => self::log_time(time()), 'expires' => self::log_time(time())));
+                    $wpdb->delete(self::log_table(), array('id' => $last));
+                    // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                }
+            }
+        }
+        if ($lost) {
+            Honeill_MDM_Logger::warning('tables_lost', __('A database table of the plugin\'s was gone, so it was made again, empty. Scan the library again. If it was the Clean-up Log\'s, what was in quarantine can no longer be put back from here.', 'honeill-media-duplicate-manager'));
+        }
     }
 
     /** A time as the log stores it: UTC. */
@@ -246,6 +274,24 @@ trait Honeill_MDM_Log
         return true;
     }
 
+    /**
+     * The turn, for what moves references or needs them to stay where they were looked up: not while a "Merge all" run is
+     * between two steps either, as the next one goes by what it has counted. Whoever has the turn already has asked.
+     */
+    private static function take_quiet_turn(): bool
+    {
+        $inside = self::$turns > 0;
+        if (!self::take_turn()) {
+            return false;
+        }
+        if (!$inside && self::merge_run_busy()) {
+            self::end_turn();
+            return false;
+        }
+
+        return true;
+    }
+
     /** Let the next one in. Nothing happens when the turn wasn't given. */
     private static function end_turn(): void
     {
@@ -269,7 +315,9 @@ trait Honeill_MDM_Log
     /** What is said when the turn wasn't given. */
     private static function turn_text(): string
     {
-        return __('A merge or another clean-up is at work at the moment. Wait until it has finished, then try again. Nothing was changed.', 'honeill-media-duplicate-manager');
+        return self::merge_run_busy()
+            ? __('A "Merge all" run hasn\'t finished. Wait for it or cancel it, then try again. Nothing was changed.', 'honeill-media-duplicate-manager')
+            : __('A merge or another clean-up is at work at the moment. Wait until it has finished, then try again. Nothing was changed.', 'honeill-media-duplicate-manager');
     }
 
     /** The newest row this entry has about a copy, or null: a step cut short may have got that far. */
@@ -284,25 +332,86 @@ trait Honeill_MDM_Log
         return $part ?: null;
     }
 
-    /** Add to an entry's totals as each copy is finished, so they are right even if the request is cut short. */
+    /**
+     * Add to an entry's totals as each copy is finished, so they are right even if the request is cut short. Files that have
+     * left the entry again are taken off, but never more of them than it had counted.
+     */
     private static function bump_entry(int $entry, int $copies, int $files, int $refs, int $bytes): void
     {
         global $wpdb;
 
         $table = self::log_table();
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, named from the site prefix; values are prepared.
-        $wpdb->query($wpdb->prepare("UPDATE {$table} SET copies = copies + %d, files = files + %d, refs = refs + %d, bytes = bytes + %d WHERE id = %d", $copies, $files, $refs, $bytes, $entry));
+        $wpdb->query($wpdb->prepare("UPDATE {$table} SET copies = copies + %d, files = GREATEST(CAST(files AS SIGNED) + %d, 0), refs = refs + %d, bytes = GREATEST(CAST(bytes AS SIGNED) + %d, 0) WHERE id = %d", $copies, $files, $refs, $bytes, $entry));
     }
 
-    /** Whether an entry counts fewer copies than it holds: a step was cut short between holding a copy and counting it. */
-    private static function entry_short(int $entry): bool
+    /**
+     * Raise entries' totals to what their parts add up to. A part is written before anything moves, so where a request was
+     * cut short, the parts know of more than had been counted by then. A held part's summary has a line for each file, and
+     * neither an image's details (its text, or the list of its sizes) nor what a merge left in the library was counted.
+     *
+     * @param string $which SQL that says which entries, made by the caller and never from input.
+     */
+    private static function count_parts(string $which): void
     {
         global $wpdb;
 
         $table = self::log_table();
+        $of = 'FROM ' . self::parts_table() . " p WHERE p.cleanup_id = {$table}.id";
+        $gone = "{$of} AND p.kind IN ('attachment', 'file') AND p.state IN ('held', 'deleted')";
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; no input.
+        $wpdb->query("UPDATE {$table} SET
+            copies = GREATEST(copies, (SELECT COUNT(*) {$of} AND p.kind = 'attachment' AND ((type = 'repoint' AND p.state = 'kept') OR (type <> 'repoint' AND p.state IN ('held', 'deleted'))))),
+            files = GREATEST(files, (SELECT COALESCE(SUM(1 + LENGTH(p.summary) - LENGTH(REPLACE(p.summary, CHAR(10), ''))), 0) {$gone} AND p.summary <> '')),
+            refs = GREATEST(refs, (SELECT COUNT(*) {$of} AND p.kind = 'change' AND p.place NOT IN ('alt', 'fields', 'postmeta:_wp_attachment_metadata'))),
+            bytes = GREATEST(bytes, (SELECT COALESCE(SUM(p.bytes), 0) {$gone}))
+            WHERE {$which}");
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+    }
+
+    /**
+     * Put right what a request that died part-way left behind: a copy whose files had moved while its record was still in
+     * the library, where it shows as a broken image, goes back as it was; one that had just reached the bin comes off
+     * WordPress's own emptying of it (bin_attachment()); and the totals are worked out again. Only what is a quarter of an
+     * hour old, so that nobody can still be at work on it; a run that hasn't finished sees to its own.
+     *
+     * @param bool $all Every entry that can still be undone, with the totals of the last week's (the daily job), or the
+     *                  newest 20, with the totals of what was mended (each time the screen opens).
+     */
+    private static function mend_cut_short(bool $all = false): void
+    {
+        global $wpdb;
+
+        if (!self::log_ready() || self::merge_run_busy() || !self::take_turn(0)) {
+            return;
+        }
+        $table = self::log_table();
         $parts = self::parts_table();
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; values are prepared.
-        return (bool) $wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$table} c WHERE c.id = %d AND c.copies < (SELECT COUNT(*) FROM {$parts} p WHERE p.cleanup_id = c.id AND p.kind = 'attachment' AND p.state = 'held')", $entry));
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix; values are prepared.
+        $which = $wpdb->prepare("state = 'active' AND created < %s AND id > %d", self::log_time(time() - 15 * MINUTE_IN_SECONDS), $all ? 0 : (int) $wpdb->get_var("SELECT MAX(id) FROM {$table}") - 20);
+        $half = (array) $wpdb->get_results("SELECT p.* FROM {$parts} p INNER JOIN {$wpdb->posts} o ON o.ID = p.object_id WHERE p.kind = 'attachment' AND p.state = 'held' AND o.post_status <> 'trash' AND p.cleanup_id IN (SELECT id FROM {$table} WHERE {$which}) ORDER BY p.id ASC LIMIT 50");
+        $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE meta_key = '_wp_trash_meta_time' AND post_id IN (SELECT object_id FROM {$parts} WHERE kind = 'attachment' AND state = 'held')");
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $mended = array();
+        foreach ($half as $part) {
+            $id = (int) $part->object_id;
+            if (self::restore_item($part, false) === '') {
+                self::drop_part((int) $part->id);
+                self::add_part((int) $part->cleanup_id, 'attachment', 'kept', $id, (string) $part->place, 0, '', array('orphan' => !file_exists((string) get_attached_file($id))));
+                self::discard_if_empty((int) $part->cleanup_id);
+                $mended[$id] = (int) $part->cleanup_id;
+            }
+        }
+        if ($all) {
+            self::count_parts($wpdb->prepare("state = 'active' AND created BETWEEN %s AND %s", self::log_time(time() - WEEK_IN_SECONDS), self::log_time(time() - DAY_IN_SECONDS)));
+        }
+        if ($mended) {
+            self::count_parts('id IN (' . implode(',', $mended) . ')');
+        }
+        self::end_turn();
+        if ($mended) {
+            Honeill_MDM_Logger::warning('mended', __('A clean-up was stopped part-way, with copies half-way into quarantine. They have been put back in the library.', 'honeill-media-duplicate-manager'), array('attachments' => array_keys($mended)));
+        }
     }
 
     /** An entry with nothing to undo (copies left in the library with no reference moved) isn't worth keeping. */
@@ -539,10 +648,11 @@ trait Honeill_MDM_Log
     /** Undo one clean-up, once whatever is at work on it has finished (put_back()). @return array{type:string,text:string,done:bool} */
     private static function undo_entry(int $id): array
     {
-        if (!self::take_turn()) {
+        if (!self::take_quiet_turn()) {
             return array('type' => 'warning', 'text' => self::turn_text(), 'done' => false);
         }
         try {
+            self::forget_file_pass();
             return self::put_back($id);
         } finally {
             self::end_turn();
@@ -567,7 +677,7 @@ trait Honeill_MDM_Log
             return array('type' => 'warning', 'text' => __('That clean-up can no longer be undone.', 'honeill-media-duplicate-manager'), 'done' => false);
         }
         if ((string) $entry->run !== '' && self::merge_run_busy((string) $entry->run)) {
-            return array('type' => 'warning', 'text' => __('The "Merge all" run that made that clean-up hasn\'t finished. Wait for it or cancel it, then try again. Nothing was changed.', 'honeill-media-duplicate-manager'), 'done' => false);
+            return array('type' => 'warning', 'text' => self::turn_text(), 'done' => false);
         }
 
         $parts = self::get_parts($id);
@@ -603,7 +713,10 @@ trait Honeill_MDM_Log
                 $there = $part->state !== 'deleted' && (!empty(self::part_data($part)['orphan']) || file_exists((string) get_attached_file((int) $part->object_id)));
             }
             if (!$there) {
-                return array('type' => 'error', 'text' => __('That clean-up can\'t be undone because one of its images, or its file, has since been deleted for good. Nothing was changed.', 'honeill-media-duplicate-manager'), 'done' => false);
+                $other = self::get_entry((int) (self::held_parts_of((int) $part->object_id)[0]->cleanup_id ?? 0));
+                /* translators: %s: the name of an image. */
+                $later = $other && (int) $other->id !== $id ? sprintf(__('That clean-up can\'t be undone yet, because a later one (%s) put one of its images in quarantine. Undo that one first. Nothing was changed.', 'honeill-media-duplicate-manager'), (string) $other->label) : '';
+                return array('type' => 'error', 'text' => $later ?: __('That clean-up can\'t be undone because one of its images, or its file, has since been deleted for good. Nothing was changed.', 'honeill-media-duplicate-manager'), 'done' => false);
             }
         }
         foreach ($held as $part) {

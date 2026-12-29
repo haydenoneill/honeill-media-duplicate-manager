@@ -1,5 +1,5 @@
 // What every spec shares: where the test site is, WP-CLI, signing in, and what counts as an error or a refusal.
-// The same file in every Honeill plugin.
+// The same file in every HONeill plugin.
 const { execFileSync } = require( 'node:child_process' );
 const fs = require( 'node:fs' );
 const os = require( 'node:os' );

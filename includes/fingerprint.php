@@ -1,6 +1,6 @@
 <?php
 /**
- * Fingerprints: since 1.3.0 they live in the table this plugin shares with Honeill Media Duplicate Guard
+ * Fingerprints: since 1.3.0 they live in the table this plugin shares with HONeill Media Duplicate Guard
  * (includes/fingerprints.php, Honeill_MDM_Fingerprints). This trait moves what earlier versions kept in
  * post meta into it, and keeps the 1.2.0 Public API.
  *
@@ -81,7 +81,7 @@ trait Honeill_MDM_Fingerprint
      */
     private static function move_fingerprints(float $seconds): bool
     {
-        // Not before an admin page has run maybe_upgrade() (the 0.13 rename among it), or keys renamed after
+        // Not before maybe_upgrade() has run (the 0.13 rename among it), or keys renamed after
         // the move would never be moved.
         if ((string) get_option(self::OPT_VERSION, '') !== self::VERSION) {
             return false;

@@ -52,13 +52,31 @@ final class Stub_WPDB
     public $usermeta = 'wp_usermeta';
     public $options = 'wp_options';
     public $prefix = 'wp_';
+    public $term_taxonomy = 'wp_term_taxonomy';
+    public $term_relationships = 'wp_term_relationships';
     public $updates = array();
     public $queries = array();
     public function prepare($sql, ...$args) { return array($sql, $args); }
-    public function update($table, $data, $where) { $this->updates[] = array($table, $data, $where); return 1; }
+    /** A setting is only changed while it still has the value that $where names, as the database does it. */
+    public function update($table, $data, $where)
+    {
+        $this->updates[] = array($table, $data, $where);
+        if ($table === $this->options) {
+            $name = $where['option_name'];
+            if (serialize($GLOBALS['stub']['options'][$name] ?? null) !== $where['option_value']) {
+                return 0;
+            }
+            $GLOBALS['stub']['options'][$name] = unserialize($data['option_value']);
+        }
+        return 1;
+    }
     public function query($sql) { $this->queries[] = $sql; return 0; }
+    public function suppress_errors($on = true) { return false; }
     public function get_var($query)
     {
+        if (is_array($query) && strpos($query[0], '_LOCK(') !== false) {
+            return $GLOBALS['stub']['turn'] ?? '1';
+        }
         $relative = $query[1][0];
         return in_array($relative, $GLOBALS['stub']['attached_files'], true) ? 1 : null;
     }
@@ -93,13 +111,14 @@ $GLOBALS['stub']['options'] = array();
 $GLOBALS['stub']['actions'] = array();
 $GLOBALS['stub']['logged'] = array();
 // The clean-up log's tables are taken as made here: tests/quarantine.php is where they really are.
-function get_option($k, $d = false) { return $k === 'honeill_mdm_cleanup_db' && empty($GLOBALS['stub']['no_log']) ? '1' : ($GLOBALS['stub']['options'][$k] ?? $d); }
+function get_option($k, $d = false) { return $k === 'honeill_mdm_cleanup_db' && empty($GLOBALS['stub']['no_log']) ? (new ReflectionClassConstant('Honeill_MDM', 'LOG_DB_VERSION'))->getValue() : ($GLOBALS['stub']['options'][$k] ?? $d); }
 function update_option($k, $v, $autoload = null) { $GLOBALS['stub']['options'][$k] = $v; return true; }
 function add_option($k, $v, $deprecated = '', $autoload = null) { if (!isset($GLOBALS['stub']['options'][$k])) { $GLOBALS['stub']['options'][$k] = $v; } return true; }
 function delete_option($k) { unset($GLOBALS['stub']['options'][$k]); return true; }
 function delete_transient($k) { return true; }
 function wp_using_ext_object_cache() { return false; }
 function do_action($hook, ...$args) { $GLOBALS['stub']['actions'][] = array_merge(array($hook), $args); }
+function apply_filters($hook, $value, ...$args) { return $value; }
 function get_current_user_id() { return 7; }
 
 final class Honeill_MDM_Logger
@@ -735,15 +754,6 @@ $hidden = static function (string $image) use ($row): bool {
 check('a link in an object\'s protected property counts as a use, and another image\'s doesn\'t', array($hidden('https://example.test/wp-content/uploads/a/photo-1.jpg'), $hidden('https://example.test/wp-content/uploads/a/photo-19.jpg')), array(true, false));
 check('but isn\'t rewritten', call('meta_row_rewrite', 'wp_options', 'slider', null, $row('https://example.test/wp-content/uploads/a/photo-1.jpg'), $url_map, 12, 99), null);
 
-// Deleting an attachment never takes another attachment's file with it.
-$GLOBALS['stub']['meta'][40] = array('_wp_attached_file' => '2020/01/photo.jpg', '_wp_attachment_backup_sizes' => array('full-orig' => array('file' => 'photo-150x150.jpg'), 'x' => array('file' => 'photo-e1.jpg')));
-$GLOBALS['stub']['metadata'][40] = array('file' => '2020/01/photo.jpg', 'sizes' => array('medium' => array('file' => 'photo-300x200.jpg'), 'thumbnail' => array('file' => 'photo-150x150.jpg')), 'original_image' => 'photo-orig.jpg');
-$GLOBALS['stub']['attached_files'] = array('2020/01/photo-300x200.jpg', '2020/01/photo-150x150.jpg');
-call('release_shared_files', 40);
-check('sizes that are other attachments\' files are released', array_keys($GLOBALS['stub']['metadata'][40]['sizes']), array());
-check('the original stays when it isn\'t shared', $GLOBALS['stub']['metadata'][40]['original_image'], 'photo-orig.jpg');
-check('shared backup files are released too', array_keys($GLOBALS['stub']['meta'][40]['_wp_attachment_backup_sizes']), array('x'));
-
 // Skip reasons survive the redirect.
 check('"still used" survives the redirect', call('decode_skipped', call('encode_skipped', array('stillused' => 2))), array('stillused' => 2));
 
@@ -751,6 +761,10 @@ check('"still used" survives the redirect', call('decode_skipped', call('encode_
 define('MINUTE_IN_SECONDS', 60);
 $GLOBALS['stub']['options'] = array();
 check('with no choice saved, the mode is safe mode', call('get_delete_mode'), 'repoint');
+$GLOBALS['stub']['turn'] = '0';
+Honeill_MDM::maybe_upgrade();
+unset($GLOBALS['stub']['turn']);
+check('the upgrade runs in one tab at a time: another leaves it alone', get_option('honeill_mdm_version', 'none'), 'none');
 Honeill_MDM::maybe_upgrade();
 check('a new install starts in safe mode', get_option('honeill_mdm_delete_mode'), 'repoint');
 $GLOBALS['stub']['options'] = array('honeill_mdm_cleanup_history' => array());
@@ -856,8 +870,15 @@ $GLOBALS['stub']['options']['honeill_mdm_undo'] = array(array('time' => 1000, 'u
 $export = Honeill_MDM::export_personal_data('sam@example.com');
 check('export lists only the clean-ups that person ran', array(count($export['data']), $export['data'][0]['data'][1]['value'], $export['done']), array(1, 'merge', true));
 check('export for someone without an account is empty', Honeill_MDM::export_personal_data('nobody@example.com')['data'], array());
+$GLOBALS['stub']['options']['honeill_mdm_job'] = array('kind' => 'merge', 'state' => 'running', 'user' => 7, 'merged' => 4);
+$running = Honeill_MDM::erase_personal_data('sam@example.com');
+check('a run that is still going keeps their ID, which it works under, and the answer says so', array($running['items_retained'], count($running['messages']), get_option('honeill_mdm_job')['user']), array(true, 1, 7));
+$GLOBALS['stub']['options']['honeill_mdm_cleanup_history'][0]['user'] = 7;
+$GLOBALS['stub']['options']['honeill_mdm_undo'][0]['user'] = 7;
+$GLOBALS['stub']['options']['honeill_mdm_job']['state'] = 'done';
 $erased = Honeill_MDM::erase_personal_data('sam@example.com');
-check('erasing takes their ID off the history, the log and any old undo records, and keeps the records', array($erased['items_removed'], array_column(get_option('honeill_mdm_cleanup_history'), 'user'), get_option('honeill_mdm_undo')[0]['user'], count(get_option('honeill_mdm_cleanup_history'))), array(3, array(0, 9), 0, 2));
+check('and one that has finished doesn\'t', array($erased['items_retained'], get_option('honeill_mdm_job')), array(false, array('kind' => 'merge', 'state' => 'done', 'user' => 0, 'merged' => 4)));
+check('erasing takes their ID off the history, the log and any old undo records, and keeps the records', array($erased['items_removed'], array_column(get_option('honeill_mdm_cleanup_history'), 'user'), get_option('honeill_mdm_undo')[0]['user'], count(get_option('honeill_mdm_cleanup_history'))), array(4, array(0, 9), 0, 2));
 
 // --- Names from before 0.14.0 (includes/deprecated.php) keep working. ---------------------------------
 function apply_filters_deprecated($hook, $args, $version, $replacement = '') { return $args[0]; }
@@ -872,7 +893,7 @@ check('the readme\'s Stable tag and the plugin header agree', preg_match('/^Stab
 // The one-time upgrade has its own stand-ins, so it runs in its own process
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/upgrade.php'), $upgrade_failed);
 $failures += $upgrade_failed ? 1 : 0;
-// So have the checks of what every Honeill plugin shares
+// So have the checks of what every HONeill plugin shares
 foreach (array('telemetry', 'logger', 'uninstall') as $shared) {
     passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/' . $shared . '.php'), $shared_failed);
     $failures += $shared_failed ? 1 : 0;
@@ -885,8 +906,10 @@ passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/quarantin
 $failures += $quarantine_failed ? 1 : 0;
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/batch-merge.php'), $batch_failed);
 $failures += $batch_failed ? 1 : 0;
-passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/certain.php'), $certain_failed);
-$failures += $certain_failed ? 1 : 0;
+foreach (array('certain', 'languages', 'meanwhile') as $rule) {
+    passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . "/{$rule}.php"), $rule_failed);
+    $failures += $rule_failed ? 1 : 0;
+}
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fingerprint.php'), $fingerprint_failed);
 $failures += $fingerprint_failed ? 1 : 0;
 passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__DIR__ . '/fingerprints-contract.php'), $contract_failed);

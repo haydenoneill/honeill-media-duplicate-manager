@@ -1,7 +1,7 @@
 <?php
 /**
- * The contract between the two plugins that share the fingerprint table (Honeill Media Duplicate Manager and
- * Honeill Media Duplicate Guard): the same images must give the same rows, column for column. This file and
+ * The contract between the two plugins that share the fingerprint table (HONeill Media Duplicate Manager and
+ * HONeill Media Duplicate Guard): the same images must give the same rows, column for column. This file and
  * tests/fixtures/fingerprints/ are the same in both plugins apart from the class name below; a change that
  * makes this fail changes what a column means, which is never allowed (a new method gets a new column).
  * Run: php tests/fingerprints-contract.php (tests/run.php runs it too).

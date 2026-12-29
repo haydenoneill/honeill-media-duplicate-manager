@@ -58,7 +58,7 @@ trait Honeill_MDM_Unused
 
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, PluginCheck.Security.DirectDB.UnescapedDBParameter -- Admin listing over this plugin's scan results; $where is fixed fragments with a placeholder for every value, and the exclusions are escaped in exclusion_sql().
         $summary = $wpdb->get_row($wpdb->prepare(
-            "SELECT COUNT(*) AS total, COALESCE(SUM(CAST(b.meta_value AS UNSIGNED)), 0) AS bytes
+            "SELECT COUNT(*) AS total, COALESCE(SUM(CAST(b.meta_value AS UNSIGNED)), 0) AS bytes, COUNT(*) - COUNT(b.meta_id) AS unmeasured
             FROM {$wpdb->postmeta} u LEFT JOIN {$wpdb->postmeta} b ON b.post_id = u.post_id AND b.meta_key = %s
             WHERE u.meta_key = %s AND u.meta_value = '0'" . $where,
             $params
@@ -85,9 +85,23 @@ trait Honeill_MDM_Unused
             return;
         }
 
+        // What hasn't been measured yet isn't in the total. The ones on this page are measured to be listed, so they count too.
+        $bytes = (int) $summary->bytes;
+        $unmeasured = (int) $summary->unmeasured;
+        foreach ($ids as $id) {
+            if (get_post_meta($id, self::BYTES_META, true) === '') {
+                $bytes += self::own_bytes($id);
+                $unmeasured--;
+            }
+        }
+        $space = size_format($bytes, 1) ?: '0 B';
+        if ($unmeasured > 0) {
+            /* translators: %s: disk space, such as "3.2 MB". */
+            $space = sprintf(__('at least %s', 'honeill-media-duplicate-manager'), $space);
+        }
         echo '<section class="honeill-mdm-panel">';
         /* translators: 1: number of attachments, 2: disk space they use. */
-        echo '<h2>' . esc_html(sprintf(_n('%1$s unused attachment, using %2$s', '%1$s unused attachments, using %2$s', $total, 'honeill-media-duplicate-manager'), number_format_i18n($total), size_format((int) $summary->bytes, 1) ?: '0 B')) . '</h2>';
+        echo '<h2>' . esc_html(sprintf(_n('%1$s unused attachment, using %2$s', '%1$s unused attachments, using %2$s', $total, 'honeill-media-duplicate-manager'), number_format_i18n($total), $space)) . '</h2>';
         if (!$complete) {
             echo '<p class="honeill-mdm-muted">' . esc_html__('The usage check hasn\'t finished, so there may be more.', 'honeill-media-duplicate-manager') . '</p>';
         }
@@ -106,7 +120,7 @@ trait Honeill_MDM_Unused
             $file = (string) get_attached_file($id);
             $parent = (int) wp_get_post_parent_id($id);
             $edit = get_edit_post_link($id);
-            echo '<tr data-id="' . esc_attr((string) $id) . '">';
+            echo '<tr>';
             echo '<th scope="row" class="check-column">' . ($can_delete ? '<input type="checkbox" name="ids[]" value="' . esc_attr((string) $id) . '" aria-label="' . esc_attr(sprintf(/* translators: %s: file name. */ __('Select %s', 'honeill-media-duplicate-manager'), wp_basename($file))) . '">' : '') . '</th>';
             echo '<td class="honeill-mdm-unused__thumb">' . wp_get_attachment_image($id, array(60, 60), true, array('loading' => 'lazy')) . '</td>';
             echo '<td>' . ($edit ? '<a href="' . esc_url($edit) . '">' . esc_html(wp_basename($file)) . '</a>' : esc_html(wp_basename($file))) . '</td>';
@@ -136,7 +150,7 @@ trait Honeill_MDM_Unused
      * now. Each gets a log entry of its own, so any one of them can be put back by itself.
      *
      * @param int[] $ids
-     * @return array{deleted:int[],kept:int,failed:int,freed:int} "freed" is the bytes moved to quarantine.
+     * @return array{deleted:int[],kept:int,failed:int,freed:int,busy?:bool} "freed" is the bytes moved to quarantine.
      */
     private static function delete_unused(array $ids): array
     {
@@ -144,15 +158,20 @@ trait Honeill_MDM_Unused
         if (self::get_delete_mode() !== 'delete') {
             return $result;
         }
+        // Before anything is counted: a merge that is at work can be moving references to one of these.
+        if (!self::take_turn()) {
+            return array('failed' => count($ids), 'busy' => true) + $result;
+        }
 
         $ids = array_values(array_filter(array_unique(array_map('absint', $ids)), static function (int $id): bool {
             return get_post_type($id) === 'attachment' && get_post_status($id) !== 'trash' && (string) get_post_meta($id, self::USAGE_META, true) === '0' && !self::is_excluded($id);
         }));
         // Checked again right now, all in one read of the site.
-        $now = self::count_usage_batch($ids);
+        $check = self::new_usage_pass($ids, true);
+        $check['counts'] = array_replace($check['counts'], self::count_usage_batch($ids));
 
         foreach ($ids as $id) {
-            $usage = (int) ($now[$id] ?? 0);
+            $usage = self::uses_now($check, $id);
             if ($usage > 0) {
                 update_post_meta($id, self::USAGE_META, $usage);
                 $result['kept']++;
@@ -176,13 +195,17 @@ trait Honeill_MDM_Unused
             $result['deleted'][] = $id;
         }
 
+        self::end_turn();
         self::note_cleanup($result['freed'], 'unused', count($result['deleted']));
         return $result;
     }
 
-    /** @param array{deleted:int[],kept:int,failed:int,freed:int} $result */
+    /** @param array{deleted:int[],kept:int,failed:int,freed:int,busy?:bool} $result */
     private static function delete_unused_message(array $result): string
     {
+        if (!empty($result['busy'])) {
+            return self::turn_text();
+        }
         $n = count($result['deleted']);
         /* translators: 1: number of attachments, 2: the disk space they use. */
         $text = sprintf(_n('%1$d unused attachment was moved to quarantine (%2$s).', '%1$d unused attachments were moved to quarantine (%2$s).', $n, 'honeill-media-duplicate-manager'), $n, size_format($result['freed'], 1) ?: '0 B');
@@ -200,13 +223,18 @@ trait Honeill_MDM_Unused
         return $text;
     }
 
-    public static function delete_unused_action(): void
+    /** Deletes what was ticked. The page is loaded again afterwards, because the list, its totals and the last clean-up have changed: the message waits for it. */
+    private static function delete_ticked(): void
     {
-        self::verify_action('honeill_mdm_delete_unused');
-
         self::start_run(true);
         $result = self::delete_unused(self::post_int_array('ids'));
         set_transient('honeill_mdm_message_' . get_current_user_id(), array('type' => $result['kept'] || $result['failed'] ? 'warning' : 'success', 'text' => self::delete_unused_message($result)), MINUTE_IN_SECONDS);
+    }
+
+    public static function delete_unused_action(): void
+    {
+        self::verify_action('honeill_mdm_delete_unused');
+        self::delete_ticked();
 
         wp_safe_redirect(self::admin_url('unused', array('honeill_mdm_notice' => 'message')));
         exit;
@@ -215,9 +243,7 @@ trait Honeill_MDM_Unused
     public static function ajax_delete_unused(): void
     {
         self::verify_ajax('honeill_mdm_delete_unused');
-
-        self::start_run(true);
-        $result = self::delete_unused(self::post_int_array('ids'));
-        wp_send_json_success(array('deleted' => $result['deleted'], 'type' => $result['kept'] || $result['failed'] ? 'warning' : 'success', 'message' => self::delete_unused_message($result)));
+        self::delete_ticked();
+        wp_send_json_success();
     }
 }

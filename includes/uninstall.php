@@ -1,8 +1,8 @@
 <?php
 /**
- * Deleting the plugin: what every Honeill plugin has to do. Only uninstall.php loads this file.
+ * Deleting the plugin: what every HONeill plugin has to do. Only uninstall.php loads this file.
  *
- * Shared across the Honeill plugins: each copy differs only in the prefix and the slug. It writes out the names that
+ * Shared across the HONeill plugins: each copy differs only in the prefix and the slug. It writes out the names that
  * includes/logger.php and includes/telemetry.php store things under instead of loading those files: when a second
  * copy of the plugin (a ZIP from GitHub, say) is deleted while the first is active, their classes are there already,
  * and declaring one twice stops the deletion with a fatal error. tests/uninstall.php checks that none is missing.
@@ -66,7 +66,7 @@ function honeill_mdm_uninstall_shared(array $prefixes) {
         $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . $prefix . '_log'); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own table, dropped on uninstall
     }
 
-    // The shared "don't ask" choice belongs to every Honeill plugin: only the last one removes it.
+    // The shared "don't ask" choice belongs to every HONeill plugin: only the last one removes it.
     if (count((array) glob(WP_PLUGIN_DIR . '/honeill-*', GLOB_ONLYDIR)) <= 1) {
         delete_option('honeill_plugins_telemetry_declined');
         delete_metadata('user', 0, 'honeill_plugins_telemetry_later', '', true);

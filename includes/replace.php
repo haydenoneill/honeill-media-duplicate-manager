@@ -44,52 +44,6 @@ trait Honeill_MDM_Replace
     }
 
     /**
-     * Before an attachment is deleted, drop any of its generated sizes, original or backup files that are
-     * another attachment's own file (common with imported thumbnails, or after regenerating), so WordPress
-     * deletes only files that belong to this attachment alone.
-     */
-    private static function release_shared_files(int $id): void
-    {
-        $relative = (string) get_post_meta($id, '_wp_attached_file', true);
-        if ($relative === '') {
-            return;
-        }
-        $dir = dirname($relative);
-        $prefix = ($dir === '.' || $dir === '') ? '' : $dir . '/';
-        $shared = static function (string $file) use ($prefix, $id): bool {
-            return $file !== '' && self::attachment_id_for_file($prefix . wp_basename($file), $id) > 0;
-        };
-
-        $meta = wp_get_attachment_metadata($id);
-        if (is_array($meta)) {
-            $changed = false;
-            foreach ((array) ($meta['sizes'] ?? array()) as $name => $size) {
-                if (is_array($size) && $shared((string) ($size['file'] ?? ''))) {
-                    unset($meta['sizes'][$name]);
-                    $changed = true;
-                }
-            }
-            if (!empty($meta['original_image']) && $shared((string) $meta['original_image'])) {
-                unset($meta['original_image']);
-                $changed = true;
-            }
-            if ($changed) {
-                wp_update_attachment_metadata($id, $meta);
-            }
-        }
-
-        $backups = get_post_meta($id, '_wp_attachment_backup_sizes', true);
-        if (is_array($backups)) {
-            $kept = array_filter($backups, static function ($backup) use ($shared): bool {
-                return !(is_array($backup) && $shared((string) ($backup['file'] ?? '')));
-            });
-            if (count($kept) !== count($backups)) {
-                update_post_meta($id, '_wp_attachment_backup_sizes', $kept);
-            }
-        }
-    }
-
-    /**
      * What's needed to repoint resized copies of the old image that its metadata doesn't list
      * (a size since removed from the theme, or one made by a plugin or an import), e.g. "photo-1440x945.jpg".
      *
@@ -239,9 +193,10 @@ trait Honeill_MDM_Replace
     }
 
     /**
-     * Every table that is looked at for uses: posts, those above, and comments with their fields (a photo sent with a
-     * review, say), which are only looked at. In the shape of meta_tables(); a pass under way keeps its place by number,
-     * so new ones go last.
+     * Every table that is looked at for uses: posts, those above, and three that are only looked at: comments with
+     * their fields (a photo sent with a review, say), and WordPress's old links where a site still has any: a theme can
+     * list them although their screen is switched off. In the shape of meta_tables(); a pass under way keeps its place by
+     * number, so new ones go last.
      *
      * @return array<int,array{0:string,1:string,2:string,3:string,4:string}>
      */
@@ -252,7 +207,24 @@ trait Honeill_MDM_Replace
         return array_merge(array(array($wpdb->posts, 'ID', '', 'post_content', '')), self::meta_tables(), array(
             array($wpdb->commentmeta, 'meta_id', 'meta_key', 'meta_value', 'comment_id'),
             array($wpdb->comments, 'comment_ID', 'comment_type', 'comment_content', 'comment_ID'),
-        ));
+        ), self::has_links() ? array(
+            array($wpdb->links, 'link_id', 'link_target', 'link_image', 'link_id'),
+            array($wpdb->links, 'link_id', 'link_target', 'link_url', 'link_id'),
+        ) : array());
+    }
+
+    /** Whether the table of links holds any. Some sites have deleted it. */
+    private static function has_links(): bool
+    {
+        global $wpdb;
+
+        $quiet = $wpdb->suppress_errors(true);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one row, asked for at the start of a pass.
+        $any = (bool) $wpdb->get_var("SELECT 1 FROM {$wpdb->links} LIMIT 1");
+        $wpdb->suppress_errors($quiet);
+        $wpdb->last_error = '';
+
+        return $any;
     }
 
     private static function is_allowed_meta_table(string $table, string $id_column, string $key_column, string $value_column, string $owner_column): bool

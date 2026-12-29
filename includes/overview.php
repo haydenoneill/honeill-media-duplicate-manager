@@ -65,6 +65,12 @@ trait Honeill_MDM_Overview
         return self::bytes_of(self::attachment_files($id));
     }
 
+    /** Disk usage of an attachment as it goes into a total: records that share one file have its size once between them. */
+    private static function own_bytes(int $id): int
+    {
+        return (self::file_twins()[$id] ?? $id) === $id ? self::attachment_bytes($id) : 0;
+    }
+
     /** Disk usage of an attachment, from the last measurement if there is one. */
     private static function stored_bytes(int $id): int
     {
@@ -133,8 +139,7 @@ trait Honeill_MDM_Overview
             }
             update_meta_cache('post', $ids);
             foreach ($ids as $id) {
-                // Records that share one file have its size once between them.
-                update_post_meta($id, $meta_key, (self::file_twins()[$id] ?? $id) === $id ? self::attachment_bytes($id) : 0);
+                update_post_meta($id, $meta_key, self::own_bytes($id));
                 self::measure_extras($id, $extra);
                 $finished++;
                 if (microtime(true) >= $deadline) {
@@ -361,7 +366,11 @@ trait Honeill_MDM_Overview
         );
         $thumbs = self::variant_totals();
         $categories['thumbnails'] = array(__('Imported thumbnails', 'honeill-media-duplicate-manager'), array('count' => $thumbs['count'], 'bytes' => $thumbs['bytes']), __('Up to this much, if the files are deleted too.', 'honeill-media-duplicate-manager'));
-        $categories['unused'] = array(__('Unused media', 'honeill-media-duplicate-manager'), array('count' => $unused ? (int) $unused->total : 0, 'bytes' => $unused ? (int) $unused->bytes : 0), __('Attachments with no references found. Check before deleting.', 'honeill-media-duplicate-manager'));
+        $note = __('Attachments with no references found. Check before deleting.', 'honeill-media-duplicate-manager');
+        if (!$measured && $unused && $unused->total > 0) {
+            $note .= ' ' . __('Not everything has been measured yet, so it may be more space.', 'honeill-media-duplicate-manager');
+        }
+        $categories['unused'] = array(__('Unused media', 'honeill-media-duplicate-manager'), array('count' => $unused ? (int) $unused->total : 0, 'bytes' => $unused ? (int) $unused->bytes : 0), $note);
 
         echo '<section class="honeill-mdm-panel">';
         echo '<h2>' . esc_html__('What could be freed', 'honeill-media-duplicate-manager') . '</h2>';

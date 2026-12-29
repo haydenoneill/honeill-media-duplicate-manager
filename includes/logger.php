@@ -1,8 +1,8 @@
 <?php
 /**
- * Activity and error log for Honeill Media Duplicate Manager.
+ * Activity and error log for HONeill Media Duplicate Manager.
  *
- * Shared across the Honeill plugins: each copy differs only in the plugin's prefix (class name,
+ * Shared across the HONeill plugins: each copy differs only in the plugin's prefix (class name,
  * PREFIX, ids and CSS classes, and the two filter names in prune(), written out in full so
  * WordPress's Plugin Check can see them), its name and the text domain. Entries go to the plugin's
  * own database table, never to a file (files under uploads can be publicly readable on misconfigured
@@ -288,7 +288,7 @@ final class Honeill_MDM_Logger
 
         self::heading(__('Copy for support', 'honeill-media-duplicate-manager'), $below);
         echo '<p><label for="honeill-mdm-log-export">' . esc_html__('The versions and the diagnostics as plain text, with secrets already removed.', 'honeill-media-duplicate-manager') . '</label></p>';
-        echo '<textarea id="honeill-mdm-log-export" class="large-text code" rows="8" readonly>' . esc_textarea('Honeill Media Duplicate Manager ' . HONEILL_MDM_VERSION . ', WordPress ' . get_bloginfo('version') . ', PHP ' . PHP_VERSION . ($tab['system'] ?? '') . "\n" . ($log === '' ? 'Nothing recorded.' : $log)) . '</textarea>';
+        echo '<textarea id="honeill-mdm-log-export" class="large-text code" rows="8" readonly>' . esc_textarea('HONeill Media Duplicate Manager ' . HONEILL_MDM_VERSION . ', WordPress ' . get_bloginfo('version') . ', PHP ' . PHP_VERSION . ($tab['system'] ?? '') . "\n" . ($log === '' ? 'Nothing recorded.' : $log)) . '</textarea>';
         echo '<div class="honeill-mdm-log-actions"><button type="button" class="button" id="honeill-mdm-log-copy" data-copied="' . esc_attr__('Copied.', 'honeill-media-duplicate-manager') . '">' . esc_html__('Copy to clipboard', 'honeill-media-duplicate-manager') . '</button><span role="status"></span>';
         wp_register_script('honeill-mdm-log', false, array(), HONEILL_MDM_VERSION, true);
         wp_enqueue_script('honeill-mdm-log');
@@ -318,7 +318,7 @@ final class Honeill_MDM_Logger
         echo '</form>';
 
         $names = array(self::ERROR => __('Error', 'honeill-media-duplicate-manager'), self::WARNING => __('Warning', 'honeill-media-duplicate-manager'), self::INFO => __('Info', 'honeill-media-duplicate-manager'), self::DEBUG => __('Debug', 'honeill-media-duplicate-manager'));
-        echo '<div class="honeill-mdm-scroll" role="region" tabindex="0" aria-label="' . esc_attr__('Honeill Media Duplicate Manager diagnostics', 'honeill-media-duplicate-manager') . '"><table class="widefat striped"><caption class="screen-reader-text">' . esc_html__('Diagnostic entries, newest first', 'honeill-media-duplicate-manager') . '</caption>';
+        echo '<div class="honeill-mdm-scroll" role="region" tabindex="0" aria-label="' . esc_attr__('HONeill Media Duplicate Manager diagnostics', 'honeill-media-duplicate-manager') . '"><table class="widefat striped"><caption class="screen-reader-text">' . esc_html__('Diagnostic entries, newest first', 'honeill-media-duplicate-manager') . '</caption>';
         echo '<thead><tr><th scope="col">' . esc_html__('Time', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Level', 'honeill-media-duplicate-manager') . '</th><th scope="col">' . esc_html__('Message', 'honeill-media-duplicate-manager') . '</th></tr></thead><tbody>';
         $entries = self::entries($show, 200);
         if (!$entries) {
@@ -339,12 +339,36 @@ final class Honeill_MDM_Logger
     {
         // phpcs:disable WordPress.Security.NonceVerification.Missing -- the caller has checked it
         if (isset($_POST['clear'])) {
+            self::ask_first(__('Delete every diagnostic entry? Nothing else is deleted.', 'honeill-media-duplicate-manager'));
             self::clear();
             return __('Diagnostics cleared.', 'honeill-media-duplicate-manager');
         }
         self::set_level(isset($_POST['level']) ? absint($_POST['level']) : self::WARNING);
         // phpcs:enable WordPress.Security.NonceVerification.Missing
         return __('Logging level saved.', 'honeill-media-duplicate-manager');
+    }
+
+    /**
+     * For what can't be undone: whatever comes after this runs once $question has been answered. The page's script asks
+     * it and adds "asked" to the form. Where that script hasn't run, it is asked here, on a page of its own that sends
+     * the same form again. Only to be called once the capability and the nonce are checked.
+     */
+    public static function ask_first(string $question): void
+    {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing -- the caller has checked it
+        if (isset($_POST['asked'])) {
+            return;
+        }
+        $page = '<h1>' . esc_html__('Are you sure?', 'honeill-media-duplicate-manager') . '</h1><p>' . esc_html($question) . '</p><form method="post">';
+        foreach (wp_unslash($_POST) as $name => $values) {
+            foreach ((array) $values as $value) {
+                $page .= '<input type="hidden" name="' . esc_attr($name . (is_array($values) ? '[]' : '')) . '" value="' . esc_attr($value) . '">';
+            }
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+        $page .= '<p><button type="submit" class="button" name="asked" value="1">' . esc_html__('Yes, go ahead', 'honeill-media-duplicate-manager') . '</button> <a class="button" href="' . esc_url(wp_get_referer() ?: admin_url()) . '">' . esc_html__('Cancel', 'honeill-media-duplicate-manager') . '</a></p></form>';
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- every part is escaped where it is put in
+        wp_die($page, esc_html__('Are you sure?', 'honeill-media-duplicate-manager'), array('response' => 200));
     }
 
     /**
@@ -379,7 +403,7 @@ final class Honeill_MDM_Logger
         if ($errors > 0) {
             $result['status'] = 'recommended';
             /* translators: %d: number of problems. */
-            $result['label'] = sprintf(_n('Honeill Media Duplicate Manager had %d problem in the last 24 hours', 'Honeill Media Duplicate Manager had %d problems in the last 24 hours', $errors, 'honeill-media-duplicate-manager'), $errors);
+            $result['label'] = sprintf(_n('HONeill Media Duplicate Manager had %d problem in the last 24 hours', 'HONeill Media Duplicate Manager had %d problems in the last 24 hours', $errors, 'honeill-media-duplicate-manager'), $errors);
             $result['description'] = '<p>' . esc_html__('The Diagnostics tab says what happened and what to do.', 'honeill-media-duplicate-manager') . '</p>';
             $result['actions'] = '<p><a href="' . esc_url($diagnostics_url) . '">' . esc_html__('Open Diagnostics', 'honeill-media-duplicate-manager') . '</a></p>';
         }

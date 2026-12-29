@@ -373,7 +373,11 @@ trait Honeill_MDM_Jobs
                 break;
             }
             $result = $step['result'];
-            $job['merged'] = (int) $job['merged'] + (int) $result['done'];
+            $stayed = ($job['delete_mode'] ?? '') === 'delete' ? (int) ($result['stayed'] ?? 0) : 0;
+            if ($stayed > 0) {
+                $result['skipped']['safemode'] = (int) ($result['skipped']['safemode'] ?? 0) + $stayed;
+            }
+            $job['merged'] = (int) $job['merged'] + (int) $result['done'] - $stayed;
             $job['refs'] = (int) $job['refs'] + (int) $result['refs'];
             $job['freed'] = (int) $job['freed'] + (int) $result['freed'];
             foreach ((array) $result['skipped'] as $reason => $n) {
@@ -641,17 +645,24 @@ trait Honeill_MDM_Jobs
     }
 
     /**
-     * @internal For WP-CLI: one slice of "merge every exact group". Pass the same $state back each time.
+     * @internal For WP-CLI: one slice of "merge every exact group". Pass the same $state back each time. Nothing on the site
+     * says that such a run is at work, so while a batch is under way it keeps the turn from one slice to the next.
      * @return array{finished:bool,result:?array,left:int}
      */
-    public static function cli_merge_step(array &$state): array
+    public static function cli_merge_step(array &$state, float $budget = self::MERGE_TIME_BUDGET): array
     {
+        if (self::$turns === 0 && !self::take_turn()) {
+            return array('finished' => false, 'result' => null, 'left' => 0); // something else is at work: the next slice waits for it again
+        }
         $state += array('skip' => array(), 'resume' => null, 'current' => '', 'batch' => null, 'run' => substr(md5(uniqid((string) wp_rand(), true)), 0, 16));
         self::$run = (string) $state['run'];
         try {
-            $step = self::merge_all_in_turn($state, microtime(true) + self::MERGE_TIME_BUDGET);
+            $step = self::merge_all_in_turn($state, microtime(true) + $budget);
         } finally {
             self::$run = '';
+            if (empty($state['batch'])) {
+                self::end_turn();
+            }
         }
 
         return $step;

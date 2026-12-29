@@ -38,14 +38,22 @@ require_once __DIR__ . '/includes/uninstall.php'; // the diagnostics, the usage 
 honeill_mdm_uninstall(array('honeill_mdm', 'honeill_media_duplicate_manager'), static function () {
     global $wpdb;
 
-    // What is still in quarantine is deleted for good with the plugin: first the records it put in the bin
-    // (only those still there with their file details off, exactly as it left them), then its folder.
+    // What is still in quarantine is deleted for good with the plugin: first the records it put in the bin and that are
+    // still there, then its folder. One that got its file details back (Polylang repeats a crop on it, and it can have the
+    // file of the last one that was deleted) takes its files along, but none where an image is left whose name begins the
+    // same: it can be a record in another language, cropped or not, or have one of the files as a size or its original.
     $honeill_parts = $wpdb->prefix . 'honeill_mdm_cleanup_parts';
     // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix, read once and dropped on uninstall.
     if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($honeill_parts))) === $honeill_parts) {
         foreach ((array) $wpdb->get_col("SELECT object_id FROM {$honeill_parts} WHERE kind = 'attachment' AND state IN ('held', 'stuck')") as $honeill_attachment) {
             $honeill_attachment = (int) $honeill_attachment;
-            if (get_post_type($honeill_attachment) === 'attachment' && get_post_status($honeill_attachment) === 'trash' && !metadata_exists('post', $honeill_attachment, '_wp_attached_file')) {
+            if (get_post_type($honeill_attachment) === 'attachment' && get_post_status($honeill_attachment) === 'trash') {
+                // As far as the first dash, dot or space: a size, an original and a crop have at least that much of the name in common.
+                $honeill_name = preg_match('/^(?:.*\/)?[^\/][^-_.@ \/]*/s', (string) get_post_meta($honeill_attachment, '_wp_attached_file', true), $honeill_match) ? $honeill_match[0] : '';
+                if ($honeill_name !== '' && ($wpdb->get_var($wpdb->prepare("SELECT 1 FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value LIKE %s AND post_id <> %d LIMIT 1", $wpdb->esc_like($honeill_name) . '%', $honeill_attachment)) || $wpdb->last_error !== '')) {
+                    $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key IN ('_wp_attached_file', '_wp_attachment_metadata', '_wp_attachment_backup_sizes')", $honeill_attachment));
+                    wp_cache_delete($honeill_attachment, 'post_meta');
+                }
                 wp_delete_attachment($honeill_attachment, true);
             }
         }
@@ -57,7 +65,7 @@ honeill_mdm_uninstall(array('honeill_mdm', 'honeill_media_duplicate_manager'), s
     }
     $wpdb->query('DROP TABLE IF EXISTS ' . $honeill_parts);
     $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . 'honeill_mdm_cleanups');
-    // The fingerprint table is shared with Honeill Media Duplicate Guard: it stays while the Guard is installed.
+    // The fingerprint table is shared with HONeill Media Duplicate Guard: it stays while the Guard is installed.
     // It is only a cache, so a Guard that was missed here (renamed folder) just builds it again.
     if (!is_dir(WP_PLUGIN_DIR . '/honeill-media-duplicate-guard')) {
         $wpdb->query('DROP TABLE IF EXISTS ' . $wpdb->prefix . 'honeill_media_fingerprints');

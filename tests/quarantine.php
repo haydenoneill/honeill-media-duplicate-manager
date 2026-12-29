@@ -105,7 +105,9 @@ check('and is refused when they can\'t go back', array(wp_untrash_post($copy), g
 unlink($uploads . '/2024/05/photo-2.jpg');
 $token = call('part_data', part_rows($entry)[0])['token'];
 wp_delete_attachment($copy, true);
-check('"Delete permanently" there takes the quarantined files with it', array(is_dir($dir . '/' . $token), part_rows($entry)[0]->state, get_post($copy)), array(false, 'deleted', null));
+check('"Delete permanently" there leaves the quarantined files to the other record of the file, which can still be put back', array(is_dir($dir . '/' . $token), part_rows($entry)[0]->state, get_post($copy)), array(true, 'deleted', null));
+wp_delete_attachment($twin, true);
+check('and takes them with the last one', is_dir($dir . '/' . $token), false);
 check('after that the clean-up can\'t be undone', call('undo_entry', $entry)['done'], false);
 
 // --- Undo: references back, unless edited since ------------------------------------------------------------------
@@ -213,10 +215,10 @@ call('undo_entry', $made[0]);
 $id = make_attachment('2024/05/details.jpg', 'DETAILS');
 $entry = call('open_entry', 'unused', 0, 'details.jpg');
 $files = call('removable_files', $id);
-$moved = $failing('SELECT 1 FROM wp_postmeta', static function () use ($entry, $id, $files): int { return call('quarantine_attachment', $entry, $id, $files); });
+$moved = $failing("SELECT meta_value FROM wp_postmeta WHERE post_id = {$id}", static function () use ($entry, $id, $files): int { return call('quarantine_attachment', $entry, $id, $files); });
 check('an image whose file details can\'t be read stays where it is, details and all', array($moved, get_post_status($id), get_post_meta($id, '_wp_attached_file', true), file_exists($uploads . '/2024/05/details.jpg')), array(-1, 'inherit', '2024/05/details.jpg', true));
 call('discard_if_empty', $entry);
-check('a file is only an image\'s alone when that is known', array($failing('SELECT MIN(post_id)', static function () use ($id): array { return call('removable_files', $id); }), count(call('removable_files', $id))), array(array(), 2));
+check('a file is only an image\'s alone when that is known', array($failing('SELECT post_id, meta_value FROM wp_postmeta', static function () use ($id): array { return call('removable_files', $id); }), count(call('removable_files', $id))), array(array(), 2));
 
 $made = $cleaned('refused');
 $wpdb->fail_inserts_into = 'wp_postmeta';
@@ -225,13 +227,23 @@ $wpdb->fail_inserts_into = '';
 $then = call('undo_entry', $made[0]);
 check('file details the database won\'t take back stay in the log too', array($first['done'], $then['done'], $whole($made, 'refused')), array(false, true, array('undone', 'before refused', 'inherit', '2024/05/refused.jpg', true)));
 
+$made = $cleaned('refused-again');
+age_entry($made[0], 300);
+$wpdb->update('wp_posts', array('post_status' => 'inherit'), array('ID' => $made[1])); // taken out of the bin by something else
+$wpdb->fail_inserts_into = 'wp_postmeta';
+call('purge_entries', (string) $made[0], microtime(true) + 5);
+$wpdb->fail_inserts_into = '';
+$first = entry_row($made[0])->state;
+call('purge_entries', (string) $made[0], microtime(true) + 5);
+check('and closing its clean-up waits until the database takes them', array($first, entry_row($made[0])->state, get_post_meta($made[1], '_wp_attached_file', true), file_exists($uploads . '/2024/05/refused-again.jpg')), array('active', 'final', '2024/05/refused-again.jpg', true));
+
 $made = $cleaned('details-kept');
 age_entry($made[0], 300);
 update_post_meta($made[1], '_wp_attached_file', '2024/05/details.jpg'); // something else gave the record a file again
 $failing("SELECT 1 FROM wp_postmeta", static function () use ($made): void { call('purge_entries', (string) $made[0], microtime(true) + 5); });
-check('a record in the bin that may have files again isn\'t deleted with them', array(get_post_status($made[1]), file_exists($uploads . '/2024/05/details.jpg')), array('trash', true));
-$wpdb->delete('wp_posts', array('ID' => $made[1]));
-$wpdb->delete('wp_postmeta', array('post_id' => $made[1]));
+check('a record in the bin that may have files again isn\'t deleted with them', array(get_post_status($made[1]), file_exists($uploads . '/2024/05/details.jpg'), entry_row($made[0])->state), array('trash', true, 'active'));
+call('purge_entries', (string) $made[0], microtime(true) + 5);
+check('and goes by itself once the database says that they are another image\'s', array(get_post_status($made[1]), file_exists($uploads . '/2024/05/details.jpg'), entry_row($made[0])->state), array(false, true, 'final'));
 
 $keeps = make_attachment('2024/05/alt-kept.jpg', 'ALT');
 $gives = make_attachment('2024/05/alt-given.jpg', 'ALT');
@@ -282,6 +294,31 @@ check('an earlier version\'s undo record becomes a log entry, and the option goe
 age_entry($migrated, 300, true);
 Honeill_MDM::purge_expired();
 check('its copy is in WordPress\'s own bin and is left to WordPress', array(get_post_status($binned), file_exists($uploads . '/2024/05/old-1.jpg'), entry_row($migrated)->state), array('trash', true, 'final'));
+
+// --- A year after a clean-up ---------------------------------------------------------------------------------------
+$held = $e; // still in quarantine, so it can be undone however old it is
+$wpdb->update('wp_honeill_mdm_cleanups', array('user_id' => 9), array('id' => $held));
+$wpdb->query("UPDATE wp_honeill_mdm_cleanup_parts SET summary = 'from this\nto that' WHERE kind = 'change' AND cleanup_id = {$migrated}");
+update_option('honeill_mdm_cleanup_history', array(array('time' => time() - DAY_IN_SECONDS, 'type' => 'merge', 'user' => 9), array('time' => time() - 370 * DAY_IN_SECONDS, 'type' => 'merge', 'user' => 9)));
+$personal = static function () use ($held, $migrated): array {
+    $changes = array_filter(part_rows($migrated), static function ($part): bool { return $part->kind === 'change'; });
+    return array((int) entry_row($held)->user_id, (int) entry_row($migrated)->user_id, array_unique(array_column($changes, 'summary')), array_column(get_option('honeill_mdm_cleanup_history'), 'user'), get_option('honeill_mdm_job')['user']);
+};
+$listed = static function () use ($migrated): array { $row = (array) entry_row($migrated); unset($row['user_id'], $row['created']); return array($row, array_column(part_rows($migrated), 'place')); };
+$was = $listed();
+update_option('honeill_mdm_job', array('kind' => 'merge', 'state' => 'running', 'user' => 9));
+age_entry($held, 370 * DAY_IN_SECONDS);
+age_entry($migrated, 360 * DAY_IN_SECONDS);
+call('forget_old');
+check('who ran a clean-up and the text it changed are kept for a year, and longer while it can be undone; a run at work keeps its person', $personal(), array(9, 9, array("from this\nto that"), array(9, 0), 9));
+update_option('honeill_mdm_job', array('kind' => 'merge', 'state' => 'done', 'user' => 9));
+age_entry($migrated, 370 * DAY_IN_SECONDS);
+Honeill_MDM::purge_expired();
+check('then the daily job forgets both, and the person of a run that has finished', $personal(), array(9, 0, array(''), array(9, 0), 0));
+check('what was kept, removed and changed where stays in the log', $listed(), $was);
+delete_option('honeill_mdm_job');
+delete_option('honeill_mdm_cleanup_history');
+age_entry($held, 300);
 
 // --- Disk clean-up -------------------------------------------------------------------------------------------------
 update_option('honeill_mdm_delete_mode', 'delete');
@@ -493,6 +530,7 @@ call('job_control', 'dismiss');
 
 require __DIR__ . '/wp-cli-stubs.php';
 require dirname(__DIR__) . '/includes/cli.php';
+update_option('honeill_mdm_version', HONEILL_MDM_VERSION);
 $cli = new Honeill_MDM_CLI();
 $GLOBALS['stub']['cli'] = array();
 $cli->scan(array(), array('exact' => true));

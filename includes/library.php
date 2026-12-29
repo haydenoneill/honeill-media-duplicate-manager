@@ -211,7 +211,7 @@ trait Honeill_MDM_Library
     /**
      * After the exclusions change: forget this plugin's own results for everything now excluded. Excluded
      * images leave the groups because every query that builds them applies the exclusions; their
-     * fingerprints stay, as Honeill Media Duplicate Guard may use them.
+     * fingerprints stay, as HONeill Media Duplicate Guard may use them.
      */
     private static function forget_excluded(): void
     {

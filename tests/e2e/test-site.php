@@ -1,7 +1,7 @@
 <?php
 /**
  * Must-use plugin for the throwaway test site only (tests/e2e/boot.sh copies it in). It is never shipped.
- * The same file in every Honeill plugin.
+ * The same file in every HONeill plugin.
  *
  * It keeps the site to itself: a request to any other host is noted and answered here, and no email is sent, so a
  * test run never reaches WordPress.org, a webhook, the usage-statistics service or anybody's inbox. The note is

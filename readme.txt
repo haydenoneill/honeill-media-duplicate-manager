@@ -1,10 +1,10 @@
-=== Honeill Media Duplicate Manager ===
+=== HONeill Media Duplicate Manager ===
 Contributors: honeill
 Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.4
+Stable tag: 1.3.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -49,7 +49,7 @@ Before removing a copy, the plugin repoints common references, including every g
 
 It is built for big libraries: the usage check reads your site once for every thousand images rather than once per image, and long merges and clean-ups run in short steps that carry on by themselves, so they stay inside your server's time limits.
 
-**Stop new duplicates too.** Its companion plugin, [Honeill Media Duplicate Guard](https://wordpress.org/plugins/honeill-media-duplicate-guard/), checks every image as it is uploaded and offers the one already in the media library instead. With both installed they share one set of fingerprints, so no image is fingerprinted twice. Each works on its own.
+**Stop new duplicates too.** Its companion plugin, [HONeill Media Duplicate Guard](https://wordpress.org/plugins/honeill-media-duplicate-guard/), checks every image as it is uploaded and offers the one already in the media library instead. With both installed they share one set of fingerprints, so no image is fingerprinted twice. Each works on its own.
 
 **Always test on a staging site with a full database and uploads backup before removing anything on a live site.** Reference replacement is best-effort. Some page builders store only an image's number: where the plugin recognises it the copy is kept rather than removed, but it can't recognise every builder's, so check pages made with one after a merge. Some also cache their own rendered output and may need a manual refresh.
 
@@ -62,7 +62,7 @@ A photographer's site has 9,000 images after three redesigns and two imports, an
 == How to use it ==
 
 1. Take a full backup of your database and uploads.
-2. Go to **Media → Honeill Media Duplicate Manager**. On the **Overview** tab, click **Measure all** to see how much space your images use and what could be freed.
+2. Go to **Media → HONeill Media Duplicate Manager**. On the **Overview** tab, click **Measure all** to see how much space your images use and what could be freed.
 3. On **Exact Duplicates**, click **Scan all remaining** (or **Carry on in the background** on a big library). In each group, check the suggested master (the copy to keep), tick the copies to merge, click **Preview** to see what would change, then **Merge ticked copies**.
 4. New installs are in **Safe mode**: pages are moved to the master and no file is removed. When you're happy, choose quarantine in **Settings** and merge again: the copies leave the library and are deleted for good 30 days later. Until then, **Undo** on the **Clean-up Log** tab puts everything back.
 5. Then try **Similar Images** (always check these by eye), **Imported Thumbnails** and **Unused Media**.
@@ -78,8 +78,8 @@ Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the 
 
 == External services ==
 
-* **Service:** Honeill plugin usage statistics (`https://plugin-telemetry.haydenoneill.co.uk/api/v1/report` and `/api/v1/forget`), run by the plugin's author, Hayden O'Neill.
-* **Only if you opt in.** Honeill Media Duplicate Manager sends nothing until an administrator clicks "Allow" on the one-time notice (or turns it on in the plugin settings). It is off by default and can be turned off at any time.
+* **Service:** HONeill plugin usage statistics (`https://plugin-telemetry.haydenoneill.co.uk/api/v1/report` and `/api/v1/forget`), run by the plugin's author, Hayden O'Neill.
+* **Only if you opt in.** HONeill Media Duplicate Manager sends nothing until an administrator clicks "Allow" on the one-time notice (or turns it on in the plugin settings). It is off by default and can be turned off at any time.
 * **When it connects:** shortly after you opt in, again about an hour later, then once a week, and when you change what you share. When you opt out, it asks for what it sent about your site to be erased, and keeps asking for up to a day if the request fails; when you delete the plugin, it asks once. Anything not erased that way is deleted automatically after 12 months without a report.
 * **What is sent:** the plugin name and version, a random ID created for your site, WordPress/PHP/database versions, site language, whether it is a multisite, whether it is a test site (a staging or local copy), the number of published posts and media items, the web server type (for example Apache or nginx, without its version) and the PHP memory limit. Your site's address is not sent, and neither is any content, password or information about your users or visitors. Like every request, it comes from your server's IP address, which is not stored with the report; the company that hosts the service may keep it in its request logs.
 * **Feature counts, only with a separate yes (asked as its own question after you allow usage statistics):** how many images were scanned, how many clean-ups ran, how many media items were removed and how much space was freed in the past 30 days and in total, the delete mode and the server's image library. Never file names, image addresses or who ran a clean-up. From 0.18.0 there is one more: whether anything on the site still uses the names this plugin's actions and filters had before 0.14.0 (yes or no, never which or how often), so the old names are only retired once nobody relies on them. Sites that agreed to usage statistics before feature counts existed are asked again, and send none unless they agree. Whenever a count is added, sites that already share feature counts are asked again with the new one named, and send it only if they agree.
@@ -88,8 +88,8 @@ Names from before version 0.14.0 (`honeill_media_duplicate_manager_…` and the 
 
 == Installation ==
 
-1. In your WordPress dashboard, go to **Plugins → Add New**, search for "Honeill Media Duplicate Manager", then click **Install Now** and **Activate**.
-2. Go to **Media → Honeill Media Duplicate Manager** and follow "How to use it" above, or the Getting started steps on the plugin's Help tab.
+1. In your WordPress dashboard, go to **Plugins → Add New**, search for "HONeill Media Duplicate Manager", then click **Install Now** and **Activate**.
+2. Go to **Media → HONeill Media Duplicate Manager** and follow "How to use it" above, or the Getting started steps on the plugin's Help tab.
 
 == Frequently Asked Questions ==
 
@@ -107,7 +107,7 @@ If the image you keep has no alt text, caption or description, it takes them fro
 
 = Does it work with WPML and Polylang? =
 
-Yes. They give an image a record of its own for each language, all on one file. Those aren't duplicates, so they are never offered or merged, and the file stays as long as any of them does. A real copy of the image can still be merged into it.
+Yes. They give an image a record of its own for each language, all on one file. Those aren't duplicates, so they are never offered or merged, and the file stays as long as any of them does. A real copy of the image can still be merged, into the record of its own language: a gallery may leave out an image in another one.
 
 = Does it delete anything automatically? =
 
@@ -155,11 +155,11 @@ Scan results are stored with the site's content, so a copy brings them along, de
 
 = My content still has links to an old address =
 
-If links in your content are written with a staging, temporary or old address, add that address under Settings → "Other addresses this site has had" before you merge. Those links then count as the site's own, and a merge repoints them. Until then they are taken for another website's: a link like that doesn't keep a copy from being removed.
+If links in your content are written with a staging, temporary or old address, add that address under Settings → "Other addresses this site has had" before you merge. Those links then count as the site's own, and a merge repoints them. Until then they are taken for another website's: a merge doesn't change them, and keeps the copy they seem to point at.
 
 = Can it stop duplicates being uploaded in the first place? =
 
-Not by itself: this plugin cleans up what is already there. Its companion, Honeill Media Duplicate Guard, checks each image as it is uploaded and offers the existing copy instead. They share their fingerprints, so installing both costs no extra scanning.
+Not by itself: this plugin cleans up what is already there. Its companion, HONeill Media Duplicate Guard, checks each image as it is uploaded and offers the existing copy instead. They share their fingerprints, so installing both costs no extra scanning.
 
 = Can I use it from the command line? =
 
@@ -168,6 +168,8 @@ Yes: `wp honeill-mdm scan`, `wp honeill-mdm report` and `wp honeill-mdm merge --
 = Where do removed files go? =
 
 To quarantine: a folder inside your uploads folder with a name that can't be guessed, closed to browsers where the server allows it. The attachment itself goes to WordPress's bin, so its ID and details are kept. Nothing on your site can show a quarantined file, so anything that still pointed at one shows up as a missing image while it can still be put back.
+
+If an image came from a folder that only some people may open, a members' area for example, that folder's protection doesn't come with it. Servers that ignore `.htaccess` files, such as nginx, keep a quarantined file private only by the two random names in its address.
 
 = Why hasn't my disk got any emptier? =
 
@@ -179,7 +181,7 @@ Deleting the plugin deletes whatever is still in quarantine for good, along with
 
 = Can I see what's been cleaned up? =
 
-Yes. The Clean-up Log tab lists every one: when it happened, who ran it, what was kept and removed, and every page, field and setting that was changed. It can be searched by file name and downloaded as a CSV file. The Overview tab has the totals.
+Yes. The Clean-up Log tab lists every one: when it happened, who ran it, what was kept and removed, and every page, field and setting that was changed. It can be searched by file name and downloaded as a CSV file. The Overview tab has the totals. A year after a clean-up, who ran it and the text it changed are forgotten; the rest stays.
 
 = Where can I see what went wrong? =
 
@@ -187,7 +189,7 @@ The Diagnostics tab. It records problems by default, such as images that couldn'
 
 = Where do I find help? =
 
-On the Help tab under Media → Honeill Media Duplicate Manager: getting started, every setting explained, and fixes for common problems. If you're still stuck, ask on the plugin's support forum on WordPress.org.
+On the Help tab under Media → HONeill Media Duplicate Manager: getting started, every setting explained, and fixes for common problems. If you're still stuck, ask on the plugin's support forum on WordPress.org.
 
 == Screenshots ==
 
@@ -202,6 +204,29 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 9. Help: getting started, every setting explained, troubleshooting, privacy and notes for developers.
 
 == Changelog ==
+
+= 1.3.5 =
+* Fixed: on a site that translates its media with Polylang, deleting an image's record in one language from Unused Media or Imported Thumbnails also took the file off its records in the other languages, and pages in those lost the picture. Only the record you delete is touched now, and the file stays for as long as one of the image's records uses it or can still be put back. The update gives the others their file back wherever it is still on the server or in quarantine.
+* Fixed: an import can add a resized copy of an image, or its original, to the library as an item of its own. Deleting that item from Unused Media, or merging it into a copy, took the file away from the image too, and pages that show the image at that size lost the picture. The image now keeps its file, and one that you bring back alone brings it back too. The same goes for a second record of an image where one of the two has been cropped. The update gives an image back what an earlier version took from it, for as long as that is in quarantine; after that, the size can be made again with a plugin such as Regenerate Thumbnails.
+* Fixed: on a site that translates its media with Polylang or WPML, a copy in another language could be merged into an image that galleries on its pages don't show. A copy is now only merged into an image in its own language, and the same goes for imported thumbnails and their originals. An image that only has a record in each language no longer slows the screens down either.
+* Fixed: an image could go missing from pages when somebody deleted it from Unused Media at the very moment a merge was moving references to it, or cleaned up imported thumbnails or undid an earlier clean-up between two steps of a "Merge all". Each now waits for the other, or says what it is waiting for. Undoing the clean-ups put such pages right.
+* Fixed: a disk clean-up that was carried on later went by links it had looked up before, so a file that a page had started to use since could go to quarantine, and so could a size that had been made again, or belonged to a theme that was back on. It now looks again. Carried on in a second tab, it could also say that files couldn't be moved when the first had moved them.
+* Fixed: a page saved while a "Merge all" was at work could lose a picture that it had only just started to show, until the clean-up was undone. Right before a copy goes, everything saved since the check is now looked at again, and the copy is kept if something shows it. Merges by hand, Unused Media and Imported Thumbnails do the same.
+* Fixed: if the server stopped a clean-up in the middle of a copy, that copy stayed in the library as a broken image. It now goes back by itself after a quarter of an hour, once the plugin's screen is opened or with the daily task, and the clean-up can still be undone.
+* Fixed: on a site that still has links from WordPress's old Links screen, an image that only a link shows could be merged away or listed as unused. It now counts as used.
+* Fixed: `wp honeill-mdm merge` kept every copy on a site where nobody had opened an admin page since the plugin was installed.
+* Fixed: a database table of the plugin's that a restored backup had lost was never made again. It now is, within a day or when you open the plugin's screen.
+* Fixed: when a clean-up can't be undone because a later one has one of its images, or its file, in quarantine, the message now says which to undo first, instead of that it was deleted for good.
+* Fixed: beside another plugin that makes a certain mistake with WordPress's lists, every page of the admin stopped with a critical error in this one.
+* Fixed: ticked clean-ups that can't be undone now say why, such as a "Merge all" run that hasn't finished.
+* Fixed: "Merge all" counted copies that stayed in the library as moved to quarantine, when Safe mode was switched on after it had started.
+* Fixed: pressed before the page had finished loading, or with JavaScript off, "Delete for good now" and "Clear diagnostics" went ahead without asking. The question now comes whatever happens.
+* Fixed: right after a merge or a deletion, "Last clean-up" at the top of the page still named the one before it, and its Undo button undid that one. The other numbers on the page now keep up as well.
+* Fixed: until the disk use had been measured on the Overview tab, Unused Media said that the files it listed used 0 B.
+* Fixed: refreshing the page after a clean-up no longer repeats its message.
+* Accessibility: in a low window, what a button did is said right above it, where you are looking. The number of groups goes down as you merge them.
+* Privacy: a year after a clean-up that can no longer be undone, the Clean-up Log forgets who ran it and the text it changed. WordPress's Erase Personal Data tool now also covers the record of the last background run.
+* The plugin's name is now written HONeill. Nothing else about it changes: its address, settings and code names stay as they were.
 
 = 1.3.4 =
 * Fixed: updating from version 0.13.0 or earlier stopped the whole site with a critical error if an administrator had ever closed the usage statistics question with the X. The update now goes through, and a site it stopped works again as soon as this version is in place.
@@ -235,14 +260,14 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Better: a very long stretch of unbroken text no longer slows the usage check down on some servers, or hides a link that comes after it.
 * Usage statistics (only if you allowed them) hold less: your site's address, the theme's name and the numbers of users and pages are no longer sent, and those already stored have been deleted. Instead of the address they say whether it is a test site. The question names the plugin's author, and opening "What is sent and why" no longer tells that page which site you came from.
 * The plugin's text in WordPress's privacy policy guide now suggests mentioning the record of clean-ups.
-* The Diagnostics tab is now the same in every Honeill plugin: entries can be filtered by level, and "Copy for support" is there before anything has been recorded.
+* The Diagnostics tab is now the same in every HONeill plugin: entries can be filtered by level, and "Copy for support" is there before anything has been recorded.
 * After you turn usage statistics on or off, the page says at the top what holds now, and screen readers hear it.
 
 = 1.3.3 =
 * The External services section now links to the terms of use as well as the privacy policy. Links to the usage statistics pages say which plugin they came from. No other changes.
 
 = 1.3.2 =
-* The description, FAQ and Help tab now point to Honeill Media Duplicate Guard, the companion plugin that stops duplicates being uploaded. No code changes.
+* The description, FAQ and Help tab now point to HONeill Media Duplicate Guard, the companion plugin that stops duplicates being uploaded. No code changes.
 
 = 1.3.1 =
 * Fixed: a finished "Merge all" was described by today's Safe mode setting rather than the one it ran with, so a Safe mode run could say copies had gone to quarantine after the setting was changed. Nothing was moved; only the wording was wrong.
@@ -250,13 +275,13 @@ On the Help tab under Media → Honeill Media Duplicate Manager: getting started
 * Settings now says where scan results are kept since 1.3.0.
 
 = 1.3.0 =
-* Changed: fingerprints (file sizes, hashes and visual fingerprints) now live in their own database table, which Honeill Media Duplicate Guard shares, instead of thousands of post meta rows. The first admin page load after updating moves them across (a couple of seconds on a site with 25,000 images); the scans don't need running again.
+* Changed: fingerprints (file sizes, hashes and visual fingerprints) now live in their own database table, which HONeill Media Duplicate Guard shares, instead of thousands of post meta rows. The first admin page load after updating moves them across (a couple of seconds on a site with 25,000 images); the scans don't need running again.
 * Fixed: which copies show in a similar group with very many copies could change from one page load to the next; the oldest now always show first.
 * If you go back to 1.2, run the exact and similar scans again.
 
 = 1.2.0 =
 * New: every image is fingerprinted as it is uploaded (its size and SHA-256 hash, and its original's when WordPress scaled it down), so new uploads need no scan and a new copy of an image shows on the Exact Duplicates tab straight away.
-* New for developers: `Honeill_MDM::find_duplicates()` says whether a file is already in the library, and `Honeill_MDM::fingerprint_step()` fingerprints images uploaded before. Honeill Media Duplicate Guard uses them to warn before a duplicate is uploaded.
+* New for developers: `Honeill_MDM::find_duplicates()` says whether a file is already in the library, and `Honeill_MDM::fingerprint_step()` fingerprints images uploaded before. HONeill Media Duplicate Guard uses them to warn before a duplicate is uploaded.
 
 = 1.1.3 =
 * Fixed: after a big "Merge all", the Overview's "Cleaned up in the last 30 days" showed only the last hundred groups (34 MB where 1.3 GB went to quarantine). The totals now come from the Clean-up Log, which has every clean-up, and leave out undone ones; a Merge all or bulk action is one line in the history and counts as one clean-up.
@@ -299,6 +324,9 @@ Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
 
+= 1.3.5 =
+Update soon if Polylang translates your media, or an import added resized copies to your library as items: deleting one from Unused Media could take a file that pages still show. The update gives translations their file back where it is still there. Recommended for every site.
+
 = 1.3.4 =
 Fixes rare cases where a merge could empty a page or setting, and lets Undo put it back: update before you press Undo on one. A copy that anything may still use is now kept, so a merge can keep more than before. Undo never touches what somebody wrote since. Recommended for every site.
 
@@ -306,13 +334,13 @@ Fixes rare cases where a merge could empty a page or setting, and lets Undo put 
 Readme and link updates only. Nothing else changes.
 
 = 1.3.2 =
-Points to the companion plugin, Honeill Media Duplicate Guard. No code changes.
+Points to the companion plugin, HONeill Media Duplicate Guard. No code changes.
 
 = 1.3.1 =
 Wording fixes: a finished Merge all is described by the setting it ran with.
 
 = 1.3.0 =
-Fingerprints move into their own table, shared with Honeill Media Duplicate Guard. Nothing to scan again.
+Fingerprints move into their own table, shared with HONeill Media Duplicate Guard. Nothing to scan again.
 
 = 1.2.0 =
 New uploads are fingerprinted as they arrive, so they need no scan.
@@ -366,7 +394,7 @@ Adds optional feature counts to usage statistics, with their own separate consen
 Much faster scans on large media libraries, with a live progress bar.
 
 = 0.9.2 =
-Tidier settings screen; one "No thanks" now covers every Honeill plugin.
+Tidier settings screen; one "No thanks" now covers every HONeill plugin.
 
 = 0.9.1 =
 Adds a Settings link on the Plugins screen.
