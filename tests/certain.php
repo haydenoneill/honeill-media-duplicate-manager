@@ -85,8 +85,10 @@ foreach (array('deleted for good' => static function (int $id): void { wp_delete
     $was = page($page);
     merge($keep, array($copy));
     $entry = newest();
-    age_entry($entry, 40 * DAY_IN_SECONDS, true);
+    $dated = call('quarantine_totals')['next'];
     $lose($keep);
+    check("b: with the kept image {$how} there is no date for the next deletion, as this copy isn't deleted by itself", array($dated > time(), call('quarantine_totals')['next']), array(true, 0));
+    age_entry($entry, 40 * DAY_IN_SECONDS, true);
     $expired = call('purge_entries', 'expired', microtime(true) + 5);
     $all = call('purge_entries', 'all', microtime(true) + 5);
     $ticked = call('purge_entries', (string) $entry, microtime(true) + 5, true);

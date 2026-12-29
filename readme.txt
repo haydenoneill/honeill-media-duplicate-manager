@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.5
+Stable tag: 1.3.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -205,6 +205,9 @@ On the Help tab under Media → HONeill Media Duplicate Manager: getting started
 
 == Changelog ==
 
+= 1.3.6 =
+* Fixed: "Next deleted for good" on the Clean-up Log could show a date when nothing was going to be deleted. A clean-up whose kept image has gone waits until you undo or delete it, so it no longer counts for that date.
+
 = 1.3.5 =
 * Fixed: on a site that translates its media with Polylang, deleting an image's record in one language from Unused Media or Imported Thumbnails also took the file off its records in the other languages, and pages in those lost the picture. Only the record you delete is touched now, and the file stays for as long as one of the image's records uses it or can still be put back. The update gives the others their file back wherever it is still on the server or in quarantine.
 * Fixed: an import can add a resized copy of an image, or its original, to the library as an item of its own. Deleting that item from Unused Media, or merging it into a copy, took the file away from the image too, and pages that show the image at that size lost the picture. The image now keeps its file, and one that you bring back alone brings it back too. The same goes for a second record of an image where one of the two has been cropped. The update gives an image back what an earlier version took from it, for as long as that is in quarantine; after that, the size can be made again with a plugin such as Regenerate Thumbnails.
@@ -323,6 +326,9 @@ On the Help tab under Media → HONeill Media Duplicate Manager: getting started
 Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.3.6 =
+Coming from 1.3.4 or older, update soon if Polylang translates your media or an import added resized copies to your library: deleting one from Unused Media could take a file that pages still show. The update brings back what it can. From 1.3.5, only a date in the Clean-up Log changes.
 
 = 1.3.5 =
 Update soon if Polylang translates your media, or an import added resized copies to your library as items: deleting one from Unused Media could take a file that pages still show. The update gives translations their file back where it is still there. Recommended for every site.
