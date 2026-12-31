@@ -28,6 +28,9 @@ trait Honeill_MDM_Screen
         echo '<h1>' . esc_html__('HONeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</h1>';
         echo '<p class="honeill-mdm-muted">' . esc_html__('Always back up your database and uploads and double-check results before and after merging. This plugin is provided as is and with no warranty, as its GPL licence says.', 'honeill-media-duplicate-manager') . '</p>';
         self::render_notices();
+        if (!self::log_ready() && $tab !== 'log') { // that tab has nothing else to say
+            echo '<p class="honeill-mdm-card__warning">' . esc_html(self::no_tables_text()) . '</p>';
+        }
         self::render_copy_note($tab);
         self::render_job_panel($tab);
         self::render_live_note($tab);

@@ -62,6 +62,7 @@ final class Honeill_MDM_Fingerprints
         if (!function_exists('dbDelta')) {
             require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         }
+        $shown = $wpdb->hide_errors(); // a refusal goes in the log, not on the page
         dbDelta('CREATE TABLE ' . self::table() . " (
   attachment_id bigint(20) unsigned NOT NULL,
   file_size bigint(20) unsigned NOT NULL DEFAULT 0,
@@ -79,9 +80,10 @@ final class Honeill_MDM_Fingerprints
   KEY sha256 (sha256),
   KEY original_sha256 (original_sha256)
 ) " . $wpdb->get_charset_collate() . ';');
+        $wpdb->show_errors($shown);
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- checking that the table was created.
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like(self::table()))) !== self::table()) {
+        if (!$wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like(self::table())))) { // not compared: a Windows server answers in lower case
             set_transient(self::OPTION . '_failed', 1, HOUR_IN_SECONDS);
             return false;
         }

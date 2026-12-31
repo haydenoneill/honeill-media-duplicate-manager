@@ -27,6 +27,12 @@ trait Honeill_MDM_Log
         return (string) get_option(self::OPT_LOG_DB, '') !== '';
     }
 
+    /** Said on every tab and by Site Health while log_ready() says no: no scan runs either then, see maybe_upgrade(). */
+    private static function no_tables_text(): string
+    {
+        return __('The plugin\'s database tables don\'t exist, so nothing can be scanned, merged or removed. They are created when an admin page loads; if this message stays, the site\'s database user may not be allowed to create tables: ask your host.', 'honeill-media-duplicate-manager');
+    }
+
     /**
      * One row per clean-up, and one row for each thing it removed or changed. A part's `data` is what undo
      * needs and is emptied once undo is no longer possible; its `summary` says the same in words and stays.
@@ -41,6 +47,7 @@ trait Honeill_MDM_Log
             require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         }
         $collate = $wpdb->get_charset_collate();
+        $shown = $wpdb->hide_errors(); // a refusal goes in the log, not on the page
         dbDelta(array(
             'CREATE TABLE ' . self::log_table() . " (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -76,11 +83,12 @@ trait Honeill_MDM_Log
   KEY place (place)
 ) {$collate};",
         ));
+        $wpdb->show_errors($shown);
 
         foreach (array(self::log_table(), self::parts_table()) as $table) {
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- checking that the plugin's own table was created.
             $found = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table)));
-            if ($found !== $table) {
+            if (!$found) { // not compared: a Windows server answers in lower case
                 Honeill_MDM_Logger::error('log_tables', __('The clean-up log\'s database tables couldn\'t be created, so nothing can be merged or removed until they exist. The site\'s database user may not be allowed to create tables: ask your host.', 'honeill-media-duplicate-manager'), array('table' => $table));
                 return;
             }

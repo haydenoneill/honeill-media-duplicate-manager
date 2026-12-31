@@ -17,6 +17,7 @@ $GLOBALS['gone'] = array();
 $GLOBALS['posts'] = array();
 function get_option($k, $d = false) { return $GLOBALS['options'][$GLOBALS['site']][$k] ?? $d; }
 function delete_option($k) { unset($GLOBALS['options'][$GLOBALS['site']][$k]); return true; }
+function delete_transient($k) { return delete_option($k); }
 function delete_metadata($type, $id, $key, $value, $all) { $GLOBALS['gone'][] = $type . ' meta ' . $key; }
 function wp_unschedule_hook($hook) { $GLOBALS['gone'][] = 'task ' . $hook; }
 function wp_json_encode($v) { return json_encode($v); }

@@ -44,7 +44,7 @@ honeill_mdm_uninstall(array('honeill_mdm', 'honeill_media_duplicate_manager'), s
     // same: it can be a record in another language, cropped or not, or have one of the files as a size or its original.
     $honeill_parts = $wpdb->prefix . 'honeill_mdm_cleanup_parts';
     // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from the site prefix, read once and dropped on uninstall.
-    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($honeill_parts))) === $honeill_parts) {
+    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($honeill_parts)))) {
         foreach ((array) $wpdb->get_col("SELECT object_id FROM {$honeill_parts} WHERE kind = 'attachment' AND state IN ('held', 'stuck')") as $honeill_attachment) {
             $honeill_attachment = (int) $honeill_attachment;
             if (get_post_type($honeill_attachment) === 'attachment' && get_post_status($honeill_attachment) === 'trash') {

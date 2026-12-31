@@ -125,7 +125,7 @@ function honeill_mdm_move_names(array $names) {
 
     // phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- the plugin's own tables, named from $wpdb->prefix and fixed strings
     $exists = static function ($table) use ($wpdb) {
-        return $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) === $table;
+        return (bool) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))); // not compared: a Windows server answers in lower case
     };
     foreach ($names['tables'] as $old => $to) {
         list($new, $installed) = $to;

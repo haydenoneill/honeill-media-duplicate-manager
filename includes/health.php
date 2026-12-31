@@ -39,7 +39,11 @@ trait Honeill_MDM_Health
             'actions' => '<p><a href="' . esc_url(self::admin_url('overview')) . '">' . esc_html__('Open HONeill Media Duplicate Manager', 'honeill-media-duplicate-manager') . '</a></p>',
             'test' => 'honeill_mdm',
         );
-        if (self::image_library() === 'none') {
+        if (!self::log_ready()) {
+            $result['status'] = 'critical';
+            $result['label'] = __('HONeill Media Duplicate Manager can\'t work: its database tables are missing', 'honeill-media-duplicate-manager');
+            $result['description'] = '<p>' . esc_html(self::no_tables_text()) . '</p>';
+        } elseif (self::image_library() === 'none') {
             $result['status'] = 'recommended';
             $result['label'] = __('HONeill Media Duplicate Manager can\'t find similar images on this server', 'honeill-media-duplicate-manager');
             $result['description'] = '<p>' . esc_html__('Neither the GD nor the Imagick PHP extension is available, so similar-image scans skip every image. Exact-duplicate scans still work. Ask your host to enable GD or Imagick.', 'honeill-media-duplicate-manager') . '</p>';

@@ -31,11 +31,11 @@ function wp_schedule_event($time, $schedule, $hook, $args = array()) { $GLOBALS[
 function wp_schedule_single_event($time, $hook, $args = array()) { return wp_schedule_event($time, false, $hook, $args); }
 function wp_unschedule_event($time, $hook, $args = array()) { unset($GLOBALS['upgrade_cron'][$time][$hook][md5(serialize($args))]); return true; }
 $GLOBALS['wpdb'] = new class {
-    public $prefix = 'wp_';
+    public $prefix = 'WP_';
     public $usermeta = 'wp_usermeta';
     public function esc_like($s) { return $s; }
     public function prepare($sql, ...$args) { return vsprintf(str_replace('%s', "'%s'", $sql), $args); }
-    public function get_var($sql) { return preg_match("/LIKE '([^']+)'/", $sql, $m) && in_array($m[1], $GLOBALS['upgrade_tables'], true) ? $m[1] : null; }
+    public function get_var($sql) { return preg_match("/LIKE '([^']+)'/", $sql, $m) && in_array($m[1], $GLOBALS['upgrade_tables'], true) ? strtolower($m[1]) : null; } // as a Windows server answers
     public function update($table, $data, $where) {
         foreach ($table === $this->usermeta ? $GLOBALS['upgrade_user_meta'] : array() as $id => $meta) {
             if (isset($meta[$where['meta_key']])) {
@@ -82,7 +82,7 @@ $seed = static function () use ($renamed, $old_options, $kept) {
     }
     $GLOBALS['upgrade_tables'] = array();
     foreach (array_keys($renamed['tables']) as $old) {
-        $GLOBALS['upgrade_tables'][] = 'wp_' . $old;
+        $GLOBALS['upgrade_tables'][] = 'WP_' . $old;
     }
 };
 $seed();
@@ -105,7 +105,7 @@ foreach (array_keys($renamed['cron']) as $i => $old) {
 check('upgrade: scheduled events move with their time, schedule and arguments', $events_moved);
 $new_tables = array();
 foreach ($renamed['tables'] as $to) {
-    $new_tables[] = 'wp_' . $to[0];
+    $new_tables[] = 'WP_' . $to[0];
 }
 sort($new_tables);
 sort($GLOBALS['upgrade_tables']);

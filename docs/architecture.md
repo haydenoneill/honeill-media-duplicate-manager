@@ -1,6 +1,6 @@
 # HONeill Media Duplicate Manager: architecture
 
-- **Last updated:** 2026-12-29 (version 1.3.6)
+- **Last updated:** 2026-12-31 (version 1.3.7)
 - **Standard:** workspace `docs/wordpress-plugin-standard.md` (naming, layout and help: §8 and workspace ADR 0013)
 - **Public API and the list of everything a merge repoints:** [`README.md`](../README.md)
 
@@ -92,6 +92,7 @@ Under `tests/`: `check.sh` is every check in one command (the ones CI runs); `gu
 | Option | `honeill_mdm_old_names_day` | The day (a date, nothing else) an action or filter under a name from before 0.14.0 last ran with something attached to it. Written only on a site that shares that feature count |
 | Table | `{prefix}honeill_mdm_log` | Diagnostics, 30 days and 1,000 rows |
 | Transients | `honeill_mdm_overview`, `honeill_mdm_usage_{id}`, `honeill_mdm_message_{user}` | Caches and one-shot notices |
+| Transient | `honeill_mdm_log_refused` | Set for an hour when the database refuses the log's table, so it isn't asked for on every request |
 | Cron | `honeill_mdm_prune` (daily: diagnostics, and quarantine whose time is up), `honeill_mdm_purge` (single), `_telemetry_send`, `_telemetry_forget` | |
 
 Nothing about visitors is stored. The clean-up history, the Clean-up Log and the record of the last background run hold the user ID of the administrator who ran each one; WordPress's Export and Erase Personal Data tools cover them (`includes/privacy.php`). A run that hasn't finished keeps the ID, because it works in that person's name, and the eraser says so. The daily job (`forget_old()`) takes the ID off a run that has finished, and a year after a clean-up that can no longer be undone it takes the ID off that too and empties the pieces of text shown under "What was changed". The entry stays, so the totals do.
