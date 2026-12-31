@@ -1,5 +1,6 @@
-// Each of the plugin's screens: it opens, shows no error, passes automated accessibility checks, can be used
-// from the keyboard and fits a small screen. The same file in every HONeill plugin: what differs is in plugin.json.
+// Each of the plugin's screens, in each state plugin.json lists for it: it opens, shows no error, passes automated
+// accessibility checks, can be used from the keyboard and fits a small screen. The same file in every HONeill plugin:
+// what differs is in plugin.json.
 const AxeBuilder = require( '@axe-core/playwright' ).default;
 const { test, expect, plugin, wp, phpErrorText, signIn } = require( '../support/site' );
 
@@ -84,8 +85,22 @@ test.beforeAll( () => {
 	wp( 'eval', `${ plugin.prefix }_Logger::error( 'e2e', 'An example of a problem.', array( 'tries' => 2 ) );` );
 } );
 
-for ( const screen of plugin.screens ) {
+/**
+ * Every screen as it opens, then once in each of its "states": a screen that looks different when there is
+ * something to show, a job running, an error or an empty list is checked that way too. A state's "setup" is PHP that
+ * WP-CLI runs before each test, and its "undo" PHP that puts the site back after it: the page itself can move a state
+ * on (a job finishing while it is open), so each test starts from the state afresh.
+ */
+const views = plugin.screens.flatMap( ( screen ) => [ screen, ...( screen.states || [] ).map( ( state ) => ( { ...screen, ...state, name: `${ screen.name }: ${ state.name }` } ) ) ] );
+
+for ( const screen of views ) {
 	test.describe( screen.name, () => {
+		if ( screen.setup ) {
+			test.beforeEach( () => wp( 'eval', screen.setup ) );
+		}
+		if ( screen.undo ) {
+			test.afterEach( () => wp( 'eval', screen.undo ) );
+		}
 		test.beforeEach( async ( { page } ) => {
 			await signIn( page, 'administrator' );
 		} );
