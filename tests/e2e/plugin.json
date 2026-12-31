@@ -6,16 +6,25 @@
   "companions": [],
   "alsoStores": ["honeill_media_fingerprints"],
   "screens": [
-    { "name": "Overview", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager", "allow": ["administrator"] },
-    { "name": "Exact Duplicates", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=exact", "allow": ["administrator"] },
+    { "name": "Overview", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager", "allow": ["administrator"], "states": [
+      { "name": "with an exact duplicate scan paused part-way", "setup": "update_option( 'honeill_mdm_job', array( 'kind' => 'scan', 'scan' => 'honeill_mdm_scan_exact', 'mode' => 'exact', 'min' => 0, 'state' => 'paused', 'user' => 1, 'started' => time() - 300, 'finished' => 0, 'seconds' => 120.0, 'steps' => 12, 'failed' => 0, 'stalls' => 0, 'error' => '', 'done' => 40, 'total' => 100, 'remaining' => 60, 'groups' => 3, 'merged' => 1, 'refs' => 4, 'freed' => 204800, 'skipped' => array(), 'skip' => array(), 'resume' => null, 'batch' => null, 'size' => 5, 'phase' => '', 'part' => 0.0, 'batch_groups' => 0, 'last_step' => time() - 60, 'last_cron' => time() - 60, 'run' => 'e2estate00000000', 'delete_mode' => 'safe', 'updated' => time() ), false );", "undo": "delete_option( 'honeill_mdm_job' ); wp_clear_scheduled_hook( 'honeill_mdm_job_step' );" }
+    ] },
+    { "name": "Exact Duplicates", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=exact", "allow": ["administrator"], "states": [
+      { "name": "with a merge of every group that stopped itself", "setup": "update_option( 'honeill_mdm_job', array( 'kind' => 'merge', 'scan' => '', 'mode' => 'exact', 'min' => 0, 'state' => 'stalled', 'user' => 1, 'started' => time() - 300, 'finished' => time() - 10, 'seconds' => 120.0, 'steps' => 12, 'failed' => 0, 'stalls' => 0, 'error' => '', 'done' => 2, 'total' => 3, 'remaining' => 1, 'groups' => 3, 'merged' => 1, 'refs' => 4, 'freed' => 204800, 'skipped' => array(), 'skip' => array(), 'resume' => null, 'batch' => null, 'size' => 5, 'phase' => '', 'part' => 0.0, 'batch_groups' => 0, 'last_step' => time() - 60, 'last_cron' => time() - 60, 'run' => 'e2estate00000000', 'delete_mode' => 'safe', 'updated' => time() ), false );", "undo": "delete_option( 'honeill_mdm_job' ); wp_clear_scheduled_hook( 'honeill_mdm_job_step' );" }
+    ] },
     { "name": "Similar Images", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=similar", "allow": ["administrator"] },
     { "name": "Imported Thumbnails", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=thumbnails", "allow": ["administrator"] },
     { "name": "Unused Media", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=unused", "allow": ["administrator"] },
-    { "name": "Disk Usage", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=disk", "allow": ["administrator"] },
+    { "name": "Disk Usage", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=disk", "allow": ["administrator"], "states": [
+      { "name": "with a measurement just finished", "setup": "update_option( 'honeill_mdm_job', array( 'kind' => 'scan', 'scan' => 'honeill_mdm_scan_bytes', 'mode' => 'exact', 'min' => 0, 'state' => 'done', 'user' => 1, 'started' => time() - 300, 'finished' => time() - 10, 'seconds' => 120.0, 'steps' => 12, 'failed' => 0, 'stalls' => 0, 'error' => '', 'done' => 100, 'total' => 100, 'remaining' => 0, 'groups' => 3, 'merged' => 1, 'refs' => 4, 'freed' => 204800, 'skipped' => array(), 'skip' => array(), 'resume' => null, 'batch' => null, 'size' => 5, 'phase' => '', 'part' => 0.0, 'batch_groups' => 0, 'last_step' => time() - 60, 'last_cron' => time() - 60, 'run' => 'e2estate00000000', 'delete_mode' => 'safe', 'updated' => time() ), false );", "undo": "delete_option( 'honeill_mdm_job' ); wp_clear_scheduled_hook( 'honeill_mdm_job_step' );" }
+    ] },
     { "name": "Clean-up Log", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=log", "allow": ["administrator"] },
     { "name": "Clean-up Log, one clean-up", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=log&entry=1", "allow": ["administrator"] },
     { "name": "Settings", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=settings", "allow": ["administrator"] },
-    { "name": "Diagnostics", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=diagnostics", "allow": ["administrator"] },
+    { "name": "Diagnostics", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=diagnostics", "allow": ["administrator"], "states": [
+      { "name": "recording everything", "setup": "Honeill_MDM_Logger::set_level( Honeill_MDM_Logger::DEBUG );", "undo": "Honeill_MDM_Logger::set_level( Honeill_MDM_Logger::WARNING );" },
+      { "name": "nothing recorded yet", "setup": "Honeill_MDM_Logger::clear();", "undo": "Honeill_MDM_Logger::error( 'e2e', 'An example of a problem.', array( 'tries' => 2 ) );" }
+    ] },
     { "name": "Help", "path": "/wp-admin/upload.php?page=honeill-media-duplicate-manager&tab=help", "allow": ["administrator"] }
   ],
   "adminPost": [
@@ -55,7 +64,7 @@
     { "action": "honeill_mdm_merge", "nonce": "honeill_mdm_merge_duplicates", "allow": ["administrator"] },
     { "action": "honeill_mdm_preview", "nonce": "honeill_mdm_merge_duplicates", "allow": ["administrator"] },
     { "action": "honeill_mdm_purge", "allow": ["administrator"] },
-    { "action": "honeill_mdm_scan_step", "nonce": "honeill_mdm_scan_exact", "fields": { "scan": "honeill_mdm_scan_exact" }, "allow": ["administrator"] },
+    { "action": "honeill_mdm_scan_step", "nonce": "honeill_mdm_scan_exact", "fields": {"scan": "honeill_mdm_scan_exact"}, "allow": ["administrator"] },
     { "action": "honeill_mdm_thumbnails", "allow": ["administrator"] },
     { "action": "honeill_mdm_thumbnails_next", "nonce": "honeill_mdm_thumbnails", "allow": ["administrator"] },
     { "action": "honeill_mdm_undo_run", "nonce": "honeill_mdm_undo_merge", "allow": ["administrator"] }
