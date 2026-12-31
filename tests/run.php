@@ -128,6 +128,7 @@ final class Honeill_MDM_Logger
     public const INFO = 3;
     public const DEBUG = 4;
     public static function info($code, $message, $context = array()) { $GLOBALS['stub']['logged'][] = array('info', $code, $context); }
+    public static function health($result) { return $result; }
     public static function __callStatic($name, $args) { $GLOBALS['stub']['logged'][] = array_merge(array($name), $args); }
 }
 
@@ -635,7 +636,10 @@ check('the image library is reported', in_array(Honeill_MDM::image_library(), ar
 $m = Honeill_MDM::telemetry_metrics(array());
 check('feature counts send only the agreed keys', array_keys($m), array('images_indexed', 'cleanups_30d', 'records_removed_30d', 'bytes_freed_30d', 'bytes_freed_total', 'delete_mode', 'image_library'));
 check('delete mode is one of the fixed values', in_array($m['delete_mode'], array('delete', 'repoint'), true), true);
+$health = Honeill_MDM::site_health();
+check('Site Health says that nothing works while the database refuses the tables', array($health['status'], strpos($health['description'], 'don\'t exist') !== false), array('critical', true));
 $GLOBALS['stub']['no_log'] = false;
+check('and nothing of it once they are there', strpos(Honeill_MDM::site_health()['description'], 'don\'t exist'), false);
 
 array_map('unlink', glob($dir . '/*'));
 rmdir($dir);
@@ -784,6 +788,9 @@ function sanitize_text_field($text) { return (string) $text; }
 function sanitize_textarea_field($text) { return (string) $text; }
 function home_url() { return 'https://example.test'; }
 function admin_url($path = '') { return $path; }
+function esc_html($s) { return $s; }
+function esc_html__($s) { return $s; }
+function esc_url($s) { return $s; }
 function add_query_arg($args, $url) { return $url; }
 function wp_safe_redirect($url) { throw new RuntimeException('redirected'); } // save_settings() exits after it
 $saved = static function (array $post): string {

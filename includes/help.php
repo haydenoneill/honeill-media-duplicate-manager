@@ -170,6 +170,7 @@ function honeill_mdm_help_sections() {
             __('A disk clean-up left some files where they were', 'honeill-media-duplicate-manager') => __('Either something on the site still links to them, or they had changed between being listed and being moved. Check the uploads folder again to see what is left.', 'honeill-media-duplicate-manager'),
             __('The results look wrong after restoring a backup or copying the site', 'honeill-media-duplicate-manager') => __('Scan results are stored with the site\'s content, so a restored or copied site still has the results from before, even though its files may differ. Every scan has a "start again" button under it (on the Overview, Exact Duplicates, Similar Images, Imported Thumbnails, Unused Media and Disk Usage tabs): it clears what was stored and scans everything afresh.', 'honeill-media-duplicate-manager'),
             __('Site Health says the plugin can\'t find similar images on this server', 'honeill-media-duplicate-manager') => __('Comparing pictures by eye needs PHP\'s GD or Imagick extension. Ask your host to enable one. Exact duplicates don\'t need either.', 'honeill-media-duplicate-manager'),
+            __('"The plugin\'s database tables don\'t exist"', 'honeill-media-duplicate-manager') => __('The site\'s database user isn\'t allowed to create tables. Ask your host to allow it: the plugin makes them the next time an admin page opens. Nothing is scanned or removed until then.', 'honeill-media-duplicate-manager'),
         )),
     );
 

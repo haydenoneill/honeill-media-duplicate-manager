@@ -58,11 +58,15 @@ final class Honeill_MDM_Logger
 
     public static function maybe_install(): void
     {
-        if (get_option(self::PREFIX . '_log_db') === self::DB_VERSION) {
+        // A database that refused the table isn't asked again on every request.
+        if (self::ready() || get_transient(self::PREFIX . '_log_refused')) {
             return;
         }
         global $wpdb;
-        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+        if (!function_exists('dbDelta')) {
+            require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+        }
+        $shown = $wpdb->hide_errors(); // a refusal goes in the log, not on the page
         dbDelta('CREATE TABLE ' . self::table() . " (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   logged_at datetime NOT NULL,
@@ -74,7 +78,34 @@ final class Honeill_MDM_Logger
   KEY logged_at (logged_at),
   KEY level (level)
 ) " . $wpdb->get_charset_collate() . ';');
-        update_option(self::PREFIX . '_log_db', self::DB_VERSION);
+        $wpdb->show_errors($shown);
+        if (self::exists()) {
+            update_option(self::PREFIX . '_log_db', self::DB_VERSION);
+        } else {
+            set_transient(self::PREFIX . '_log_refused', 1, HOUR_IN_SECONDS);
+        }
+    }
+
+    private static function ready(): bool
+    {
+        return get_option(self::PREFIX . '_log_db') === self::DB_VERSION;
+    }
+
+    /** Noted as made, but not there: a partial restore can take it, and earlier versions also noted a refusal. Asked for again. */
+    private static function mend(): void
+    {
+        if (!self::exists()) {
+            delete_option(self::PREFIX . '_log_db');
+            self::maybe_install();
+        }
+    }
+
+    private static function exists(): bool
+    {
+        global $wpdb;
+        // Not compared with the name: a Windows server answers in lower case.
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- whether the plugin's own table is there
+        return (bool) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like(self::table())));
     }
 
     /** The current level. Debug reverts to the level before it once its 24 hours are up. */
@@ -139,15 +170,21 @@ final class Honeill_MDM_Logger
             error_log(self::PREFIX . ': ' . self::scrub($message)); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log -- mirrors errors to debug.log only when the site owner turned it on
         }
         self::maybe_install();
+        if (!self::ready()) {
+            return;
+        }
         global $wpdb;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- the plugin's own log table
-        $wpdb->insert(self::table(), array(
+        $noted = $wpdb->insert(self::table(), array(
             'logged_at' => gmdate('Y-m-d H:i:s'),
             'level' => $level,
             'code' => substr(sanitize_key(preg_replace('/^' . self::PREFIX . '_/', '', $code)), 0, 64),
             'message' => self::scrub($message),
             'context' => (string) wp_json_encode(self::redact($context)),
         ), array('%s', '%d', '%s', '%s', '%s'));
+        if ($noted === false) {
+            self::mend();
+        }
     }
 
     /**
@@ -190,16 +227,22 @@ final class Honeill_MDM_Logger
      */
     public static function entries(int $max_level = self::DEBUG, int $limit = 200): array
     {
+        if (!self::ready()) {
+            return array();
+        }
         global $wpdb;
         $table = esc_sql(self::table());
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the plugin's own table; the table name can't be a placeholder before WordPress 6.2
         $rows = $wpdb->get_results($wpdb->prepare("SELECT * FROM {$table} WHERE level <= %d ORDER BY id DESC LIMIT %d", $max_level, $limit));
+        if (!$rows) {
+            self::mend();
+        }
         return is_array($rows) ? $rows : array();
     }
 
     public static function count_since(int $max_level, int $since): int
     {
-        if (get_option(self::PREFIX . '_log_db') !== self::DB_VERSION) {
+        if (!self::ready()) {
             return 0; // no table yet: nothing has been logged on this site
         }
         global $wpdb;
@@ -211,7 +254,7 @@ final class Honeill_MDM_Logger
     /** Daily: drop entries older than 30 days, then all but the newest 1,000. */
     public static function prune(): void
     {
-        if (get_option(self::PREFIX . '_log_db') !== self::DB_VERSION) {
+        if (!self::ready()) {
             return;
         }
         global $wpdb;
@@ -229,6 +272,9 @@ final class Honeill_MDM_Logger
 
     public static function clear(): void
     {
+        if (!self::ready()) {
+            return;
+        }
         global $wpdb;
         $table = esc_sql(self::table());
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.SchemaChange -- emptying the plugin's own table
@@ -280,7 +326,9 @@ final class Honeill_MDM_Logger
 
         self::heading(__('Recent entries', 'honeill-media-duplicate-manager'), $below);
         $log = self::export();
-        if ($log === '') {
+        if (!self::ready()) {
+            echo '<p>' . esc_html__('The table for these entries couldn\'t be created, so nothing is recorded. Your database user may not be allowed to add tables; ask your host.', 'honeill-media-duplicate-manager') . '</p>';
+        } elseif ($log === '') {
             echo '<p>' . esc_html__('Nothing recorded yet. If something goes wrong, it will appear here.', 'honeill-media-duplicate-manager') . '</p>';
         } else {
             self::table_of_entries($format);
@@ -288,7 +336,7 @@ final class Honeill_MDM_Logger
 
         self::heading(__('Copy for support', 'honeill-media-duplicate-manager'), $below);
         echo '<p><label for="honeill-mdm-log-export">' . esc_html__('The versions and the diagnostics as plain text, with secrets already removed.', 'honeill-media-duplicate-manager') . '</label></p>';
-        echo '<textarea id="honeill-mdm-log-export" class="large-text code" rows="8" readonly>' . esc_textarea('HONeill Media Duplicate Manager ' . HONEILL_MDM_VERSION . ', WordPress ' . get_bloginfo('version') . ', PHP ' . PHP_VERSION . ($tab['system'] ?? '') . "\n" . ($log === '' ? 'Nothing recorded.' : $log)) . '</textarea>';
+        echo '<textarea id="honeill-mdm-log-export" class="large-text code" rows="8" readonly>' . esc_textarea('HONeill Media Duplicate Manager ' . HONEILL_MDM_VERSION . ', WordPress ' . get_bloginfo('version') . ', PHP ' . PHP_VERSION . ($tab['system'] ?? '') . "\n" . (self::ready() ? ($log === '' ? 'Nothing recorded.' : $log) : 'No log table.')) . '</textarea>';
         echo '<div class="honeill-mdm-log-actions"><button type="button" class="button" id="honeill-mdm-log-copy" data-copied="' . esc_attr__('Copied.', 'honeill-media-duplicate-manager') . '">' . esc_html__('Copy to clipboard', 'honeill-media-duplicate-manager') . '</button><span role="status"></span>';
         wp_register_script('honeill-mdm-log', false, array(), HONEILL_MDM_VERSION, true);
         wp_enqueue_script('honeill-mdm-log');

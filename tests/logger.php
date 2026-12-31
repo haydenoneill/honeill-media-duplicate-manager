@@ -11,6 +11,7 @@ namespace WP_CLI\Utils {
 
 namespace {
 define('ABSPATH', __DIR__ . '/');
+define('HOUR_IN_SECONDS', 3600);
 define('DAY_IN_SECONDS', 86400);
 define('HONEILL_MDM_VERSION', '9.9.9');
 
@@ -18,6 +19,10 @@ $GLOBALS['options'] = array('honeill_mdm_log_db' => '1', 'date_format' => 'Y-m-d
 $GLOBALS['script'] = '';
 function get_option($k, $d = false) { return $GLOBALS['options'][$k] ?? $d; }
 function update_option($k, $v, $autoload = null) { $GLOBALS['options'][$k] = $v; return true; }
+function delete_option($k) { unset($GLOBALS['options'][$k]); return true; }
+function get_transient($k) { return $GLOBALS['transients'][$k][0] ?? false; }
+function set_transient($k, $v, $for) { $GLOBALS['transients'][$k] = array($v, $for); return true; }
+function dbDelta($sql) { $GLOBALS['wpdb']->create($sql); }
 function add_action(...$a) {}
 function apply_filters($hook, $value) { return $value; }
 function __($s) { return $s; }
@@ -47,19 +52,34 @@ function wp_enqueue_script(...$a) {}
 function wp_add_inline_script($handle, $script) { $GLOBALS['script'] = $script; }
 final class WP_CLI { public static function success($s) { $GLOBALS['said'] = $s; } }
 
-/** The log's table as an array, newest last. */
+/** The log's table as an array, newest last. Without the table every question about it is an error, as in a database. */
 $GLOBALS['wpdb'] = new class() {
     public $prefix = 'wp_';
     public $rows = array();
-    public function insert($table, $row) { $this->rows[] = (object) (array('id' => count($this->rows) + 1) + $row); }
+    public $there = true;
+    public $refuses = false;
+    public $asked = 0;
+    public $errors = 0;
+    public function create($sql) { $this->asked++; $this->there = $this->there || !$this->refuses; }
+    public function get_charset_collate() { return ''; }
+    public function hide_errors() { return true; }
+    public function show_errors($show = true) {}
+    public function esc_like($s) { return addcslashes($s, '_%'); }
+    private function found() { $this->errors += $this->there ? 0 : 1; return $this->there; }
+    public function insert($table, $row) { if (!$this->found()) { return false; } $this->rows[] = (object) (array('id' => count($this->rows) + 1) + $row); return 1; }
     public function prepare($sql, ...$args) { return vsprintf(str_replace('%s', "'%s'", $sql), $args); }
     private function matching($sql) {
         preg_match('/level <= (\d+)/', $sql, $level);
         return array_filter($this->rows, static function ($row) use ($level) { return $row->level <= (int) $level[1]; });
     }
-    public function get_results($sql) { preg_match('/LIMIT (\d+)/', $sql, $limit); return array_slice(array_reverse($this->matching($sql)), 0, (int) $limit[1]); }
-    public function get_var($sql) { return count($this->matching($sql)); }
-    public function query($sql) { if (strpos($sql, 'TRUNCATE') === 0) { $this->rows = array(); } }
+    public function get_results($sql) { if (!$this->found()) { return null; } preg_match('/LIMIT (\d+)/', $sql, $limit); return array_slice(array_reverse($this->matching($sql)), 0, (int) $limit[1]); }
+    public function get_var($sql) {
+        if (strpos($sql, 'SHOW TABLES') === 0) {
+            return $this->there ? strtolower(stripslashes(explode("'", $sql)[1])) : null; // a Windows server answers in lower case
+        }
+        return $this->found() ? count($this->matching($sql)) : null;
+    }
+    public function query($sql) { if (!$this->found()) { return false; } if (strpos($sql, 'TRUNCATE') === 0) { $this->rows = array(); } }
 };
 
 require dirname(__DIR__) . '/includes/logger.php';
@@ -143,6 +163,35 @@ check('Site Health: with no errors nothing changes', $L::health($good, '') === $
 $L::error('again', 'Again.');
 $L::cli(array('clear'), array());
 check('WP-CLI: "clear" empties the log', $GLOBALS['said'] === 'Diagnostics cleared.' && $rows() === array());
+
+// --- The table itself
+$db = $GLOBALS['wpdb'];
+$db->prefix = 'WP_';
+$db->there = false;
+$db->refuses = true;
+$_POST = array();
+unset($GLOBALS['options']['honeill_mdm_log_db']);
+$L::maybe_install();
+$L::error('lost', 'Nowhere to go.');
+check('log: a table that the database refused isn\'t noted as made, and isn\'t asked for again on every request', !isset($GLOBALS['options']['honeill_mdm_log_db']) && $db->asked === 1 && $GLOBALS['transients']['honeill_mdm_log_refused'] === array(1, HOUR_IN_SECONDS));
+$html = $tab();
+check('Diagnostics: says so then, in the text for support too, and offers nothing to filter or clear', strpos($html, 'couldn&#039;t be created, so nothing is recorded') !== false && strpos($html, "\nNo log table.</textarea>") !== false && strpos($html, 'Nothing recorded') === false && strpos($html, 'Filter') === false && strpos($html, 'Clear diagnostics') === false);
+$L::clear();
+$L::prune();
+check('log: and nothing asks the database for a table that isn\'t there', $L::entries() === array() && $L::count_since($L::DEBUG, 0) === 0 && $db->errors === 0);
+$GLOBALS['transients'] = array();
+$db->refuses = false;
+$L::error('found', 'Made after all.');
+check('log: an hour later it is asked for again, and what happens then is recorded', $GLOBALS['options']['honeill_mdm_log_db'] === $L::DB_VERSION && $db->asked === 2 && count($rows()) === 1);
+$db->there = false;
+$L::error('gone', 'The table has gone.');
+$L::error('back', 'And is back.');
+check('log: a table that has gone since is made again', $db->asked === 3 && $rows()[1]->code === 'back' && $GLOBALS['options']['honeill_mdm_log_db'] === $L::DB_VERSION);
+$db->there = false;
+$db->refuses = true;
+$html = $tab();
+check('Diagnostics: a table that is noted as made, as earlier versions also noted a refusal, is looked for', strpos($html, 'couldn&#039;t be created, so nothing is recorded') !== false && !isset($GLOBALS['options']['honeill_mdm_log_db']));
+
 unset($GLOBALS['options']['honeill_mdm_log_db']);
 $GLOBALS['wpdb'] = null;
 check('Site Health: a site whose log has never been made is not asked about it', $L::health($good, '') === $good);

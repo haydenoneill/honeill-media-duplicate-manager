@@ -20,7 +20,8 @@ if (!function_exists('path_join')) {
 
 $fixtures = __DIR__ . '/fixtures/fingerprints';
 $expected = json_decode((string) file_get_contents($fixtures . '/expected.json'), true);
-$class::install();
+$wpdb->prefix = 'WP_'; // capitals, and a server that answers in lower case: the table counts as made all the same
+check('the table is made', $class::install(), true);
 $got = array();
 foreach (array('photo.png', 'logo.png', 'wide.png') as $name) {
     copy($fixtures . '/' . $name, $uploads . '/2024/05/' . $name);

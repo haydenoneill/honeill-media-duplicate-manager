@@ -143,7 +143,7 @@ trait Honeill_MDM_Log_Screen
 
         if (!self::log_ready()) {
             echo '<section class="honeill-mdm-panel"><h2>' . esc_html__('Clean-up Log', 'honeill-media-duplicate-manager') . '</h2>';
-            echo '<p class="honeill-mdm-card__warning">' . esc_html__('The log\'s database tables don\'t exist, so nothing can be merged or removed. They are created when this page loads; if this message stays, the site\'s database user may not be allowed to create tables. The Diagnostics tab has the details.', 'honeill-media-duplicate-manager') . '</p></section>';
+            echo '<p class="honeill-mdm-card__warning">' . esc_html(self::no_tables_text()) . '</p></section>';
             return;
         }
         if (self::get_int('entry')) {

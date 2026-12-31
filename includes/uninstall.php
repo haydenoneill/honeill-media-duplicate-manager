@@ -60,6 +60,7 @@ function honeill_mdm_uninstall_shared(array $prefixes) {
         foreach (array('install_id', 'telemetry', 'telemetry_counts', 'telemetry_counts_list', 'telemetry_counts_asked', 'telemetry_forget', 'log_db', 'log_level') as $option) {
             delete_option($prefix . '_' . $option);
         }
+        delete_transient($prefix . '_log_refused');
         wp_unschedule_hook($prefix . '_telemetry_send');
         wp_unschedule_hook($prefix . '_telemetry_forget');
         delete_metadata('user', 0, $prefix . '_telemetry_later', '', true);

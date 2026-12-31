@@ -9,8 +9,10 @@ require __DIR__ . '/harness.php';
 
 // --- The log's tables ------------------------------------------------------------------------------------
 check('nothing can be logged before the tables exist', call('open_entry', 'merge', 1, 'a.jpg'), 0);
+$wpdb->prefix = 'WP_'; // capitals, and a server that answers in lower case, as one on Windows does
 call('install_log');
-check('the tables are created and the version recorded', array(call('log_ready'), (bool) $wpdb->get_var("SELECT name FROM sqlite_master WHERE name = 'wp_honeill_mdm_cleanup_parts'")), array(true, true));
+$wpdb->prefix = 'wp_';
+check('the tables are created and the version recorded', array(call('log_ready'), (bool) $wpdb->get_var("SELECT name FROM sqlite_master WHERE name = 'WP_honeill_mdm_cleanup_parts'")), array(true, true));
 
 // --- What a rewrite replaced with what ---------------------------------------------------------------------
 prop('copy', 12);
@@ -566,6 +568,7 @@ file_put_contents($lookalike . '/keep.txt', 'someone else\'s');
 $had = array(is_dir($dir), get_post_status($going), file_exists($uploads . '/2024/05/going.jpg'));
 set_transient('honeill_media_fingerprints_db_failed', 1);
 
+$wpdb->prefix = 'WP_';
 require dirname(__DIR__) . '/uninstall.php';
 
 check('before the plugin is deleted, the copy is in quarantine', $had, array(true, 'trash', false));

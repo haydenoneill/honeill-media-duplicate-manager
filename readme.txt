@@ -4,7 +4,7 @@ Tags: media, duplicates, images, media library, cleanup
 Requires at least: 5.6
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.6
+Stable tag: 1.3.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -49,7 +49,7 @@ Before removing a copy, the plugin repoints common references, including every g
 
 It is built for big libraries: the usage check reads your site once for every thousand images rather than once per image, and long merges and clean-ups run in short steps that carry on by themselves, so they stay inside your server's time limits.
 
-**Stop new duplicates too.** Its companion plugin, [HONeill Media Duplicate Guard](https://wordpress.org/plugins/honeill-media-duplicate-guard/), checks every image as it is uploaded and offers the one already in the media library instead. With both installed they share one set of fingerprints, so no image is fingerprinted twice. Each works on its own.
+**Stop new duplicates too.** Its companion plugin, [HONeill Media Duplicate Guard](https://wordpress.org/plugins/honeill-media-duplicate-guard/), checks each image you upload and offers the one already in the media library instead. With both installed they share one set of fingerprints, so no image is fingerprinted twice. Each works on its own.
 
 **Always test on a staging site with a full database and uploads backup before removing anything on a live site.** Reference replacement is best-effort. Some page builders store only an image's number: where the plugin recognises it the copy is kept rather than removed, but it can't recognise every builder's, so check pages made with one after a merge. Some also cache their own rendered output and may need a manual refresh.
 
@@ -205,6 +205,11 @@ On the Help tab under Media → HONeill Media Duplicate Manager: getting started
 
 == Changelog ==
 
+= 1.3.7 =
+* Fixed: if the site's database refused to create the table for the Diagnostics tab, the plugin took it for made and never tried again. It now tries again after an hour, and the Diagnostics tab says so meanwhile.
+* Fixed: on a Windows server, a database table prefix with capital letters made the plugin think that its tables were missing, so nothing could be merged or removed.
+* Fixed: where the database had refused the plugin's tables, only the Clean-up Log tab said so, and Site Health said that scans work. Every tab and Site Health now say what is wrong and whom to ask.
+
 = 1.3.6 =
 * Fixed: "Next deleted for good" on the Clean-up Log could show a date when nothing was going to be deleted. A clean-up whose kept image has gone waits until you undo or delete it, so it no longer counts for that date.
 
@@ -326,6 +331,9 @@ On the Help tab under Media → HONeill Media Duplicate Manager: getting started
 Versions before 1.0.0 are in changelog.txt, in the plugin's folder.
 
 == Upgrade Notice ==
+
+= 1.3.7 =
+For sites whose database refused the plugin a table, or that run on a Windows server with capital letters in the table prefix. Nothing changes for others.
 
 = 1.3.6 =
 Coming from 1.3.4 or older, update soon if Polylang translates your media or an import added resized copies to your library: deleting one from Unused Media could take a file that pages still show. The update brings back what it can. From 1.3.5, only a date in the Clean-up Log changes.
